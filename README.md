@@ -5,6 +5,8 @@
 [![Plataforma: macOS Apple Silicon](https://img.shields.io/badge/plataforma-macOS%20Apple%20Silicon-lightgrey.svg)](docs/app-mac.md)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 
+**Português** | [English](README.en.md)
+
 > **Atualmente só macOS (Apple Silicon).** Os testes que não precisam do QEMU
 > também correm em Linux (é onde corre o CI), mas a app e o QEMU com o patch só
 > estão preparados para o Mac. Suporte a Linux está no [ROADMAP](ROADMAP.md).
@@ -16,8 +18,9 @@ physical board in 3D in a native window, with off-board peripherals in a side
 panel. Connectivity comes from the copper of the PCB (not the schematic) and each
 part has a DC electrical model, so a missing trace or a wrong resistor makes the
 simulated board fail. An AI assistant can set up the simulation through an MCP
-server, but the simulation itself never calls the AI. The rest of the
-documentation is in European Portuguese.
+server, but the simulation itself never calls the AI. The complete README is
+also available in [English](README.en.md); command names and UI labels remain in
+Portuguese where that matches the application.
 
 ![A placa de 4 relés no separador Simular, com o multímetro](docs/imagens/simular-multimetro.png)
 
