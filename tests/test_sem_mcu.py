@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from pcbsim import board
+from pcbsim import board, spice
 from pcbsim.cli import _build
 from pcbsim.netlist import Component, Netlist, Pin
 from pcbsim.sim import Preparacao, Simulacao
@@ -92,18 +92,25 @@ def test_preparar_mostra_o_circuito(tmp_path):
     assert prep.iniciais == [("SW1", True), ("SW2", True)]
 
 
-def test_simulacao_corre_sem_qemu(tmp_path):
-    sim = Simulacao(_amb(tmp_path), None, passo_s=0.005)
+def _relogio_sem_mcu(circuito_spice=True):
+    """Com a libngspice o circuito anda no tempo (ngspice); sem ela, só a solução DC."""
+    return "circuito no tempo (ngspice)" if circuito_spice and spice.disponivel() else "só o circuito"
+
+
+@pytest.mark.parametrize("circuito_spice", [False, True])
+def test_simulacao_corre_sem_qemu(tmp_path, circuito_spice):
+    sim = Simulacao(_amb(tmp_path), None, passo_s=0.005, circuito_spice=circuito_spice)
     eventos = []
     sim.listeners.append(eventos.append)
     sim.agendar(0.05, "SW2", True)
     sim.start()
     try:
-        assert "só o circuito" in sim.relogio()
+        assert _relogio_sem_mcu(circuito_spice) in sim.relogio()
         sim.wait(0.1)
         c = _cards(sim)
         assert c["K1"]["aceso"] and c["D2"]["aceso"] and not c["D1"]["aceso"]
         sim.entrada("SW1", True)
+        sim.wait(0.2)  # o `wait` deixa o relógio parado nos 0,1 s: no ngspice só muda se o tempo andar
         fim = time.monotonic() + 2
         while not _cards(sim)["D1"]["aceso"] and time.monotonic() < fim:
             time.sleep(0.01)
@@ -160,7 +167,11 @@ def test_janela_simula_sem_compilar(tmp_path, monkeypatch):
     try:
         assert app.fase == "simular" and not app.erro
         s = app.sim
-        assert isinstance(s, Simulacao) and s.runner.running() and "só o circuito" in s.relogio()
+        assert isinstance(s, Simulacao) and s.runner.running() and _relogio_sem_mcu() in s.relogio()
+        # Com o ngspice, o K1 e o D2 seguem o circuito no tempo: acendem no primeiro passo dele.
+        fim = time.monotonic() + 3
+        while not (_cards(s)["K1"]["aceso"] and _cards(s)["D2"]["aceso"]) and time.monotonic() < fim:
+            time.sleep(0.01)
         c = _cards(s)
         assert c["K1"]["aceso"] and c["D2"]["aceso"] and c["SW2"]["firmware"]
     finally:

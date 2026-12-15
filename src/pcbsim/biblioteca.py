@@ -19,8 +19,17 @@ from .netlist import Component, Netlist, Pin
 USER_DIR = Path.home() / ".pcbsim" / "biblioteca"  # sem PCBSIM_CASA; ver dir_utilizador()
 PROJECT_DIR = "pcbsim-biblioteca"
 TIPOS = ("resistencia", "condensador", "bobine", "fusivel", "led", "diodo", "npn", "pnp", "nmos", "pmos", "opto", "rele",
-         "regulador", "mcu", "conector", "botao", "interruptor", "protecao", "ci", "buffer", "cristal", "mecanico", "jumper")
+         "regulador", "mcu", "conector", "botao", "interruptor", "protecao", "ci", "buffer", "cristal", "mecanico", "jumper",
+         "temporizador", "ampop", "comparador", "logica")
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
+# Papéis de que o modelo comportamental do pcbsim precisa (netlist_spice.comportamental):
+# em `pinos` ou, nas peças com várias unidades, em cada unidade.
+PAPEIS_MODELO = {
+    "temporizador": ("gnd", "vcc", "disparo", "limiar", "saida"),
+    "ampop": ("vcc", "vee", "mais", "menos", "saida"),
+    "comparador": ("vcc", "gnd", "mais", "menos", "saida"),
+    "logica": ("vcc", "gnd", "a", "y"),
+}
 
 
 def dir_utilizador() -> Path:
@@ -216,6 +225,19 @@ def validar_ficha(d: dict) -> Peca:
             raise ErroFicha(f"{fid}: {chave} tem de ser uma tabela")
     if "unidades" in d and not (isinstance(d["unidades"], list) and all(isinstance(u, dict) for u in d["unidades"])):
         raise ErroFicha(f"{fid}: unidades tem de ser uma lista de tabelas ([[peca.unidades]])")
+    if d["tipo"] in PAPEIS_MODELO:
+        comuns, unidades = set(d.get("pinos") or {}), d.get("unidades") or [{}]
+        falta = [x for x in PAPEIS_MODELO[d["tipo"]] if x not in comuns and not all(x in u for u in unidades)]
+        if falta:
+            raise ErroFicha(f"{fid}: o modelo do tipo {d['tipo']} precisa dos papéis {', '.join(falta)} "
+                            "(em pinos, ou em cada unidade)")
+        if d["tipo"] == "logica":
+            from .netlist_spice import FUNCOES_LOGICAS
+
+            funcao = str((d.get("eletrico") or {}).get("funcao", "")).lower()
+            if funcao not in FUNCOES_LOGICAS:
+                raise ErroFicha(f"{fid}: eletrico.funcao {funcao or '(em falta)'} desconhecida "
+                                f"(uma de: {', '.join(sorted(FUNCOES_LOGICAS))})")
     try:
         return _peca(d, "ficha nova")
     except re.error as e:

@@ -645,8 +645,13 @@ Para pôr uma peça no ngspice:
 1. Datasheet: `ler_datasheet` com o mpn (e `url` de um PDF do fabricante, se o esquemático
    não o tiver: procura-o na internet). Se o fabricante publica um modelo SPICE (.lib,
    .mod, .cir), usa esse, tal como está, e diz de onde veio.
-2. Sem modelo do fabricante, escreve um modelo comportamental para o ngspice com os
-   números da datasheet (página de cada um num comentário `*`): fontes B/E/G,
+2. Um 555, um ampop, um comparador ou uma porta lógica não precisa de modelo escrito: o
+   pcbsim tem um modelo comportamental para os tipos `temporizador`, `ampop`, `comparador`
+   e `logica`. Basta `guardar_ficha` com uma [[peca]] desse tipo, os `pinos` (papéis) e os
+   números da datasheet no `eletrico` (página num comentário), sem `modelo_spice`; os
+   papéis e os campos estão no LEIA-ME da biblioteca (ferramenta `formato`).
+   Para as outras peças, sem modelo do fabricante, escreve um modelo comportamental para o
+   ngspice com os números da datasheet (página de cada um num comentário `*`): fontes B/E/G,
    interruptores S, díodos D, R e C. Só o que a placa precisa (ex.: transcetor CAN:
    CANH/CANL dominante/recessivo pelo TXD, RXD pelo diferencial; TVS: díodos com a
    tensão de rutura; cristal: o circuito equivalente RLC). Sem .include nem ficheiros.

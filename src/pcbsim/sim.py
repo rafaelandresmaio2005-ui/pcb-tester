@@ -16,6 +16,7 @@ Há dois relógios:
 from __future__ import annotations
 
 import heapq
+import itertools
 import threading
 import time
 from dataclasses import dataclass, field
@@ -34,8 +35,23 @@ R_IMPOE_OHM = 100e3
 CIRCUITO_MIN_S = 0.005  # com as saídas a mudar, o circuito resolve-se no máximo a cada 5 ms (virtuais)
 R_FONTE_EXTERNA_OHM = 100.0  # sinal, potenciómetro ou fonte num conector
 COSIM_SEM_PEDIDO_S = 3.0  # a co-simulação com o ngspice para se a janela deixar de pedir canais analógicos
+# Placa sem MCU com o circuito no tempo (ngspice sempre a correr): sondas dos LEDs e das bobinas
+# dos relés (a ponte em C tem 32; ficam algumas para as pontas do osciloscópio) e amostras
+# guardadas por sonda entre duas leituras (lê-se em cada passo).
+TEMPO_MAX_SONDAS = 24
+TEMPO_MAX_AMOSTRAS = 50_000
 R_BOTAO_EXTERNO_OHM = 1.0  # botão externo premido: curto ao nível ativo
 I_VISIVEL_A = 5e-4  # corrente a partir da qual um LED se vê aceso (como em eletrico.apply)
+
+def _media(pts: list[tuple[float, float]]) -> float | None:
+    """Média no tempo (trapézios) de uma série (t, valor); o último valor se só há um ponto."""
+    if not pts:
+        return None
+    if len(pts) == 1 or pts[-1][0] - pts[0][0] <= 0:
+        return pts[-1][1]
+    area = sum((t1 - t0) * (v0 + v1) / 2 for (t0, v0), (t1, v1) in itertools.pairwise(pts))
+    return area / (pts[-1][0] - pts[0][0])
+
 
 TEXTOS = {
     "led": ("aceso", "apagado"),
@@ -694,6 +710,10 @@ class Simulacao:
     # Placa com MCU mas sem firmware: o MCU não corre; os pinos põem-se à mão no painel
     # (`PinoModel`) e o resto (circuito, energia, instrumentos) anda com o relógio do pcbsim.
     sem_firmware: bool = False
+    # Placa sem MCU com a libngspice: o circuito anda no tempo no ngspice (condensadores, 555,
+    # ampops, comparadores, portas lógicas) e os LEDs e os relés do painel seguem-no; a solução
+    # DC continua para o multímetro, a energia e a térmica. False (ou sem ngspice) = só DC.
+    circuito_spice: bool = True
 
     def __post_init__(self):
         if self.passo_s is not None and not self.passo_s > 0:  # um passo ≤ 0 nunca faz andar o tempo
@@ -745,6 +765,12 @@ class Simulacao:
         self.cosim_paralelo = False
         self._cosim_lancado = False
         self._ultima_sol = None  # última dc.Solucao (a resistência de Thévenin de cada entrada)
+        self._tempo_spice = False  # o circuito anda no ngspice (placa sem MCU): ver `circuito_spice`
+        self._tempo_erro = ""  # porque é que o circuito no tempo não arrancou ou parou
+        # Sonda interna -> ("led", ref) | ("bobina", ref, lado) | ("rail", net).
+        self._internas: dict[str, tuple] = {}
+        self._tempo_ant: dict[str, tuple[float, float]] = {}  # sonda -> último (t, valor) do passo anterior
+        self._i_tempo: dict[str, float] = {}  # rail -> corrente média do último passo no ngspice (A)
         # Tempo real (s) gasto em cada parte do ciclo por passos (`pcbsim simular --perfil`).
         self.perfil = {"qemu": 0.0, "modelos": 0.0, "cosim": 0.0, "passos": 0}
         self._cache_tracao: dict | None = None
@@ -816,6 +842,7 @@ class Simulacao:
             # Na placa real o MCU não arrancava: não há firmware a correr.
             self._emit("sistema", {"estado": "sem alimentação", "motivo": self.ambiente.alimentacao})
             return
+        self._tempo_spice = self._quer_tempo()
         self.passo_circuito()  # o que o circuito impõe às entradas já no arranque
         self.runner.niveis_iniciais = self._enviados = self._niveis()
         for g, n in self.runner.niveis_iniciais.items():
@@ -831,7 +858,10 @@ class Simulacao:
         self.runner.start()
         self._iniciada = True
         self._marcar_entradas()
-        self._emit("sistema", {"estado": "a correr", "entradas_firmware": self.runner.entradas, "relogio": self.relogio()})
+        self._emit("sistema", {"estado": "a correr", "entradas_firmware": self.runner.entradas, "relogio": self.relogio(),
+                               "sem_qemu": getattr(self.runner, "proc", None) is None})
+        if self.ambiente.mcu is None and not self._tempo_spice and self._tempo_erro:
+            self._emit("sistema", {"estado": "circuito no tempo", "motivo": self._tempo_erro, "aviso": True})
         en = getattr(self.ambiente, "energia", None)
         if en is not None and en.fontes:
             try:  # sem tensão logo no arranque: o chip fica em reset antes de o firmware andar
@@ -839,6 +869,8 @@ class Simulacao:
             except Exception:  # noqa: BLE001 — a energia é informativa: nunca para a simulação
                 pass
         self.passo_circuito()
+        if self._tempo_spice:
+            self._iniciar_tempo(self.tempo())  # a placa a ligar: condensadores descarregados
         if self.runner.passos:
             self._ciclo_thread = threading.Thread(target=self._ciclo, daemon=True)
             self._ciclo_thread.start()
@@ -861,6 +893,8 @@ class Simulacao:
         if self.runner.passos:
             ms = f"{(self.runner.passo_s or 0) * 1000:g}".replace(".", ",")
             if self.ambiente.mcu is None:
+                if self._tempo_spice:
+                    return f"circuito no tempo (ngspice), passos de {ms} ms"
                 return f"só o circuito, passos de {ms} ms"
             if self.sem_firmware:
                 return f"sem firmware (pinos do MCU à mão), passos de {ms} ms"
@@ -949,7 +983,7 @@ class Simulacao:
                 if self._circuito_sujo and agora - t_circuito >= CIRCUITO_MIN_S - 1e-9:
                     t_circuito = agora
                     self.passo_circuito()
-                if self._cosim_quer or self.cosim is not None:
+                if self._cosim_quer or self.cosim is not None or self._tempo_spice:
                     t_c = time.perf_counter()
                     self._passo_cosim(agora)
                     t_cosim = time.perf_counter() - t_c
@@ -1288,14 +1322,20 @@ class Simulacao:
             return
         self._ultima_sol = sol
         for m in self.models:
-            if isinstance(m, OutputModel) and m.circuito(sol):
+            if isinstance(m, OutputModel) and not self._do_ngspice(m) and m.circuito(sol):
                 self._emit("periferico", m.card())
             elif isinstance(m, PinoModel) and m.ler(sol):
                 self._emit("periferico", m.card())
         if com_mcu and not self.ambiente.alimentacao:
             self._aplicar_entradas(sol, self.cosim.ultimo if self.cosim is not None else None)
-        if self.ambiente.mcu is None and sol.i_rails != self._i_circuito:
-            self._i_circuito = dict(sol.i_rails)
+        if self.ambiente.mcu is None:
+            self._corrente_circuito({**sol.i_rails, **self._i_tempo})
+
+    def _corrente_circuito(self, i_rails: dict[str, float]) -> None:
+        """Placa sem MCU: a corrente que o circuito tira a cada rail (da solução DC, ou do
+        ngspice com o circuito no tempo) passa para a energia."""
+        if i_rails != self._i_circuito:
+            self._i_circuito = dict(i_rails)
             try:  # a fonte mostra logo a corrente nova (e as baterias gastam por ela)
                 self.passo_energia(0)
             except Exception:  # noqa: BLE001 — a energia é informativa
@@ -1387,11 +1427,16 @@ class Simulacao:
             cs.externa(net, ext[net][0] if net in ext else None)
 
     def _passo_cosim(self, agora: float) -> None:
-        if self.cosim is not None and (not self._cosim_quer or time.monotonic() - self._cosim_pedido > COSIM_SEM_PEDIDO_S):
+        if self._tempo_spice:  # placa sem MCU: o ngspice corre sempre, com a placa inteira
+            if self.cosim is None and not self._iniciar_tempo(agora):
+                return
+            if time.monotonic() - self._cosim_pedido > COSIM_SEM_PEDIDO_S:
+                self._cosim_quer = set()  # a janela deixou de pedir pontas: o circuito continua
+        elif self.cosim is not None and (not self._cosim_quer or time.monotonic() - self._cosim_pedido > COSIM_SEM_PEDIDO_S):
             self._parar_cosim()
             self._cosim_quer = set()
             return
-        if self.cosim is not None and self.cosim.ns.recorte is not None and not self._cosim_quer <= self.cosim.ns.recorte:
+        if not self._tempo_spice and self.cosim is not None and self.cosim.ns.recorte is not None and not self._cosim_quer <= self.cosim.ns.recorte:
             self._parar_cosim()  # uma ponta nova fora do pedaço que se está a simular: recortar outra vez
         if self.cosim is None:
             if not self._cosim_quer or self._cosim_erro or self.estado_analogico()["motivo"]:
@@ -1415,7 +1460,7 @@ class Simulacao:
                 cs.iniciar()
             except Exception as e:  # noqa: BLE001 — sem ngspice ou netlist recusada: o resto continua
                 self._cosim_erro = str(e)
-                self._emit("sistema", {"estado": "osciloscópio analógico", "motivo": self._cosim_erro})
+                self._emit("sistema", {"estado": "osciloscópio analógico", "motivo": self._cosim_erro, "aviso": True})
                 return
             self.cosim, self._cosim_t0 = cs, agora
         cs = self.cosim
@@ -1441,8 +1486,12 @@ class Simulacao:
             self._cosim_falhou(cs)
             return False
         t0 = self._cosim_t0
-        for net, pts in cs.ler_amostras().items():
-            self.osc.amostras(osciloscopio.canal_v(net), [(t0 + t, v) for t, v in pts])
+        amostras = cs.ler_amostras()
+        for net, pts in amostras.items():
+            if net not in self._internas:
+                self.osc.amostras(osciloscopio.canal_v(net), [(t0 + t, v) for t, v in pts])
+        if self._tempo_spice:
+            self._aplicar_tempo(cs, amostras)
         if self._ultima_sol is not None and self.ambiente.mcu is not None and not self.ambiente.alimentacao:
             self._aplicar_entradas(self._ultima_sol, cs.ultimo)
         return True
@@ -1450,7 +1499,166 @@ class Simulacao:
     def _cosim_falhou(self, cs) -> None:
         self._cosim_erro = cs.erro or "o ngspice parou"
         self._parar_cosim()
-        self._emit("sistema", {"estado": "osciloscópio analógico", "motivo": self._cosim_erro})
+        if self._tempo_spice:
+            self._sem_tempo(self._cosim_erro)
+            return
+        self._emit("sistema", {"estado": "osciloscópio analógico", "motivo": self._cosim_erro, "aviso": True})
+
+    # --- circuito no tempo (placa sem MCU, ngspice sempre a correr) ----------------
+    def _quer_tempo(self) -> bool:
+        """O circuito anda no ngspice? Placa sem MCU, com saídas do circuito e a libngspice."""
+        if not self.circuito_spice or self.ambiente.mcu is not None or self.ambiente.alimentacao:
+            return False
+        if getattr(self.ambiente, "dc", None) is None or getattr(self.ambiente, "bib", None) is None:
+            return False
+        if not any(isinstance(m, OutputModel) and m.p.ativo == "circuito" for m in self.models):
+            return False
+        from . import spice
+
+        if not spice.disponivel():
+            self._tempo_erro = "sem a libngspice (brew install libngspice): só a solução DC"
+            return False
+        return True
+
+    def _do_ngspice(self, m) -> bool:
+        """Este LED/relé do circuito segue o ngspice (e não a solução DC)?"""
+        if not self._tempo_spice or m.p.ativo != "circuito":
+            return False
+        if self.cosim is None:  # o ngspice ainda está a arrancar: a placa começa desligada, não pela DC
+            return True
+        return any(x[0] in ("led", "bobina") and x[1] == m.p.ref for x in self._internas.values())
+
+    def _netlist_tempo(self):
+        """A netlist da placa inteira para o circuito no tempo, com um amperímetro em cada LED."""
+        from . import netlist_spice
+
+        amb, placa = self.ambiente, self.ambiente.dc
+        leds = [m.p.ref for m in self.models if isinstance(m, OutputModel) and m.p.ativo == "circuito" and m.p.tipo == "led"]
+        return netlist_spice.gerar(placa.nl, amb.bib, amb, placa.rails, externo=True, pasta=getattr(amb, "pasta", None),
+                                   externas=self._externas_possiveis(), amperimetros=leds)
+
+    def _iniciar_tempo(self, agora: float) -> bool:
+        """Arranca o ngspice com a placa inteira, do zero (`uic`: condensadores descarregados)."""
+        from . import cosim
+
+        placa = self.ambiente.dc
+        try:
+            ns = self._netlist_tempo()
+            cs = cosim.CoSim(ns, uic=True, max_amostras=TEMPO_MAX_AMOSTRAS)
+            internas: dict[str, tuple] = {}
+            for m in self.models:
+                if not isinstance(m, OutputModel) or m.p.ativo != "circuito" or len(internas) >= TEMPO_MAX_SONDAS:
+                    continue
+                ref = m.p.ref
+                if m.p.tipo == "led" and ref in ns.amperimetros:
+                    internas[f"i:{ref}"] = ("led", ref)
+                    cs.sondar_no(f"i:{ref}", ns.amperimetros[ref])
+                elif m.p.tipo == "rele" and ref in ns.bobinas:
+                    a, b, _, _ = ns.bobinas[ref]
+                    for lado, no in (("a", a), ("b", b)):
+                        internas[f"bobina:{ref}:{lado}"] = ("bobina", ref, lado)
+                        if no != "0":
+                            cs.sondar_no(f"bobina:{ref}:{lado}", no)
+            for net, vetor in sorted(ns.rails_fonte.items()):  # a corrente de cada fonte, para a energia
+                if len(internas) < TEMPO_MAX_SONDAS:
+                    internas[f"rail:{net}"] = ("rail", net)
+                    cs.sondar_no(f"rail:{net}", vetor)
+            for net in self._cosim_quer:
+                cs.sondar(net)
+            self._cosim_entradas(cs)
+            cs.iniciar()
+        except Exception as e:  # noqa: BLE001 — sem ngspice ou netlist recusada: fica a solução DC
+            self._sem_tempo(str(e))
+            return False
+        self._internas, self._tempo_ant = internas, {}
+        self.cosim, self._cosim_t0 = cs, agora
+        fora = sorted(r for r in ns.omitidos if placa.nl.components.get(r) is not None)
+        if fora:
+            self._emit("sistema", {"estado": "circuito no tempo", "aviso": True,
+                                   "motivo": "peças fora do ngspice (sem modelo): " + ", ".join(fora)})
+        return True
+
+    def _tempo_reconfigurado(self) -> None:
+        """A janela mudou a placa (uma fonte, um externo): se a netlist mudou, o ngspice
+        recomeça com ela no passo seguinte (do zero, como a placa a ligar outra vez)."""
+        if not self._tempo_spice or self.cosim is None:
+            return
+        try:
+            igual = self._netlist_tempo().texto == self.cosim.ns.texto
+        except Exception:  # noqa: BLE001 — se não der para comparar, recomeça
+            igual = False
+        if igual:
+            return
+        self._parar_cosim()
+        self._emit("sistema", {"estado": "circuito no tempo", "aviso": True,
+                               "motivo": "a placa mudou: o ngspice recomeçou do zero (condensadores descarregados)"})
+
+    def _sem_tempo(self, motivo: str) -> None:
+        """O ngspice não arrancou ou parou: os LEDs e os relés voltam à solução DC."""
+        self._tempo_spice = False
+        self._tempo_erro = motivo
+        self._internas, self._i_tempo = {}, {}
+        self._emit("sistema", {"estado": "circuito no tempo", "motivo": f"{motivo}; continua só com a solução DC", "aviso": True})
+        self._circuito_sujo = True
+        try:
+            self.passo_circuito()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _serie(self, cs, amostras: dict, chave: str) -> list[tuple[float, float]]:
+        """As amostras deste passo de uma sonda interna, com a última do passo anterior à frente."""
+        pts = list(amostras.get(chave) or [])
+        ant = self._tempo_ant.get(chave)
+        if pts:
+            self._tempo_ant[chave] = pts[-1]
+        elif chave in cs.ultimo:  # o ngspice não deu pontos novos: o valor mantém-se
+            pts = [(cs.t, cs.ultimo[chave])]
+        return ([ant] if ant is not None else []) + pts
+
+    def _aplicar_tempo(self, cs, amostras: dict) -> None:
+        """LEDs pela corrente média do passo; relés pela bobina, com a histerese do ngspice."""
+        por_ref = {m.p.ref: m for m in self.models if isinstance(m, OutputModel) and m.p.ativo == "circuito"}
+        feitos: set[str] = set()
+        i_rails: dict[str, float] = {}
+        for chave, info in self._internas.items():
+            if info[0] == "rail":  # a corrente que a fonte dá: no ngspice entra no + (negativa)
+                i = _media(self._serie(cs, amostras, chave))
+                if i is not None:
+                    i_rails[info[1]] = -i
+                continue
+            m = por_ref.get(info[1])
+            if m is None or info[1] in feitos:
+                continue
+            if info[0] == "led":
+                i = _media(self._serie(cs, amostras, chave))
+                if i is None:
+                    continue
+                m.p.detalhes["eletrico"] = {"i_ma": round(i * 1000, 2)}
+                on = i >= float(m.p.detalhes.get("i_visivel_a", I_VISIVEL_A))
+            else:
+                feitos.add(info[1])
+                _, _, op, lib = cs.ns.bobinas[info[1]]
+                sa = self._serie(cs, amostras, f"bobina:{info[1]}:a") if f"bobina:{info[1]}:a" in cs.sondas else []
+                sb = self._serie(cs, amostras, f"bobina:{info[1]}:b") if f"bobina:{info[1]}:b" in cs.sondas else []
+                on = m.ativo
+                for k in range(max(len(sa), len(sb))):
+                    va = sa[min(k, len(sa) - 1)][1] if sa else 0.0
+                    vb = sb[min(k, len(sb) - 1)][1] if sb else 0.0
+                    v = va - vb  # como o interruptor do ngspice: com o sinal (NO fecha acima de operar)
+                    on = v >= op if not on else v > lib
+                if sa or sb:
+                    va = sa[-1][1] if sa else 0.0
+                    vb = sb[-1][1] if sb else 0.0
+                    r = self.ambiente.dc._r_bobina(info[1]) if hasattr(self.ambiente.dc, "_r_bobina") else 0.0
+                    m.p.detalhes["eletrico"] = {"i_bobina_ma": round(abs(va - vb) / r * 1000, 2) if r else None}
+            if on != m.ativo:
+                m.ativo = on
+                m.transicoes += 1
+                self._emit("periferico", m.card())
+        if i_rails:
+            self._i_tempo = {n: round(i, 6) for n, i in i_rails.items()}  # ao µA: sem mudar por ruído numérico
+            dc = self._ultima_sol.i_rails if self._ultima_sol is not None else {}
+            self._corrente_circuito({**dc, **self._i_tempo})
 
     def _parar_cosim(self) -> None:
         cs, self.cosim = self.cosim, None
@@ -1567,6 +1775,7 @@ class Simulacao:
             "origem": self.ambiente.origem,
             "entradas_firmware": self.runner.entradas,
             "sem_firmware": self.sem_firmware,
+            "circuito_tempo": self._tempo_spice,
             "energia": self.energia.para_dict() if self.energia is not None else None,
         }
 
@@ -1606,6 +1815,7 @@ class Simulacao:
             if getattr(self.runner, "i2c", False):
                 for tipo, cfg in self._i2c().items():
                     self.runner.set_i2c(tipo, **cfg)
+        self._tempo_reconfigurado()
         self._apos_reconfigurar()
         self._emit("config", {"perifericos": [m.card() for m in self.models]})
 
@@ -1717,7 +1927,7 @@ class Simulacao:
         if self.ambiente.alimentacao and not self.runner.running():
             time.sleep(seconds)  # a placa não arranca: não há relógio do QEMU
             return
-        while self.tempo() < seconds and self.runner.running():
+        while self.tempo() < seconds - 1e-9 and self.runner.running():  # a mesma folga do `_fim` no ciclo
             time.sleep(0.02)
 
 
@@ -1755,6 +1965,7 @@ class _SemFirmware(_SemQemu):
         super().__init__(familia)
         self._a_correr = False
         self.t_virtual = 0.0
+        self._n_passos = 0  # o tempo é passos × passo_s, sem somar 0,01 mil vezes (o erro acumula)
         if familia:  # MCU sem firmware: o nível de cada pino vem do painel (`forcar`)
             self.tracker = _TrackerBancada(_EstadoBancada(familia), on_gpio)
 
@@ -1775,7 +1986,8 @@ class _SemFirmware(_SemQemu):
         return self._a_correr
 
     def avancar(self) -> bool:
-        self.t_virtual += self.passo_s or 0.01
+        self._n_passos += 1
+        self.t_virtual = self._n_passos * (self.passo_s or 0.01)
         return True
 
     def elapsed(self) -> float:

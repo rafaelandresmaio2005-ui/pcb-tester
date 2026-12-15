@@ -1,0 +1,12 @@
+# Ficha da biblioteca do projeto (pcbsim-biblioteca/): só os papéis dos pinos do 555.
+# Sem `eletrico`, o pcbsim usa o modelo ideal do tipo temporizador (saída de 0 V a VCC,
+# sem queda): os números do NE555 (queda da saída, corrente) entram aqui quando se lerem
+# na datasheet (formato em src/pcbsim/biblioteca/LEIA-ME.md).
+
+[[peca]]
+id = "NE555"
+tipo = "temporizador"
+descricao = "Temporizador 555 bipolar (NE555, SA555, NA555, SE555)"
+prioridade = 100
+reconhecer.valor = ["^(NE|SA|NA|SE)555"]
+pinos = { gnd = ["GND", "1"], disparo = ["TR", "TRIG", "2"], saida = ["Q", "OUT", "3"], reset = ["R", "RESET", "4"], controlo = ["CV", "CONT", "5"], limiar = ["THR", "THRES", "6"], descarga = ["DIS", "DISCH", "7"], vcc = ["VCC", "8"] }

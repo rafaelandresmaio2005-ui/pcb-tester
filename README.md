@@ -123,6 +123,11 @@ Exemplos:
 - `examples/estacao/`: o mesmo com um conector I2C (J4) onde ligam um ecrã OLED
   SSD1306 e um sensor SHT31 (bibliotecas da Adafruit); o ecrã aparece no painel e a
   temperatura muda-se com um cursor.
+- `examples/sem-mcu/`: placa sem microcontrolador (botão, interruptor, relé e LEDs):
+  simula-se só o circuito.
+- `examples/pisca-555/`: placa sem microcontrolador com um 555 astável que faz piscar
+  um LED; com a libngspice o circuito anda no tempo (`pcbsim simular
+  examples/pisca-555/pisca-555.pcb_sim --sem-interface --duracao 3`).
 
 ## Instalar no Mac
 

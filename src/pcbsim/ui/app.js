@@ -2515,7 +2515,9 @@ async function init() {
     else if (ev.tipo === "serie") addSerial(ev.dados.linha);
     else if (ev.tipo === "config") recarregarEstado();
     else if (ev.tipo === "sistema" && fase === "simular") {
-      if (ev.dados.estado === "sem alimentação") setUnpowered(ev.dados.motivo || "");
+      // Um aviso (circuito no tempo, osciloscópio analógico): a simulação continua a correr.
+      if (ev.dados.aviso) addSerial("— " + ev.dados.estado + ": " + (ev.dados.motivo || "") + " —");
+      else if (ev.dados.estado === "sem alimentação") setUnpowered(ev.dados.motivo || "");
       else if (ev.dados.estado === "brownout") {
         // O texto de cima é de antes: a partir daqui o firmware está parado.
         if (!emBrownout) addSerial("— brownout: " + (ev.dados.motivo || "o MCU ficou sem tensão") + " O firmware parou. —");

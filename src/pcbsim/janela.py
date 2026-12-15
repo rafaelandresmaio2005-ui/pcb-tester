@@ -57,13 +57,14 @@ class Opcoes:
     serie: bool = False
     porta: int = 0
     sem_firmware: bool = False  # --sem-firmware: não compila; os pinos do MCU põem-se à mão
+    circuito_dc: bool = False  # --circuito-dc: placa sem MCU só com a solução DC (sem o ngspice)
 
     @classmethod
     def de_args(cls, args) -> Opcoes:
         return cls(passo_ms=args.passo_ms, tempo_real=args.tempo_real, deterministico=args.deterministico,
                    spice_paralelo=getattr(args, "spice_paralelo", False),
                    acelerar_bateria=args.acelerar_bateria, sem_kicad_cli=args.sem_kicad_cli, serie=args.serie, porta=args.porta,
-                   sem_firmware=getattr(args, "sem_firmware", False))
+                   sem_firmware=getattr(args, "sem_firmware", False), circuito_dc=getattr(args, "circuito_dc", False))
 
 
 @dataclass
@@ -384,7 +385,7 @@ class Aplicacao:
             amb.energia.acelerar = o.acelerar_bateria
         sim = Simulacao(amb, flash, qemu=exe, placa=p.placa, nome=p.nome, passo_s=passo_s,
                         icount=bool(o.deterministico and passo_s) and not sem_firmware, ritmo_real=True,
-                        sem_firmware=sem_firmware)
+                        sem_firmware=sem_firmware, circuito_spice=not o.circuito_dc)
         sim.cosim_paralelo = o.spice_paralelo
         sim.listeners.append(cli.mostrar_eventos(o.serie))
         for ref, valor in iniciais:  # antes do start: o firmware arranca já com estes níveis

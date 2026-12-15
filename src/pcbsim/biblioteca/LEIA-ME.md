@@ -50,7 +50,8 @@ quando uma peça não é reconhecida; com a ferramenta MCP `guardar_ficha` fica 
 biblioteca do utilizador (um ficheiro `<id>.toml`) e serve para a próxima vez.
 
 Tipos: resistencia, condensador, bobine, fusivel, led, diodo, npn, pnp, nmos, pmos,
-opto, rele, regulador, mcu, conector, botao, interruptor, protecao, ci, buffer, cristal, mecanico.
+opto, rele, regulador, mcu, conector, botao, interruptor, protecao, ci, buffer, cristal, mecanico,
+jumper, temporizador, ampop, comparador, logica.
 
 ## Modelo SPICE do fabricante (`[peca.spice]`, opcional)
 
@@ -78,3 +79,52 @@ peça (id próprio, `reconhecer` pelo MPN, prioridade maior que a da ficha do pc
 fabricante ou comportamental, com a página de cada valor) em `guardar_ficha` com
 `modelo_spice`. O pcbsim confere o `.subckt`/`.model`, as portas contra os `pinos` e
 corre-o no ngspice (`netlist_spice.validar_modelo`) antes de o guardar ao lado da ficha.
+
+## CIs com modelo comportamental do pcbsim (`temporizador`, `ampop`, `comparador`, `logica`)
+
+Um 555, um ampop, um comparador ou uma porta lógica não precisa de um modelo do fabricante:
+o pcbsim tem um modelo comportamental para cada um destes tipos (`modelos/pcbsim.lib`), com
+os números do `eletrico` da ficha. Um campo em falta fica com o valor de um componente
+ideal (a omissão na tabela); os números vêm da datasheet, como nos outros tipos. Só o
+ngspice corre estes modelos (osciloscópio analógico e o circuito no tempo das placas sem
+MCU): na solução DC (multímetro, câmara térmica, `pcbsim validar`) as saídas destes CIs
+ficam soltas.
+
+| Tipo | Papéis dos pinos | `eletrico` (omissão) |
+|---|---|---|
+| `temporizador` (555) | `gnd`, `vcc`, `disparo`, `limiar`, `saida`; opcionais `reset` (sem ele, nunca em reset), `controlo`, `descarga` | `queda_alta_v` (0), `v_saida_baixa_v` (0), `r_saida_ohm` (10), `r_descarga_ohm` (10), `i_q_a` (0), `v_reset_v` (0,7) |
+| `ampop` | `vcc`, `vee` e, por unidade, `mais`, `menos`, `saida` | `gbw_hz` (1e6), `slew_v_us` (1), `ganho_malha_aberta` (1e5), `queda_alta_v` e `queda_baixa_v` (0: rail a rail), `r_saida_ohm` (50), `i_q_a` (0, da peça inteira) |
+| `comparador` | `vcc`, `gnd` e, por unidade, `mais`, `menos`, `saida` | `saida` (`"coletor_aberto"`, por omissão, ou `"push_pull"`), `r_on_ohm` (50), `t_resposta_s` (1e-6), `i_q_a` (0), `queda_alta_v` (0, só push-pull) |
+| `logica` | `vcc`, `gnd` e, por porta, as entradas `a` a `d` e a saída `y` | `funcao` (obrigatória: `nand`, `and`, `nor`, `or`, `xor`, `xnor`, `not`/`inversor`, `buf`/`buffer`), `schmitt` (false), `vt_frac` (0,5 de VCC), `vt_mais_frac` e `vt_menos_frac` (0,6 e 0,4, com `schmitt`), `r_saida_ohm` (50), `t_atraso_s` (5e-9) |
+
+O que o modelo faz:
+
+- 555: divisor interno de 3 × 5 kΩ e a tabela de funções da datasheet: RESET abaixo de
+  `v_reset_v` põe a saída baixa; DISPARO abaixo de metade do CONTROLO (1/3 de VCC) põe-na
+  alta; LIMIAR acima do CONTROLO (2/3 de VCC) põe-na baixa; com a saída baixa, a DESCARGA
+  liga à massa por `r_descarga_ohm`.
+- Ampop: ganho `ganho_malha_aberta`, produto ganho-largura de banda `gbw_hz`, `slew_v_us`
+  (V/µs) e saída limitada aos rails menos as quedas, por `r_saida_ohm`.
+- Comparador: saída baixa (por `r_on_ohm`) com IN+ abaixo de IN-; coletor aberto só puxa
+  para a massa (o pull-up está na placa).
+- Portas lógicas CMOS: cada entrada passa a 1 acima de `vt_frac`·VCC (Schmitt: acima de
+  `vt_mais_frac`·VCC e só volta a 0 abaixo de `vt_menos_frac`·VCC).
+
+Peças com várias unidades (ampop duplo, quatro portas NAND): os papéis de cada unidade em
+`unidades` e os comuns (alimentação) em `pinos`; uma unidade sem nada ligado à saída, ou
+fora do esquemático, fica fora da netlist.
+
+```toml
+[[peca]]
+id = "ampop-duplo-exemplo"
+tipo = "ampop"
+descricao = "Ampop duplo de 8 pinos (exemplo do formato)"
+prioridade = 100
+reconhecer.valor = ["^AMPOP-EXEMPLO"]
+pinos = { vcc = ["V+", "8"], vee = ["V-", "4"] }
+unidades = [ { mais = ["3"], menos = ["2"], saida = ["1"] },
+             { mais = ["5"], menos = ["6"], saida = ["7"] } ]
+# eletrico = { gbw_hz = ..., slew_v_us = ..., queda_alta_v = ... }, com os números da
+# datasheet do fabricante e a página de cada um num comentário.
+```
+
