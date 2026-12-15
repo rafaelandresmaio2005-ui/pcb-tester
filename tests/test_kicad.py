@@ -111,3 +111,29 @@ def test_contorno_com_cantos_bezier(tmp_path):
     ys = [p[1] for p in d["contorno"]]
     assert (min(xs), max(xs), min(ys), max(ys)) == pytest.approx((0, 100, 0, 100), abs=1e-6)
     assert len(d["recortes"]) == 1
+
+
+@pytest.mark.parametrize("com_juncao", [False, True], ids=["sem-juncao", "com-juncao"])
+def test_fios_cruzados_no_leitor_proprio(tmp_path, com_juncao):
+    # Os fios cruzam-se a meio, longe dos pinos. Só a junção os deve ligar.
+    simbolos = "\n".join(
+        f'(symbol (lib_id "Test:Terminal") (at {x} {y} 0) (unit 1)'
+        f' (property "Reference" "J{i}") (property "Value" "Terminal"))'
+        for i, (x, y) in enumerate(((10, 20), (30, 20), (20, 10), (20, 30)), start=1)
+    )
+    juncao = "(junction (at 20 20) (diameter 0) (color 0 0 0 0))" if com_juncao else ""
+    ficheiro = tmp_path / "cruzamento.kicad_sch"
+    ficheiro.write_text(f"""(kicad_sch (version 20231120) (generator eeschema)
+      (lib_symbols (symbol "Test:Terminal" (symbol "Terminal_1_1"
+        (pin passive line (at 0 0 0) (length 2.54) (name "~") (number "1")))))
+      (wire (pts (xy 10 20) (xy 30 20)))
+      (wire (pts (xy 20 10) (xy 20 30)))
+      {juncao}
+      {simbolos}
+    )""", encoding="utf-8")
+
+    nl = kicad.load(ficheiro, use_kicad_cli=False)
+    grupos = {frozenset(pinos) for pinos in nl.nets.values()}
+    horizontal = frozenset({("J1", "1"), ("J2", "1")})
+    vertical = frozenset({("J3", "1"), ("J4", "1")})
+    assert grupos == ({horizontal | vertical} if com_juncao else {horizontal, vertical})
