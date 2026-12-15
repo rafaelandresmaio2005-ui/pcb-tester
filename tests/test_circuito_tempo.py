@@ -434,6 +434,90 @@ def test_ngspice_que_falha_volta_a_solucao_dc(tmp_path, monkeypatch):
     assert [(round(t, 3), a) for t, a in _flancos(ev, "K1")] == [(0.1, True)]  # pela solução DC
 
 
+# --- placa com MCU sem firmware: os pinos à mão comandam o ngspice -------------------
+
+
+def _amb_rc_com_mcu():
+    """O blink com um RC entre dois pinos do ESP32: IO4 → R2 (10 kΩ) → IO5, com C1 (10 µF) à massa."""
+    sch = EX / "blink" / "blink.kicad_sch"
+    nl = kicad.load(sch, use_kicad_cli=False)
+    u1 = nl.components["U1"]
+    u1.pins["26"].net = "/A"  # IO4 (no blink ia para o LED externo)
+    u1.pins["29"] = Pin("29", "IO5", "/B")
+    del nl.components["J1"]
+    nl.components["R2"] = _r("R2", "10k", "/A", "/B")
+    nl.components["C1"] = _comp("C1", "10uF", "Device:C", {"1": ("", "/B"), "2": ("", "GND")})
+    amb, *_ = cli._build(nl, sch, False)
+    return amb
+
+
+@sem_ngspice
+def test_sem_firmware_o_pino_le_o_rc_no_tempo():
+    sim = Simulacao(_amb_rc_com_mcu(), None, sem_firmware=True, passo_s=0.005)
+    ev = []
+    sim.listeners.append(ev.append)
+    sim.agendar(0.1, "U1.GPIO4", "1")
+    sim.agendar(0.1, "U1.GPIO2", "1")  # o LED D1 do blink, pelo ngspice
+    sim.start()
+    try:
+        assert sim.relogio() == "sem firmware (pinos do MCU à mão), circuito no tempo (ngspice), passos de 5 ms"
+        sim.wait(0.5)
+    finally:
+        sim.stop()
+    lido = [(e.t, e.dados["lido"]) for e in ev if e.tipo == "periferico" and e.dados["ref"] == "U1.GPIO5"]
+    mudancas = [lido[0]] + [b for a, b in itertools.pairwise(lido) if a[1] != b[1]]
+    assert [x for _, x in mudancas] == [0, None, 1], mudancas  # 0, entre VIL e VIH, 1
+    # τ = (10 kΩ + 25 Ω do pino) · 10 µF; lê 1 acima de 0,75 · 3,3 V. A entrada muda no passo dos
+    # 0,1 s e a leitura é a do fim de cada passo: a resolução é o passo (5 ms).
+    t1 = 0.1 + 10025 * 10e-6 * math.log(1 / (1 - 0.75))
+    assert mudancas[2][0] == pytest.approx(t1, abs=0.011)
+    assert _flancos(ev, "D1") == [(0.1, True)]
+    # Só com a solução DC o condensador não existe: o pino lê 1 logo no passo da mudança.
+    sim = Simulacao(_amb_rc_com_mcu(), None, sem_firmware=True, passo_s=0.005, circuito_spice=False)
+    ev = []
+    sim.listeners.append(ev.append)
+    sim.agendar(0.1, "U1.GPIO4", "1")
+    sim.start()
+    try:
+        sim.wait(0.2)
+    finally:
+        sim.stop()
+    assert [(e.t, e.dados["lido"]) for e in ev if e.tipo == "periferico" and e.dados["ref"] == "U1.GPIO5"][-1] == (0.1, 1)
+
+
+@sem_ngspice
+def test_sem_firmware_os_reles_seguem_o_ngspice():
+    sch = EX / "reles-4-canais" / "reles-4-canais.kicad_sch"
+    amb, *_ = cli._build(kicad.load(sch, use_kicad_cli=False), sch, True)
+    sim = Simulacao(amb, None, sem_firmware=True, passo_s=0.01)
+    ev = []
+    sim.listeners.append(ev.append)
+    sim.agendar(0.2, "U4.GPIO5", "0")  # o opto e o transístor fecham o K4 (os 4 canais são ativos a 0)
+    sim.agendar(0.5, "U4.GPIO5", "1")
+    sim.start()
+    try:
+        assert {"i:D8", "bobina:K4:a", "pino:U4.GPIO5"} <= set(sim._internas)
+        sim.wait(0.7)
+    finally:
+        sim.stop()
+    assert _flancos(ev, "K4") == [(0.2, True), (0.5, False)]
+    assert _flancos(ev, "D8") == [(0.2, True), (0.5, False)]
+    assert _flancos(ev, "J4") == [(0.2, True), (0.5, False)]  # a carga segue o relé
+    k4 = next(e.dados for e in ev if e.tipo == "periferico" and e.dados["ref"] == "K4" and e.dados["aceso"])
+    assert k4["eletrico"]["i_bobina_ma"] == pytest.approx(5 / 70 * 1000, rel=0.1)  # quase 5 V na bobina de 70 Ω
+
+
+def test_terminal_mostra_o_pino_so_quando_muda_o_que_le(capsys):
+    from pcbsim.sim import Evento
+
+    show = cli.mostrar_eventos()
+    for t, v, lido in [(0.1, 0.1, 0), (0.2, 0.5, 0), (0.3, 1.2, None), (0.4, 2.6, 1), (0.5, 2.9, 1)]:
+        show(Evento(t, "periferico", {"tipo": "pino", "ref": "U1.GPIO5", "estado": "z", "lido": lido,
+                                     "acima_do_maximo": False, "texto": f"solto · {v} V"}))
+    linhas = capsys.readouterr().out.splitlines()
+    assert [x.split("]")[0].strip("[ s") for x in linhas] == ["0.100", "0.300", "0.400"]
+
+
 # --- no terminal ------------------------------------------------------------------------
 
 

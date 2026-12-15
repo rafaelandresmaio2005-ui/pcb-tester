@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from pcbsim import cli, janela, kicad, qemu
+from pcbsim import cli, janela, kicad, qemu, spice
 from pcbsim.board import Periferico
 from pcbsim.sim import PinoModel, Simulacao, pinos_sem_firmware
 
@@ -64,7 +64,7 @@ def test_pino_a_0_liga_o_rele_e_solto_desliga(amb):
 
 
 def test_pino_solto_mostra_a_tensao_do_circuito(amb):
-    s = Simulacao(amb, None, sem_firmware=True, passo_s=0.01)
+    s = Simulacao(amb, None, sem_firmware=True, passo_s=0.01, circuito_spice=False)
     s.start()
     try:
         c = _cards(s)["U4.GPIO5"]
@@ -73,6 +73,21 @@ def test_pino_solto_mostra_a_tensao_do_circuito(amb):
         assert c["tensao"] > 3.6 and c["acima_do_maximo"]
         assert "acima do máximo do pino" in c["texto"] and "lê 1" in c["texto"]
         assert s.solucao_dc().tensao("/IO_5") == pytest.approx(c["tensao"], abs=1e-3)
+    finally:
+        s.stop()
+
+
+@pytest.mark.skipif(not spice.disponivel(), reason="sem a libngspice")
+def test_pino_solto_pelo_ngspice(amb):
+    s = Simulacao(amb, None, sem_firmware=True, passo_s=0.01)
+    s.start()
+    try:
+        assert "circuito no tempo" in s.relogio()
+        assert _esperar(lambda: _cards(s)["U4.GPIO5"]["tensao"] is not None)
+        c = _cards(s)["U4.GPIO5"]
+        # No ngspice os LEDs têm a curva exponencial do díodo: com os nA da fuga do pino conduzem
+        # com menos tensão do que no modelo DC, e o pino fica abaixo dos 3,6 V (mas lê 1).
+        assert 2.5 < c["tensao"] < 3.6 and c["lido"] == 1 and not c["acima_do_maximo"]
     finally:
         s.stop()
 
