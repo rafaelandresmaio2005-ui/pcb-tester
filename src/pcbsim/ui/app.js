@@ -753,7 +753,8 @@ let semPlaca = false; // sem .kicad_pcb (só o esquemático): as peças da placa
 function applyCard(card) {
   states.set(card.ref, card);
   if (card.avaria || card.modo === "nunca") markBroken(card.ref);
-  if (card.local === "placa" && card.tipo !== "adc_isolado" && !semPlaca) {
+  // Pinos do MCU sem firmware: não são uma peça da placa 3D, ficam sempre no painel.
+  if (card.local === "placa" && card.tipo !== "adc_isolado" && card.tipo !== "pino" && !semPlaca) {
     const e = byRef.get(card.ref);
     if (e) {
       if (card.tipo === "led") setLed(e, card.aceso, card.cor);
@@ -775,6 +776,7 @@ const CATEGORIA_ICONE = {
   fonte: "energia", bateria: "energia", pre_carga: "energia",
   carga: "saida", sinal: "saida", led: "saida", rele: "saida",
   botao: "entrada", interruptor: "entrada", entrada: "entrada", reset: "entrada", analogico: "entrada",
+  pino: "entrada",
   ecra: "comunicacao", sensor: "comunicacao", can: "comunicacao", adc_isolado: "comunicacao",
 };
 const COR_CATEGORIA = {
@@ -800,6 +802,7 @@ const TITULOS = {
   botao: "Botão", interruptor: "Interruptor", entrada: "Entrada digital", reset: "Reset",
   analogico: "Sinal analógico", ecra: "Ecrã OLED", sensor: "Sensor",
   can: "Nó CAN", pre_carga: "Sistema de tração", adc_isolado: "ADC isolado",
+  pino: "Pino do MCU",
 };
 const TITULOS_PLACA = { led: "LED", rele: "Relé" }; // peças da placa no painel (sem .kicad_pcb)
 const ENTRADAS = new Set(["botao", "interruptor", "entrada", "reset", "analogico"]);
@@ -872,6 +875,7 @@ function renderExternal(card) {
   let sub = d.nome || "";
   const gp = card.gpio >= 0 ? nomeGpio(card.gpio) : d.gpio_esquema >= 0 ? `${nomeGpio(d.gpio_esquema)} sem ligação` : "";
   if (card.tipo === "carga") sub = `${d.nome || ""} · relé ${d.rele} · ${gp}`;
+  else if (card.tipo === "pino") sub = `sem firmware · net ${String(d.net || "").replace(/^\//, "") || "?"}`;
   else if (card.modo === "circuito") sub = card.local === "placa" && card.tipo === "rele" ? "pela bobina, no circuito" : "no circuito da placa";
   else if (card.tipo === "led" || card.tipo === "sinal" || ENTRADAS.has(card.tipo)) sub = `${d.nome || ""} · ${card.conector} · ${gp || "sem GPIO"}`;
   else if (card.tipo === "fonte" || card.tipo === "bateria") sub = `${d.nome || ""} · net ${String(d.net || "").replace(/^\//, "")}`;
@@ -949,6 +953,30 @@ function renderExternal(card) {
       : !card.firmware ? "o firmware não vê o sensor: falta o QEMU do pcbsim (pcbsim instalar-qemu --compilar)"
       : `SHT3x em 0x${(d.endereco ?? 0x44).toString(16).toUpperCase()} · SDA GPIO${d.sda_gpio} · SCL GPIO${d.scl_gpio}`;
     v.appendChild(n);
+  } else if (card.tipo === "pino") {
+    // Sem firmware: o utilizador faz de firmware e põe o pino a 0, a 1 ou solto (entrada).
+    ico.innerHTML = icone("pino");
+    el.title = "";
+    v.className = "v" + (card.estado !== "z" ? " on" : "") + (card.acima_do_maximo ? " err" : "");
+    let seg = v.querySelector(".estados");
+    if (!seg) {
+      v.innerHTML = '<div class="estados"></div><div class="lido"></div>';
+      seg = v.querySelector(".estados");
+      for (const [val, txt] of [["z", "Solto"], ["0", "0"], ["1", "1"]]) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.dataset.valor = val;
+        b.textContent = txt;
+        b.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+        b.addEventListener("click", (ev) => { ev.stopPropagation(); enviarEntrada(el.dataset.ref, val); });
+        seg.appendChild(b);
+      }
+    }
+    for (const b of seg.querySelectorAll("button")) {
+      b.classList.toggle("ativo", b.dataset.valor === card.estado);
+      b.disabled = !!d.so_entrada && b.dataset.valor !== "z";
+    }
+    v.querySelector(".lido").textContent = card.texto;
   } else if (card.tipo === "analogico") {
     ico.innerHTML = icone("analogico");
     el.title = "";

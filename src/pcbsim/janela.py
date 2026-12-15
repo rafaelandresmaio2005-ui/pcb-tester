@@ -56,12 +56,14 @@ class Opcoes:
     sem_kicad_cli: bool = False
     serie: bool = False
     porta: int = 0
+    sem_firmware: bool = False  # --sem-firmware: não compila; os pinos do MCU põem-se à mão
 
     @classmethod
     def de_args(cls, args) -> Opcoes:
         return cls(passo_ms=args.passo_ms, tempo_real=args.tempo_real, deterministico=args.deterministico,
                    spice_paralelo=getattr(args, "spice_paralelo", False),
-                   acelerar_bateria=args.acelerar_bateria, sem_kicad_cli=args.sem_kicad_cli, serie=args.serie, porta=args.porta)
+                   acelerar_bateria=args.acelerar_bateria, sem_kicad_cli=args.sem_kicad_cli, serie=args.serie, porta=args.porta,
+                   sem_firmware=getattr(args, "sem_firmware", False))
 
 
 @dataclass
@@ -315,6 +317,10 @@ class Aplicacao:
                 self._log(g, "Placa sem MCU: simula-se só o circuito, sem firmware.")
                 self._arrancar(g, p, None, None)
                 return
+            if self.opcoes.sem_firmware or not self._tem_firmware(p):  # MCU sem firmware: os pinos põem-se à mão no painel
+                self._log(g, "Sem firmware: o MCU não corre; os pinos dele põem-se à mão no painel (0, 1 ou solto).")
+                self._arrancar(g, p, None, None)
+                return
             exe = qemu.find_qemu()
             if exe is None:
                 raise ErroJanela("falta o QEMU da Espressif: corre `pcbsim instalar-qemu --compilar` no Terminal")
@@ -326,6 +332,12 @@ class Aplicacao:
             if not isinstance(e, (ErroJanela, firmware.FirmwareError, qemu.QemuError, SystemExit, OSError)):
                 traceback.print_exc()
             self._falhou(g, inicio._mensagem(e))
+
+    @staticmethod
+    def _tem_firmware(p: Projeto) -> bool:
+        cfg, fw = p.cfg, p.fw
+        return bool(p.flash or (cfg.flash and cfg.flash_path and cfg.flash_path.exists())
+                    or (fw is not None and ((fw / "platformio.ini").exists() or firmware.e_sketch(fw))))
 
     def _flash(self, g: int, p: Projeto) -> Path:
         """A imagem de flash: a do terminal (--flash), a do .pcb_sim, ou compilada agora."""
@@ -361,7 +373,8 @@ class Aplicacao:
             iniciais = list(self.iniciais)
             amb = self._copia(p.editor.amb)
         passo_s = None
-        if amb.mcu is None:
+        sem_firmware = amb.mcu is not None and flash is None
+        if amb.mcu is None or sem_firmware:
             passo_s = (o.passo_ms or cli.PASSO_SEM_MCU_MS) / 1000
         elif not o.tempo_real and qemu.tem_relogio(exe):
             passo_s = (o.passo_ms or cli.passo_automatico_ms(amb)) / 1000
@@ -370,7 +383,8 @@ class Aplicacao:
         if o.acelerar_bateria and getattr(amb, "energia", None) is not None:
             amb.energia.acelerar = o.acelerar_bateria
         sim = Simulacao(amb, flash, qemu=exe, placa=p.placa, nome=p.nome, passo_s=passo_s,
-                        icount=bool(o.deterministico and passo_s), ritmo_real=True)
+                        icount=bool(o.deterministico and passo_s) and not sem_firmware, ritmo_real=True,
+                        sem_firmware=sem_firmware)
         sim.cosim_paralelo = o.spice_paralelo
         sim.listeners.append(cli.mostrar_eventos(o.serie))
         for ref, valor in iniciais:  # antes do start: o firmware arranca já com estes níveis

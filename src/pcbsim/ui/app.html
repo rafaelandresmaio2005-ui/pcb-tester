@@ -149,6 +149,10 @@
   .card .can-tx input { font: 11px var(--mono); width: 110px; background: transparent; color: inherit; border: 1px solid var(--line); border-radius: 4px; padding: 1px 4px; }
   .card .can-tx button, .card .falhas span { cursor: pointer; }
   .card .analog { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
+  .card .estados { display: flex; gap: 2px; margin: 2px 0; }
+  .card .estados button { min-width: 34px; padding: 1px 6px; font: inherit; border-radius: 4px; cursor: pointer; }
+  .card .estados button.ativo { background: var(--main-color-fixed, #2F7FD8); color: #fff; }
+  .card .estados button:disabled { opacity: 0.4; cursor: default; }
   .card .analog input { flex: 1; min-width: 0; accent-color: #c9a7ff; }
   .card .analog span { font-variant-numeric: tabular-nums; min-width: 52px; text-align: right; }
   .card .bat { height: 6px; border-radius: 3px; background: var(--button-bg-normal); margin: 5px 0 3px; overflow: hidden; }

@@ -501,6 +501,154 @@ class TracaoModel:
 
 ENTRADAS = ("botao", "interruptor", "entrada", "reset", "analogico")
 I2C = ("ecra", "sensor")
+ESTADOS_PINO = {"z": "z", "solto": "z", "entrada": "z", "0": "0", "baixo": "0", "1": "1", "alto": "1"}
+
+
+@dataclass
+class PinoModel:
+    """Um GPIO do MCU numa placa sem firmware: o utilizador põe-no a 0, a 1 ou solto
+    (entrada, alta impedância) no painel, como faria o firmware.
+
+    Não vai para o `.pcb_sim`: existe só enquanto a placa corre sem firmware. Solto,
+    mostra a tensão que o circuito põe no pino (dc.Solucao) e o nível que o MCU leria."""
+
+    p: Periferico
+    estado: str = "z"  # "z" | "0" | "1"
+    transicoes: int = 0
+    tensao: float | None = None  # V na net do pino, pela última solução do circuito
+    vdd: float = 3.3
+    v_max: float | None = None  # máximo absoluto do pino (ficha do MCU, `v_max_pino_v`)
+
+    @property
+    def so_entrada(self) -> bool:
+        return bool(self.p.detalhes.get("so_entrada"))
+
+    def set(self, valor) -> bool:
+        if isinstance(valor, bool):
+            novo = "1" if valor else "0"
+        else:
+            novo = ESTADOS_PINO.get(str(valor).strip().lower())
+        if novo is None:
+            raise ValueError(f"{self.p.ref}: estado {valor!r} desconhecido (usa 0, 1 ou solto)")
+        if novo != "z" and self.so_entrada:
+            raise ValueError(f"{self.p.ref}: o {self.p.detalhes.get('nome')} só pode ser entrada")
+        if novo == self.estado:
+            return False
+        self.estado = novo
+        self.transicoes += 1
+        return True
+
+    def ler(self, sol) -> bool:
+        """Guarda a tensão que o circuito dá no pino; True se mudou o que o cartão mostra."""
+        v = sol.tensao(self.p.net) if sol is not None else None
+        v = None if v is None else round(v, 3)
+        if v == self.tensao:
+            return False
+        self.tensao = v
+        return True
+
+    def nivel_lido(self) -> int | None:
+        """O que o MCU leria no pino (limiares do CMOS), ou None com o pino flutuante."""
+        if self.estado != "z":
+            return int(self.estado)
+        if self.tensao is None:
+            return None
+        if self.tensao >= VIH_FRACAO * self.vdd:
+            return 1
+        if self.tensao <= VIL_FRACAO * self.vdd:
+            return 0
+        return None
+
+    def card(self) -> dict:
+        v = "" if self.tensao is None else f" · {self.tensao:.2f} V".replace(".", ",")
+        if self.estado == "z":
+            lido = self.nivel_lido()
+            texto = "solto" + (v or " · flutuante") + ("" if lido is None or not v else f" · lê {lido}")
+        else:
+            texto = f"saída a {self.estado}{v}"
+        acima = self.v_max is not None and self.tensao is not None and self.tensao > self.v_max
+        if acima:  # o modelo DC não tem os díodos de proteção do pino: na placa real passa corrente por eles
+            texto += f" · acima do máximo do pino ({self.v_max:g} V)".replace(".", ",")
+        return {
+            "tipo": "pino",
+            "ref": self.p.ref,
+            "gpio": self.p.gpio,
+            "local": "placa",
+            "conector": self.p.conector,
+            "detalhes": self.p.detalhes,
+            "aceso": self.estado == "1",
+            "estado": self.estado,
+            "transicoes": self.transicoes,
+            "texto": texto,
+            "tensao": self.tensao,
+            "acima_do_maximo": acima,
+            "modo": "",
+            "entrada": True,
+            "firmware": True,
+            "cor": "verde",
+        }
+
+    def update(self, gpio: GpioState) -> bool:
+        return False
+
+
+def pinos_sem_firmware(ambiente: Ambiente) -> list[PinoModel]:
+    """Um `PinoModel` por GPIO do MCU cuja net chega a outra peça da placa."""
+    from .board import FAMILIAS, nome_gpio
+
+    mcu = ambiente.mcu
+    placa = getattr(ambiente, "dc", None)
+    if mcu is None:
+        return []
+    so_entrada = set(FAMILIAS.get(mcu.familia, {}).get("so_entrada", ()))
+    if placa is not None:
+        outras: dict[str, set[str]] = {}
+        for c in placa.nl.components.values():
+            for pin in c.pins.values():
+                if pin.net:
+                    outras.setdefault(pin.net, set()).add(c.ref)
+        gpio_net = {g: n for g, n in placa.gpio_net.items() if outras.get(n, set()) - {mcu.ref}}
+        vdd = float(placa.drive.get("v", 3.3))
+        v_max = placa.drive.get("v_max")
+    else:
+        gpio_net = {g: "" for g in mcu.gpio_por_pino.values()}
+        vdd, v_max = 3.3, None
+    out = []
+    for g in sorted(gpio_net):
+        nome = nome_gpio(mcu.familia, g)
+        p = Periferico("pino", f"{mcu.ref}.{nome}", g, "", gpio_net[g],
+                       {"nome": nome, "net": gpio_net[g], "so_entrada": g in so_entrada}, local="placa",
+                       conector=f"{mcu.ref}.{nome}")
+        out.append(PinoModel(p, vdd=vdd, v_max=v_max))
+    return out
+
+
+class _EstadoBancada:
+    """O lugar do GpioState numa placa sem firmware: o nível de cada pino é o que o
+    utilizador pôs no painel ("0", "1" ou "z")."""
+
+    def __init__(self, familia: str):
+        self.familia = familia
+        self.niveis: dict[int, str] = {}
+        self.sinal: dict = {}
+
+    def periferico(self, gpio: int) -> str | None:
+        return None
+
+    def level(self, gpio: int) -> int:
+        return 1 if self.niveis.get(gpio) == "1" else 0
+
+    def is_output(self, gpio: int) -> bool:
+        return self.niveis.get(gpio, "z") != "z"
+
+
+@dataclass
+class _TrackerBancada:
+    state: _EstadoBancada
+    on_change: Callable | None = None
+
+    def bitrate_can(self) -> float | None:
+        return None
 
 
 def make_model(p: Periferico):
@@ -543,11 +691,18 @@ class Simulacao:
     passo_s: float | None = None  # passo do relógio do pcbsim (s); None = tempo real
     icount: bool = False  # com o relógio: -icount, o mesmo resultado em todas as corridas
     ritmo_real: bool = False  # por passos: não andar mais depressa do que o relógio do Mac
+    # Placa com MCU mas sem firmware: o MCU não corre; os pinos põem-se à mão no painel
+    # (`PinoModel`) e o resto (circuito, energia, instrumentos) anda com o relógio do pcbsim.
+    sem_firmware: bool = False
 
     def __post_init__(self):
         if self.passo_s is not None and not self.passo_s > 0:  # um passo ≤ 0 nunca faz andar o tempo
             raise ValueError(f"o passo do relógio tem de ser positivo (deu {self.passo_s * 1000:g} ms)")
-        self.models = [make_model(p) for p in self.ambiente.perifericos]
+        if self.ambiente.mcu is None:
+            self.sem_firmware = False
+        if self.sem_firmware and self.passo_s is None:
+            self.passo_s = _SemFirmware.passo_s
+        self.models = self._fazer_modelos(self.ambiente)
         if self.ambiente.alimentacao:  # placa sem energia: nada na placa acende
             for m in self.models:
                 if isinstance(m, OutputModel):
@@ -569,6 +724,7 @@ class Simulacao:
         self.erro: str = ""  # porque é que a simulação parou antes do tempo, se parou
         self._pendentes: list[Callable[[], object]] = []  # pedidos da janela, para o fim do passo
         self._ciclo_thread: threading.Thread | None = None
+        self._fim: float | None = None  # `wait()`: o relógio por passos para aqui
         self._iniciada = False
         self._parar = False
         self._circuito_sujo = True  # uma entrada do circuito mudou: resolver no fim do passo
@@ -595,9 +751,26 @@ class Simulacao:
         self.perfil_python = False  # `--perfil-python`: o ciclo corre com o cProfile
         self.perfil_stats = None  # cProfile.Profile do ciclo, no fim
 
+    def _fazer_modelos(self, ambiente: Ambiente, antes: list | None = None) -> list:
+        """Os modelos dos periféricos e, sem firmware, um `PinoModel` por GPIO ligado
+        (com o estado que já tinha, ao reconfigurar)."""
+        models = [make_model(p) for p in ambiente.perifericos]
+        if self.sem_firmware:
+            estados = {m.p.gpio: m.estado for m in (antes or []) if isinstance(m, PinoModel)}
+            for m in pinos_sem_firmware(ambiente):
+                m.estado = estados.get(m.p.gpio, "z")
+                models.append(m)
+        return models
+
     def _criar_runner(self, familia: str):
         if self.ambiente.mcu is None:  # placa sem MCU: só o circuito, com o relógio do pcbsim
             return _SemFirmware()
+        if self.sem_firmware:  # MCU sem firmware: os pinos são os do painel
+            r = _SemFirmware(familia, on_gpio=self._on_gpio)
+            for m in self.models:
+                if isinstance(m, PinoModel):
+                    r.tracker.state.niveis[m.p.gpio] = m.estado
+            return r
         from . import renode
 
         if renode.e_stm32(familia):  # STM32: o Renode, com o ELF (flash_image é o ELF)
@@ -689,6 +862,8 @@ class Simulacao:
             ms = f"{(self.runner.passo_s or 0) * 1000:g}".replace(".", ",")
             if self.ambiente.mcu is None:
                 return f"só o circuito, passos de {ms} ms"
+            if self.sem_firmware:
+                return f"sem firmware (pinos do MCU à mão), passos de {ms} ms"
             return f"passos de {ms} ms" + (", igual em todas as corridas (icount)" if self.runner.icount else "")
         return "tempo real"
 
@@ -720,6 +895,14 @@ class Simulacao:
         t_circuito = -1.0
         versao_ecra = -1
         while not self._parar and r.running():
+            if self._fim is not None and self.tempo() >= self._fim - 1e-9:
+                # `wait()` chegou ao fim pedido: não passar dele (sem MCU o relógio corre muito à
+                # frente do Mac); os pedidos da janela continuam a entrar.
+                self._aplicar_pendentes(self.tempo())
+                if self._circuito_sujo:
+                    self.passo_circuito()
+                time.sleep(0.002)
+                continue
             t_ini = time.perf_counter()
             antes = self.tempo()
             if r.em_reset:
@@ -1107,6 +1290,8 @@ class Simulacao:
         for m in self.models:
             if isinstance(m, OutputModel) and m.circuito(sol):
                 self._emit("periferico", m.card())
+            elif isinstance(m, PinoModel) and m.ler(sol):
+                self._emit("periferico", m.card())
         if com_mcu and not self.ambiente.alimentacao:
             self._aplicar_entradas(sol, self.cosim.ultimo if self.cosim is not None else None)
         if self.ambiente.mcu is None and sol.i_rails != self._i_circuito:
@@ -1345,6 +1530,8 @@ class Simulacao:
                 else:
                     # Entrada do circuito (placa sem MCU): é a simulação que a vê, sem firmware.
                     m.firmware = m.p.ativo == "circuito" or (self.runner.entradas and (m.p.gpio >= 0 or m.p.tipo == "reset"))
+                    if self.sem_firmware:  # sem firmware: o cartão do pino mostra o que ele lê
+                        m.firmware = True
 
     def stop(self) -> None:
         self._parar = True
@@ -1379,6 +1566,7 @@ class Simulacao:
             "alimentacao": self.ambiente.alimentacao,
             "origem": self.ambiente.origem,
             "entradas_firmware": self.runner.entradas,
+            "sem_firmware": self.sem_firmware,
             "energia": self.energia.para_dict() if self.energia is not None else None,
         }
 
@@ -1391,7 +1579,7 @@ class Simulacao:
         self._reconfigurar(ambiente)
 
     def _reconfigurar(self, ambiente: Ambiente) -> None:
-        models = [make_model(p) for p in ambiente.perifericos]
+        models = self._fazer_modelos(ambiente, self.models)
         state = self.runner.tracker.state
         for m in models:
             if isinstance(m, OutputModel):
@@ -1430,7 +1618,10 @@ class Simulacao:
         No modo por passos, um pedido de outra thread (a janela) entra no fim do passo
         em curso, com o QEMU parado."""
         if not self._no_ciclo():
-            if not any(m.p.ref == ref for m in self.models):
+            m = next((m for m in self.models if m.p.ref == ref), None)
+            if m is None:
+                return False
+            if isinstance(m, PinoModel) and not isinstance(valor, bool) and str(valor).strip().lower() not in ESTADOS_PINO:
                 return False
             with self._lock:
                 self._pendentes.append(lambda: self._entrada(ref, valor))
@@ -1439,6 +1630,19 @@ class Simulacao:
 
     def _entrada(self, ref: str, valor) -> bool:
         for m in self.models:
+            if isinstance(m, PinoModel) and m.p.ref == ref:
+                try:
+                    mudou = m.set(valor)
+                except ValueError:
+                    return False
+                v_antes = m.tensao
+                if mudou:
+                    self.runner.forcar(m.p.gpio, m.estado)
+                    self._circuito_sujo = True
+                    self.passo_circuito()  # o pino mexe já no circuito (LEDs, multímetro)
+                if m.tensao == v_antes:  # senão o passo_circuito já mandou o cartão
+                    self._emit("periferico", m.card())
+                return True
             if isinstance(m, SupplyModel) and m.p.ref == ref and isinstance(valor, dict):
                 en = getattr(self.ambiente, "energia", None)
                 f = next((f for f in (en.fontes if en else []) if f.ref == ref), None)
@@ -1502,8 +1706,14 @@ class Simulacao:
                 return True
         return False
 
+    def limitar(self, seconds: float | None) -> None:
+        """No modo por passos, o relógio não passa dos `seconds` (antes do `start`: nem um passo a mais)."""
+        if getattr(self.runner, "passos", False):
+            self._fim = seconds
+
     def wait(self, seconds: float) -> None:
         """Espera até a simulação chegar aos `seconds` segundos (tempo virtual no modo por passos)."""
+        self.limitar(seconds)
         if self.ambiente.alimentacao and not self.runner.running():
             time.sleep(seconds)  # a placa não arranca: não há relógio do QEMU
             return
@@ -1541,10 +1751,22 @@ class _SemFirmware(_SemQemu):
     passos = True
     passo_s = 0.01
 
-    def __init__(self):
-        super().__init__("")
+    def __init__(self, familia: str = "", on_gpio: Callable | None = None):
+        super().__init__(familia)
         self._a_correr = False
         self.t_virtual = 0.0
+        if familia:  # MCU sem firmware: o nível de cada pino vem do painel (`forcar`)
+            self.tracker = _TrackerBancada(_EstadoBancada(familia), on_gpio)
+
+    def forcar(self, gpio: int, estado: str) -> None:
+        """Põe um pino do MCU a "0", "1" ou "z" (solto), como o firmware faria."""
+        st = self.tracker.state
+        if not isinstance(st, _EstadoBancada):
+            return
+        antes = (st.is_output(gpio), st.level(gpio))
+        st.niveis[gpio] = estado
+        if (st.is_output(gpio), st.level(gpio)) != antes and self.tracker.on_change:
+            self.tracker.on_change(st, gpio, st.level(gpio))
 
     def start(self) -> None:
         self._a_correr = True
