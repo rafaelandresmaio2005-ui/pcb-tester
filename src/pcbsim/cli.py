@@ -682,10 +682,10 @@ def agendar_entradas(sim, entradas: list[str], duracao: float | None = None) -> 
             raise SystemExit(f"--entrada {txt!r}: o tempo (depois do @) não pode ser negativo")
         if duracao is not None and atraso > duracao:
             print(f"Aviso: --entrada {txt}: aos {quando} s, depois do fim da simulação (--duracao {duracao:g}); não vai acontecer.")
-        m = next((m for m in sim.models if m.p.ref == ref and (hasattr(m, "nivel") or m.p.tipo in ("sensor", "bateria", "can", "pre_carga"))), None)
+        m = next((m for m in sim.models if m.p.ref == ref and (hasattr(m, "nivel") or m.p.tipo in ("sensor", "bateria", "can", "pre_carga", "pino"))), None)
         if m is None:
             raise SystemExit(f"--entrada: {ref} não é uma entrada desta placa")
-        if m.p.tipo in ("can", "pre_carga"):  # CAN=100#01@3 · TS=f2_aberto=1@2 · TS=acumulador_v=400@1
+        if m.p.tipo in ("can", "pre_carga", "pino"):  # CAN=100#01@3 · TS=f2_aberto=1@2 · U1.GPIO5=solto@1
             val = valor
         elif m.p.tipo == "bateria":  # BAT1=20@3: carga a 20 %
             val = {"carga_pct": float(valor.replace(",", ".").rstrip("%"))}
@@ -774,8 +774,16 @@ def cmd_simular(args) -> int:
     if not args.flash and cfg.flash and cfg.flash_path and cfg.flash_path.exists():
         args.flash = str(cfg.flash_path)
     args.env = args.env or cfg.env or None
-    if not args.flash and (fw is None or not ((fw / "platformio.ini").exists() or firmware.e_sketch(fw))):
-        raise SystemExit(f"Não encontrei o firmware (platformio.ini ou sketch do Arduino) em {fw or proj}")
+    if getattr(args, "sem_firmware", False) or (
+            not args.flash and (fw is None or not ((fw / "platformio.ini").exists() or firmware.e_sketch(fw)))):
+        # MCU sem firmware: o MCU fica parado e os pinos põem-se à mão (--entrada U1.GPIO5=1@2).
+        if not getattr(args, "sem_firmware", False):
+            print(f"Sem firmware (platformio.ini ou sketch do Arduino) em {fw or proj}: "
+                  "o MCU não corre; os pinos dele põem-se à mão (0, 1 ou solto).")
+        passo_s = (args.passo_ms or PASSO_SEM_MCU_MS) / 1000
+        sim = Simulacao(amb, None, placa=placa, nome=cfg.nome or proj.name, passo_s=passo_s,
+                        ritmo_real=not args.duracao, sem_firmware=True)
+        return _correr(sim, args, amb)
     flash = Path(args.flash) if args.flash else _build_flash(fw, args.env, work, amb.mcu.familia if amb.mcu else "esp32")
     aviso_qemu = qemu.aviso_patch(qemu.find_qemu())
     if aviso_qemu:
@@ -806,6 +814,8 @@ def _correr(sim, args, amb) -> int:
         amb.energia.acelerar = args.acelerar_bateria
     agendar_entradas(sim, args.entrada, args.duracao)
     sim.perfil_python = bool(getattr(args, "perfil_python", False))
+    if args.duracao:
+        sim.limitar(args.duracao)  # sem QEMU o relógio corre muito à frente do Mac: parar no fim pedido
     sim.start()
     avisos_do_arranque(sim, args.tempo_real)
     t_real0 = time.monotonic()
@@ -1173,6 +1183,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--flash", help="usa esta imagem de flash em vez de compilar")
     s.add_argument("--duracao", type=_positivo, help="segundos a simular (por omissão, até Ctrl+C)")
     s.add_argument("--sem-interface", action="store_true", help="não abre a janela (só terminal)")
+    s.add_argument("--sem-firmware", action="store_true", help="não compila nem corre o firmware: os pinos do MCU põem-se à mão no painel (ou com --entrada U1.GPIO5=1@2)")
     s.add_argument("--preparar", action="store_true", help="abre a janela no Preparar (sem compilar nem arrancar o QEMU)")
     s.add_argument("--serie", action="store_true", help="mostra a porta série no terminal")
     s.add_argument("--porta", type=int, default=0, help="porta interna da interface (0 = livre)")

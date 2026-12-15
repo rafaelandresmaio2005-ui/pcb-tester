@@ -565,7 +565,8 @@ def _gpio_drive(nl: Netlist, bib: Biblioteca, mcu_ref: str) -> dict:
     comp = nl.components.get(mcu_ref)
     r = bib.identificar(comp) if comp else None
     e = r.peca.eletrico if r else {}
-    return {"v": e.get("v_io_v", 3.3), "r": e.get("r_saida_ohm", 25.0), "i_rec": e.get("i_rec_a", 0.02), "i_max": e.get("i_max_a", 0.04)}
+    return {"v": e.get("v_io_v", 3.3), "r": e.get("r_saida_ohm", 25.0), "i_rec": e.get("i_rec_a", 0.02), "i_max": e.get("i_max_a", 0.04),
+            "v_max": e.get("v_max_pino_v")}
 
 
 def _state_of(circ: Circuito, ctx: _Ctx) -> dict[str, dict]:
