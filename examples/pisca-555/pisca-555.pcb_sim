@@ -1,0 +1,14 @@
+# Projeto de simulação do pcbsim (formato em docs/formato-pcb_sim.md).
+# Placa sem MCU com um 555 astável: o D1 pisca (R1 = 10 kΩ, R2 = 47 kΩ, C1 = 10 µF).
+# Aceso 0,693·(R1 + R2)·C1 ≈ 0,395 s, apagado 0,693·R2·C1 ≈ 0,326 s (o primeiro aceso é
+# mais longo: C1 começa descarregado). O SW1 puxa o RESET à massa: enquanto está premido,
+# o 555 para e o D1 apaga. Só pisca com a libngspice (o circuito anda no tempo); sem ela,
+# a solução DC não sabe o que o 555 faz e o D1 fica apagado.
+
+formato = "pcb_sim"
+versao = 1
+nome = "pisca-555"
+
+[placa]
+esquematico = "pisca-555.net"
+ligacoes = "esquema"

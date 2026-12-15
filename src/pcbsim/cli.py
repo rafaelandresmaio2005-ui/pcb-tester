@@ -721,6 +721,10 @@ def mostrar_eventos(serie: bool = False):
             print(f"[{ev.t:7.3f}s] {d['ref']} {d['texto']}")
         elif ev.tipo == "sistema" and ev.dados.get("estado") == "brownout":
             print(f"[{ev.t:7.3f}s] BROWNOUT: {ev.dados.get('motivo', '')}")
+        elif ev.tipo == "sistema" and ev.dados.get("estado") == "a correr" and ev.dados.get("sem_qemu"):
+            print(f"Relógio: {ev.dados.get('relogio', '')}")  # com o QEMU mostra-o o avisos_do_arranque
+        elif ev.tipo == "sistema" and ev.dados.get("estado") == "circuito no tempo":
+            print(f"[{ev.t:7.3f}s] Circuito no tempo: {ev.dados.get('motivo', '')}")
         elif ev.tipo == "serie" and serie:
             print(f"[{ev.t:7.3f}s] série: {ev.dados['linha']}")
 
@@ -769,7 +773,8 @@ def cmd_simular(args) -> int:
         # Placa sem MCU: só o circuito, com o relógio do pcbsim (sem firmware nem QEMU).
         print("Sem MCU: simula-se só o circuito.")
         flash, passo_s = None, (args.passo_ms or PASSO_SEM_MCU_MS) / 1000
-        sim = Simulacao(amb, flash, placa=placa, nome=cfg.nome or proj.name, passo_s=passo_s, ritmo_real=not args.duracao)
+        sim = Simulacao(amb, flash, placa=placa, nome=cfg.nome or proj.name, passo_s=passo_s, ritmo_real=not args.duracao,
+                        circuito_spice=not getattr(args, "circuito_dc", False))
         return _correr(sim, args, amb)
     if not args.flash and cfg.flash and cfg.flash_path and cfg.flash_path.exists():
         args.flash = str(cfg.flash_path)
@@ -1183,6 +1188,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--flash", help="usa esta imagem de flash em vez de compilar")
     s.add_argument("--duracao", type=_positivo, help="segundos a simular (por omissão, até Ctrl+C)")
     s.add_argument("--sem-interface", action="store_true", help="não abre a janela (só terminal)")
+    s.add_argument("--circuito-dc", action="store_true", help="placa sem MCU: só a solução DC (sem o ngspice a correr o circuito no tempo)")
     s.add_argument("--sem-firmware", action="store_true", help="não compila nem corre o firmware: os pinos do MCU põem-se à mão no painel (ou com --entrada U1.GPIO5=1@2)")
     s.add_argument("--preparar", action="store_true", help="abre a janela no Preparar (sem compilar nem arrancar o QEMU)")
     s.add_argument("--serie", action="store_true", help="mostra a porta série no terminal")

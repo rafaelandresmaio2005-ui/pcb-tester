@@ -1,0 +1,95 @@
+* Modelos comportamentais do pcbsim para o ngspice (netlist_spice.py, tipos temporizador,
+* ampop, comparador e logica da biblioteca de peças).
+*
+* Não são modelos de um fabricante: reproduzem o funcionamento de cada tipo de CI com os
+* números da ficha da peça (params do X). Os valores por omissão são os de um componente
+* ideal; a ficha põe os da datasheet (formato em biblioteca/LEIA-ME.md).
+*
+* Os estados (báscula do 555, entrada Schmitt) guardam-se no interruptor com histerese do
+* ngspice (o mesmo dos contactos dos relés); o nó interno do ampop num condensador. Sem `uic`
+* o ngspice começa pelo ponto de funcionamento; a co-simulação de uma placa sem MCU usa
+* `uic` (a placa a ligar, tudo a 0 V).
+* As transições são tanh com ganho alto (não degraus), para o Newton convergir.
+
+* --- Temporizador do tipo 555 ---------------------------------------------------------------
+* Divisor interno de 3 × 5 kΩ (CONT a 2/3 de VCC, o nó m a 1/3), dois comparadores e a
+* báscula RS da tabela de funções da datasheet: RESET baixo -> saída baixa; TRIG abaixo de
+* 1/3 -> saída alta (ganha ao THRES); THRES acima de CONT -> saída baixa; senão fica.
+* Saída: dois interruptores (para VCC e para a massa) com r_saida, queda_alta e v_baixo;
+* a corrente da saída vem do VCC. Descarga: r_desc à massa com a saída baixa.
+.subckt pcbsim_555 gnd trig out rst ctrl thr dis vcc params: queda_alta=0 v_baixo=0 r_saida=10 r_desc=10 i_q=0 v_reset=0.7
+Rd1 vcc ctrl 5k
+Rd2 ctrl m 5k
+Rd3 m gnd 5k
+Bset s 0 V=0.5*(1+tanh(200*(V(m)-V(trig))))*0.5*(1+tanh(20*(V(rst,gnd)-{v_reset})))
+Brst r 0 V=max(0.5*(1+tanh(200*(V(thr)-V(ctrl))))*(1-V(s)), 0.5*(1+tanh(20*({v_reset}-V(rst,gnd)))))
+* Báscula: o interruptor com histerese do ngspice guarda o estado (fecha com c > 0,5, abre
+* com c < -0,5); c = +1 com set, -1 com reset, 0 sem nenhum. Uma báscula feita só com
+* fontes e condensadores ficava presa a meio com os passos grandes do transitório.
+Bc c 0 V=V(s)-V(r)
+Vum um 0 DC 1
+Sq um q c 0 SWQ555
+Rq q 0 1k
+.model SWQ555 SW(VT=0 VH=0.5 RON=1 ROFF=1e9)
+Bh vcc out I=0.5*(1+tanh(40*(V(q)-0.5)))*max(V(vcc,out)-{queda_alta},0)/{r_saida}
+Bl out gnd I=0.5*(1-tanh(40*(V(q)-0.5)))*max(V(out,gnd)-{v_baixo},0)/{r_saida}
+Bdis dis gnd I=0.5*(1-tanh(40*(V(q)-0.5)))*V(dis,gnd)/{r_desc}
+Biq vcc gnd I={i_q}*0.5*(1+tanh(5*(V(vcc,gnd)-1)))
+.ends pcbsim_555
+
+* --- Amplificador operacional (uma unidade) ------------------------------------------------
+* Nó interno x (C = 1 nF, corrente em nA = V/s): integra a entrada com ganho 2π·GBW, limitado
+* ao slew rate (sr, V/s), com a fuga que dá o ganho em malha aberta aol (V/V), preso entre as
+* saídas possíveis (anti-saturação: volta logo quando a entrada troca de sinal). A saída segue x
+* por r_saida, com a corrente a vir de VCC ou a ir para VEE.
+.subckt pcbsim_ampop inp inn out vcc vee params: gbw=1e6 sr=1e6 aol=1e5 queda_alta=0 queda_baixa=0 r_saida=50 i_q=0
+Bx 0 x I=1e-9*({sr}*tanh(6.283185*{gbw}*V(inp,inn)/{sr})-6.283185*{gbw}/{aol}*(V(x)-0.5*(V(vcc)+V(vee)))-1e9*(max(V(x)-V(vcc)+{queda_alta},0)+min(V(x)-V(vee)-{queda_baixa},0)))
+Cx x 0 1n
+Bpu vcc out I=max(min(V(x),V(vcc)-{queda_alta})-V(out),0)/{r_saida}
+Bpd out vee I=max(V(out)-max(V(x),V(vee)+{queda_baixa}),0)/{r_saida}
+Biq vcc vee I={i_q}*0.5*(1+tanh(5*(V(vcc,vee)-1)))
+.ends pcbsim_ampop
+
+* --- Comparador (uma unidade) --------------------------------------------------------------
+* s = 1 com IN+ acima de IN-, atrasado por t_resposta (RC). Coletor aberto: só puxa para a
+* massa (r_on) com a saída baixa; push-pull: também puxa para VCC com a saída alta.
+.subckt pcbsim_comparador_oc inp inn out vcc gnd params: r_on=50 t_resposta=1e-6 i_q=0
+Bs s0 0 V=0.5*(1+tanh(1000*V(inp,inn)))
+Rs s0 s 1k
+Cs s 0 {t_resposta/1000}
+Bl out gnd I=(1-V(s))*max(V(out,gnd),0)/{r_on}
+Biq vcc gnd I={i_q}*0.5*(1+tanh(5*(V(vcc,gnd)-1)))
+.ends pcbsim_comparador_oc
+
+.subckt pcbsim_comparador_pp inp inn out vcc gnd params: r_on=50 t_resposta=1e-6 i_q=0 queda_alta=0
+Bs s0 0 V=0.5*(1+tanh(1000*V(inp,inn)))
+Rs s0 s 1k
+Cs s 0 {t_resposta/1000}
+Bh vcc out I=V(s)*max(V(vcc,out)-{queda_alta},0)/{r_on}
+Bl out gnd I=(1-V(s))*max(V(out,gnd),0)/{r_on}
+Biq vcc gnd I={i_q}*0.5*(1+tanh(5*(V(vcc,gnd)-1)))
+.ends pcbsim_comparador_pp
+
+* --- Portas lógicas CMOS (uma porta) -------------------------------------------------------
+* Cada entrada vira um nível entre 0 e 1 à volta de vt·VCC; a função dá o nível da saída,
+* com um atraso de t_atraso (RC) e a saída por r_saida para VCC ou para a massa. Schmitt
+* (_st): o nível da entrada é o estado de um interruptor com histerese e só muda acima de
+* vt_mais·VCC ou abaixo de vt_menos·VCC.
+.subckt pcbsim_porta_saida f y vcc gnd params: r_saida=50 t_atraso=5e-9
+Rf f fl 1k
+Cf fl 0 {t_atraso/1000}
+Bh vcc y I=V(fl)*max(V(vcc,y),0)/{r_saida}
+Bl y gnd I=(1-V(fl))*max(V(y,gnd),0)/{r_saida}
+.ends pcbsim_porta_saida
+
+.subckt pcbsim_nivel e l vcc gnd params: vt=0.5
+Bl l 0 V=0.5*(1+tanh(50*(V(e,gnd)-{vt}*V(vcc,gnd))))
+.ends pcbsim_nivel
+
+.subckt pcbsim_nivel_st e l vcc gnd params: vt_mais=0.6 vt_menos=0.4
+Bc c 0 V=0.5*(1+tanh(50*(V(e,gnd)-{vt_mais}*V(vcc,gnd))))-0.5*(1+tanh(50*({vt_menos}*V(vcc,gnd)-V(e,gnd))))
+Vum um 0 DC 1
+Sl um l c 0 SWST
+Rl l 0 1k
+.model SWST SW(VT=0 VH=0.5 RON=1 ROFF=1e9)
+.ends pcbsim_nivel_st

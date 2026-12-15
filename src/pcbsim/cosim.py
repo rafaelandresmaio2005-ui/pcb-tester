@@ -56,8 +56,12 @@ MAX_AMOSTRAS = 400_000  # por sonda, até se lerem
 
 class CoSim:
     def __init__(self, ns: NetlistSpice, sondas=(), passo_max_s: float = PASSO_MAX_S, sp: Ngspice | None = None,
-                 usar_ponte: bool = True):
+                 usar_ponte: bool = True, uic: bool = False, max_amostras: int = 0):
         self.ns = ns
+        self.max_amostras = max_amostras or MAX_AMOSTRAS  # por sonda, até se lerem
+        # Com `uic` o transitório começa com tudo a 0 V (a placa a ligar: condensadores
+        # descarregados); sem ele, no ponto de funcionamento (como se a placa já estivesse ligada).
+        self.uic = uic
         self.usar_ponte = usar_ponte
         self._p = None  # a ponte em C, depois do iniciar (None = em Python)
         self._k_sonda: dict[str, int] = {}  # net -> índice da sonda na ponte
@@ -85,14 +89,19 @@ class CoSim:
     # --- entradas ---------------------------------------------------------------------
     def sondar(self, net: str) -> None:
         """Passa a guardar as tensões desta net (o osciloscópio pede-a)."""
-        if net in self._no_de:
+        self.sondar_no(net, self.ns.no(net))
+
+    def sondar_no(self, chave: str, no: str) -> None:
+        """Passa a guardar um vetor do ngspice pelo nome (um nó, ou a corrente de uma fonte:
+        "vam_d1#branch"), com o nome `chave` nas amostras."""
+        if chave in self._no_de:
             return
-        no = self.ns.no(net).lower()
-        self._no_de[net] = no
-        self.sondas.append(net)
+        no = no.lower()
+        self._no_de[chave] = no
+        self.sondas.append(chave)
         self._indices = None  # refazer o mapa na próxima chamada
         if self._p is not None:
-            self._k_sonda[net] = self._p.ponte_sonda(no.encode())
+            self._k_sonda[chave] = self._p.ponte_sonda(no.encode())
 
     def fonte(self, nome: str, valor: float) -> None:
         nome, valor = nome.lower(), float(valor)
@@ -136,7 +145,7 @@ class CoSim:
                 linhas.pop()
             linhas = [x for x in linhas if (x.split() or [""])[0].lower() not in (".tran", ".op", ".dc", ".ac")]
             p = f"{self.passo_max_s:g}"
-            linhas += [f".tran {p} 1e6 0 {max(PASSO_GROSSO_S, self.passo_max_s):g}", ".end"]
+            linhas += [f".tran {p} 1e6 0 {max(PASSO_GROSSO_S, self.passo_max_s):g}{' uic' if self.uic else ''}", ".end"]
             sp._cmd("destroy all")
             sp._cmd("remcirc")
             sp._saida.clear()
@@ -153,7 +162,7 @@ class CoSim:
             self._a_correr = True
             if self.usar_ponte and sp.ponte is not None:
                 p = sp.ponte
-                p.ponte_iniciar(self.passo_max_s, JANELA_FINA_S, DESLIGADO_V, MAX_AMOSTRAS)
+                p.ponte_iniciar(self.passo_max_s, JANELA_FINA_S, DESLIGADO_V, self.max_amostras)
                 self._p = p
                 for nome, v in self.valores.items():
                     p.ponte_fonte(nome.encode(), v)
@@ -256,7 +265,7 @@ class CoSim:
             n = p.ponte_ler(k, ts, vs, n)
             d = self._amostras.get(net)
             if d is None:
-                d = self._amostras[net] = deque(maxlen=MAX_AMOSTRAS)
+                d = self._amostras[net] = deque(maxlen=self.max_amostras)
             d.extend(zip(ts[:n], vs[:n]))
 
     def ler_amostras(self) -> dict[str, list[tuple[float, float]]]:
@@ -307,7 +316,7 @@ class CoSim:
                 self._ultimo[net] = x
                 d = self._amostras.get(net)
                 if d is None:
-                    d = self._amostras[net] = deque(maxlen=MAX_AMOSTRAS)
+                    d = self._amostras[net] = deque(maxlen=self.max_amostras)
                 d.append((t, x))
 
     def _fim_fundo(self) -> None:
