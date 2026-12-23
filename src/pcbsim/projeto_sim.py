@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import board
+from .biblioteca import so_montadas
 from .board import Ambiente, Aviso, Mcu, Periferico
 from .netlist import Netlist
 
@@ -936,6 +937,7 @@ def externos_para_criar(amb: Ambiente, firmware: Path | None = None) -> list[dic
 
 def conectores(nl: Netlist, mcu: Mcu | None) -> list[dict]:
     """Pinos dos conectores da placa, para escolher onde ligar um periférico."""
+    nl = so_montadas(nl)
     out = []
     for comp in sorted(nl.components.values(), key=lambda c: board._natural_ref(c.ref)):
         if not board._is_connector(comp):

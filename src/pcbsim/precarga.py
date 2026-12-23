@@ -24,7 +24,7 @@ import math
 import re
 from dataclasses import dataclass, field
 
-from .biblioteca import valor_si
+from .biblioteca import so_montadas, valor_si
 from .board import GROUND_NETS, Aviso, Mcu, Periferico, _gpio_on_net, _is_resistor
 from .netlist import Netlist
 
@@ -112,6 +112,7 @@ def adc_isolados(nl: Netlist, mcu: Mcu | None, bib) -> list[Periferico]:
     """AMC131M03 na placa (só o ESP32-S3 os tem no QEMU do pcbsim)."""
     if mcu is None or mcu.familia != "esp32s3":
         return []
+    nl = so_montadas(nl)
     out = []
     for comp in sorted(nl.components.values(), key=lambda c: c.ref):
         if not re.search(r"AMC131M0[23]", f"{comp.value} {comp.lib_id}", re.I):

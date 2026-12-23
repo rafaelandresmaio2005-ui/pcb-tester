@@ -506,7 +506,7 @@ def _buttons(nl: Netlist, mcu: Mcu, avisos: list[Aviso]) -> list[Periferico]:
     out: list[Periferico] = []
     en = _en_net(nl, mcu)
     for comp in sorted(nl.components.values(), key=lambda c: _natural_ref(c.ref)):
-        if _tipo(comp) != "botao" or _biblioteca.nao_montado(comp):
+        if _tipo(comp) != "botao":
             continue
         nets = sorted({p.net for p in comp.pins.values() if p.net and not p.net.startswith("unconnected-")})
         if len(nets) != 2:
@@ -569,6 +569,7 @@ def analyse(nl: Netlist, bib: _biblioteca.Biblioteca | None = None) -> Ambiente:
 
 
 def _analyse(nl: Netlist) -> Ambiente:
+    nl = _biblioteca.so_montadas(nl)
     avisos: list[Aviso] = []
     mcu = find_mcu(nl)
     perifericos: list[Periferico] = []
@@ -597,15 +598,15 @@ def _analyse(nl: Netlist) -> Ambiente:
         return Ambiente(None, perifericos, avisos)
 
     for comp in sorted(nl.components.values(), key=lambda c: c.ref):
-        if not _is_led(comp) or _biblioteca.nao_montado(comp):
+        if not _is_led(comp):
             continue
         a, k = _led_pins(comp)
         if not a or not k or not a.net or not k.net:
             avisos.append(Aviso("aviso", f"{comp.ref}: LED com pinos por ligar.", [comp.ref]))
             continue
-        # GPIO no ânodo e cátodo à massa: acende com nível alto.
+        # GPIO no ânodo e cátodo à massa (diretamente ou pela resistência em série): acende com nível alto.
         g, gnet, res = _trace_to_gpio(nl, mcu, a.net, comp.ref)
-        if g is not None and GROUND_NETS.match((k.net or "").lstrip("/")):
+        if g is not None and _reaches(nl, k.net, a.net, comp.ref, GROUND_SIDE):
             ativo = "alto"
         else:
             g, gnet, res = _trace_to_gpio(nl, mcu, k.net, comp.ref)
@@ -736,8 +737,6 @@ def _circuito_sem_mcu(nl: Netlist, avisos: list[Aviso]) -> list[Periferico]:
     """
     out: list[Periferico] = []
     for comp in sorted(nl.components.values(), key=lambda c: _natural_ref(c.ref)):
-        if _biblioteca.nao_montado(comp):
-            continue
         t = _tipo(comp)
         if t in ("botao", "interruptor"):
             nets = sorted({p.net for p in comp.pins.values() if p.net and not p.net.startswith("unconnected-")})
@@ -860,10 +859,12 @@ def _power_input(comp: Component) -> Periferico | None:
 
 def _led_colour(value: str) -> str:
     v = value.lower()
+    if re.search(r"infra|(?<![a-z])ir(?![a-z])", v):
+        return "infravermelho"  # antes do "red" de "infrared"
     for key, col in [
         ("red", "vermelho"), ("verm", "vermelho"), ("green", "verde"), ("verde", "verde"),
         ("blue", "azul"), ("azul", "azul"), ("yellow", "amarelo"), ("amarel", "amarelo"),
-        ("orange", "laranja"), ("white", "branco"), ("branc", "branco"), ("ir", "infravermelho"),
+        ("orange", "laranja"), ("white", "branco"), ("branc", "branco"),
     ]:
         if key in v:
             return col

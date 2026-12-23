@@ -18,7 +18,7 @@ import math
 import re
 from dataclasses import dataclass, field
 
-from .biblioteca import Biblioteca, Reconhecido, _natural, nao_montado, valor_si
+from .biblioteca import Biblioteca, Reconhecido, _natural, nao_montado, so_montadas, valor_si
 from .board import GROUND_NETS, Ambiente, Aviso, _is_rail, _led_colour, _supply_voltage
 from .netlist import Netlist
 
@@ -425,7 +425,7 @@ def power_tree(nl: Netlist, bib: Biblioteca, amb: Ambiente) -> tuple[dict[str, f
                     rails[net] = v
                     changed = True
     # Rails com nome de alimentação mas sem fonte.
-    sem = sorted({p.net for c in nl.components.values() for p in c.pins.values() if p.net and _is_rail(p.net) and p.net not in rails and _supply_voltage(p.net)} - amb.sem_fonte_ok)
+    sem = sorted({p.net for c in so_montadas(nl).components.values() for p in c.pins.values() if p.net and _is_rail(p.net) and p.net not in rails and _supply_voltage(p.net)} - amb.sem_fonte_ok)
     for net in sem:
         avisos.append(Aviso("erro", f"A net {net.lstrip('/')} não recebe tensão de nenhuma fonte nem regulador.", [], "alimentacao"))
     return rails, avisos, True

@@ -123,6 +123,11 @@ def parse_netlist_file(path: Path) -> Netlist:
             n = sx.value(f, "name")
             if n and len(f) >= 3 and isinstance(f[-1], str):
                 comp.fields[n] = f[-1]
+        # Os atributos do símbolo vêm como propriedades sem valor: (property (name "dnp")).
+        atributos = {sx.value(p, "name") for p in sx.children(c, "property")}
+        for nome in ("dnp", "exclude_from_board"):
+            if nome in atributos:
+                comp.fields[nome] = "yes"
         for num, name in libpart_pins.get((lib, part), {}).items():
             comp.pins[num] = Pin(number=num, name=name)
         nl.components[ref] = comp
@@ -336,6 +341,8 @@ def _parse_schematic(root, source: str) -> Netlist:
             )
             if dnp:
                 comp.fields["dnp"] = "yes"  # não montado: fica na netlist, como no KiCad
+            if sx.value(inst, "on_board") == "no":
+                comp.fields["exclude_from_board"] = "yes"
             nl.components[ref] = comp
         for lp in lib.pins:
             if lp.unit not in (0, unit) or lp.style not in (0, style):

@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import sexpr as sx
-from .kicad_pcb import _arc_points, _f, _layer, _rot, _shape_polylines, _xy
+from .kicad_pcb import _arc_points, _f, _layer, _net_name, _rot, _shape_polylines, _xy
 from .netlist import Component, Netlist, Pin
 
 EPS = 1e-4  # mm: cobre a esta distância conta como a tocar
@@ -223,18 +223,6 @@ class Item:
     def __post_init__(self):
         bs = [f.bbox for f in self.formas]
         self.bbox = (min(b[0] for b in bs), min(b[1] for b in bs), max(b[2] for b in bs), max(b[3] for b in bs))
-
-
-def _net_name(node, nets: dict[str, str] | None = None) -> str:
-    n = sx.child(node, "net")
-    if n is None:
-        return ""
-    if len(n) > 2:
-        return n[2]
-    v = n[1] if len(n) > 1 else ""
-    if re.fullmatch(r"\d+", v or ""):  # KiCad ≤ 9: só o número; o nome está na lista do topo
-        return (nets or {}).get(v, "")
-    return v
 
 
 def _copper_order(root) -> list[str]:

@@ -414,7 +414,9 @@ def nets_can(placa, bib) -> tuple[set[str], set[str]]:
     tx: set[str] = set()
     if placa is None:
         return barramento, tx
-    for comp in placa.nl.components.values():
+    from .biblioteca import so_montadas
+
+    for comp in so_montadas(placa.nl).components.values():
         rec = bib.identificar(comp) if bib is not None else None
         h = _pino_de(rec, comp, ("canh",), ["CANH", "CAN_H"])
         lo = _pino_de(rec, comp, ("canl",), ["CANL", "CAN_L"])

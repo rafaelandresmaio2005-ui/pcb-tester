@@ -277,6 +277,13 @@ def nao_montado(comp: Component) -> bool:
     return comp.fields.get("dnp") == "yes" or bool(re.match(r"^(NA|DNP|NC)(\(|$)", comp.value or "", re.I))
 
 
+def so_montadas(nl: Netlist) -> Netlist:
+    """A netlist sem as peças por montar: na placa ficam só os pads, que não ligam nada."""
+    if not any(nao_montado(c) for c in nl.components.values()):
+        return nl
+    return Netlist({r: c for r, c in nl.components.items() if not nao_montado(c)}, nl.source)
+
+
 _DEFAULT: Biblioteca | None = None
 
 

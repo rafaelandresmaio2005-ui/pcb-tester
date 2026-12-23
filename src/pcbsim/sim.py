@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import osciloscopio
+from .biblioteca import so_montadas
 from .board import Ambiente, Periferico
 from .qemu import GpioState, GpioTracker, QemuError, QemuRunner, adc_gpio
 
@@ -637,7 +638,7 @@ def pinos_sem_firmware(ambiente: Ambiente) -> list[PinoModel]:
     so_entrada = set(FAMILIAS.get(mcu.familia, {}).get("so_entrada", ()))
     if placa is not None:
         outras: dict[str, set[str]] = {}
-        for c in placa.nl.components.values():
+        for c in so_montadas(placa.nl).components.values():
             for pin in c.pins.values():
                 if pin.net:
                     outras.setdefault(pin.net, set()).add(c.ref)
@@ -1697,7 +1698,7 @@ class Simulacao:
                 for k in range(max(len(sa), len(sb))):
                     va = sa[min(k, len(sa) - 1)][1] if sa else 0.0
                     vb = sb[min(k, len(sb) - 1)][1] if sb else 0.0
-                    v = va - vb  # como o interruptor do ngspice: com o sinal (NO fecha acima de operar)
+                    v = abs(va - vb)  # como os contactos no ngspice: a bobina não tem polaridade
                     on = v >= op if not on else v > lib
                 if sa or sb:
                     va = sa[-1][1] if sa else 0.0

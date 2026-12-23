@@ -347,7 +347,7 @@ def test_placa_mudada_na_janela_recomeca_o_ngspice():
     assert avisos == ["a placa mudou: o ngspice recomeçou do zero (condensadores descarregados)"]
 
 
-def _placa_rele(tmp_path):
+def _placa_rele(tmp_path, a1="BOB", a2="GND", nc=""):
     """SW1 liga a bobina do K1 por 10 Ω, com 4700 µF em paralelo com a bobina (70 Ω):
     o relé demora a fechar e segura depois de o SW1 abrir; o D2 está no contacto NO."""
     return _amb(tmp_path, [
@@ -355,8 +355,8 @@ def _placa_rele(tmp_path):
         _comp("SW1", "SW_Slide", "Switch:SW_Slide", {"1": ("1", "+5V"), "2": ("2", "A")}),
         _r("R1", "10", "A", "BOB"),
         _comp("C1", "4700uF", "Device:C", {"1": ("", "BOB"), "2": ("", "GND")}),
-        _comp("K1", "SRD-05VDC-SL-C", "Relay:SRD", {"1": ("A1", "BOB"), "2": ("A2", "GND"), "3": ("COM", "+5V"), "4": ("NO", "C"),
-                                                    "5": ("NC", "")}),
+        _comp("K1", "SRD-05VDC-SL-C", "Relay:SRD", {"1": ("A1", a1), "2": ("A2", a2), "3": ("COM", "+5V"), "4": ("NO", "C"),
+                                                    "5": ("NC", nc)}),
         _r("R2", "1k", "C", "E"),
         _comp("D2", "LED_Green", "Device:LED", {"1": ("K", "GND"), "2": ("A", "E")}),
     ])
@@ -394,6 +394,35 @@ def test_rele_segura_com_o_condensador(tmp_path):
     sim, ev = _correr_rele(amb, False)
     assert "só o circuito" in sim.relogio()
     assert [(round(t, 3), a) for t, a in _flancos(ev, "K1")] == [(0.1, True), (0.5, False)]
+
+
+@sem_ngspice
+def test_rele_com_a_bobina_ao_contrario_fecha_na_mesma(tmp_path):
+    """A bobina de um relé comum não tem polaridade: com o A1 na massa o relé tem de se portar
+    da mesma forma, no circuito no tempo e na solução DC (e o contacto NC abre)."""
+    direito = _correr_rele(_placa_rele(tmp_path), True)[1]
+    sim, ev = _correr_rele(_placa_rele(tmp_path, a1="GND", a2="BOB"), True)
+    assert "circuito no tempo" in sim.relogio()
+    for ref in ("K1", "D2"):
+        assert [a for _, a in _flancos(ev, ref)] == [True, False], (ref, _flancos(ev, ref))
+        for (t, _), (te, _) in zip(_flancos(ev, ref), _flancos(direito, ref)):
+            assert t == pytest.approx(te, abs=0.006)
+    sim, ev = _correr_rele(_placa_rele(tmp_path, a1="GND", a2="BOB"), False)
+    assert [(round(t, 3), a) for t, a in _flancos(ev, "K1")] == [(0.1, True), (0.5, False)]
+
+
+@sem_ngspice
+@pytest.mark.parametrize("ao_contrario", [False, True])
+def test_contactos_do_rele_no_ngspice_nos_dois_sentidos_da_bobina(tmp_path, ao_contrario):
+    a1, a2 = ("GND", "BOB") if ao_contrario else ("BOB", "GND")
+    amb = _placa_rele(tmp_path, a1, a2, nc="REP")
+    amb.dc.nl.components["R9"] = _r("R9", "1k", "REP", "GND")
+    for sw1 in (True, False):
+        ns = netlist_spice.gerar(amb.dc.nl, amb.bib, amb, amb.dc.rails, fechados={"SW1": sw1})
+        v = {n: x[-1] for n, x in spice.Ngspice.carregar().correr(ns.texto, "op").vetores.items()}
+        i_no, i_nc = (v["c"] - v["e"]) / 1000, v["rep"] / 1000  # no R2 (contacto NO) e no R9 (NC)
+        assert (i_no > 2e-3) == sw1 and (i_nc > 4.9e-3) == (not sw1), (sw1, i_no, i_nc)
+        assert min(i_no, i_nc) < 1e-6
 
 
 def test_sem_a_libngspice_fica_a_solucao_dc(monkeypatch):

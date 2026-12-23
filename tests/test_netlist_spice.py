@@ -24,7 +24,8 @@ def test_nomes_dos_nos():
 def test_netlist_do_exemplo_sem_mcu():
     _, ns = _ns(EX / "sem-mcu" / "sem-mcu.pcb_sim", fechados={"SW2": True})
     t = ns.texto
-    assert "RK1_bob BOBINA 0 70" in t and "SK1_no n5V CARGA BOBINA 0 SW_K1_no" in t
+    # Os contactos seguem o módulo da tensão na bobina (sem polaridade).
+    assert "RK1_bob BOBINA 0 70" in t and "BK1_ctl ctl_K1 0 V=abs(V(BOBINA,0))" in t and "SK1_no n5V CARGA ctl_K1 0 SW_K1_no" in t
     assert ".param fechado_SW2=1" in t and ".param fechado_SW1=0" in t and "VJ1 n5V 0 DC 5" in t
     assert ns.controlos == {"SW1": "VCTL_SW1", "SW2": "VCTL_SW2"} and not ns.omitidos
     assert all(o == "ficha" for o in ns.origem.values())

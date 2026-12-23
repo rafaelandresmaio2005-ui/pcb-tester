@@ -470,12 +470,14 @@ class _Gerador:
             self.r.bobinas[ref] = (na, nb, op, lib)
             com, no_, nc = r.pino("com"), r.pino("no"), r.pino("nc")
             vt, vh = (op + lib) / 2, (op - lib) / 2
-            if com and com.net and no_ and no_.net:
-                self.modelos.append(f".model SW_{ref}_no SW(VT={_num(vt)} VH={_num(vh)} RON={R_CONTACTO} ROFF={R_ABERTO:g})")
-                self.linhas.append(f"S{ref}_no {self.no(com.net)} {self.no(no_.net)} {na} {nb} SW_{ref}_no")
-            if com and com.net and nc and nc.net:
-                self.modelos.append(f".model SW_{ref}_nc SW(VT={_num(-vt)} VH={_num(vh)} RON={R_CONTACTO} ROFF={R_ABERTO:g})")
-                self.linhas.append(f"S{ref}_nc {self.no(com.net)} {self.no(nc.net)} {nb} {na} SW_{ref}_nc")
+            contactos = [(x, p) for x, p in (("no", no_), ("nc", nc)) if com and com.net and p and p.net]
+            if contactos:
+                # A bobina não tem polaridade: os contactos seguem o módulo da tensão nela (ctl_<ref>).
+                self.linhas.append(f"B{ref}_ctl ctl_{ref} 0 V=abs(V({na},{nb}))")
+            for x, p in contactos:  # o NC abre quando o NO fecha: o mesmo limiar, com o comando ao contrário
+                ctl, limiar = (f"ctl_{ref} 0", vt) if x == "no" else (f"0 ctl_{ref}", -vt)
+                self.modelos.append(f".model SW_{ref}_{x} SW(VT={_num(limiar)} VH={_num(vh)} RON={R_CONTACTO} ROFF={R_ABERTO:g})")
+                self.linhas.append(f"S{ref}_{x} {self.no(com.net)} {self.no(p.net)} {ctl} SW_{ref}_{x}")
         elif t in ("botao", "interruptor"):
             nets = sorted({p.net for p in comp.pins.values() if p.net and not p.net.startswith("unconnected-")})
             if len(nets) != 2:
