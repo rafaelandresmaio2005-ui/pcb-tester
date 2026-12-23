@@ -8,13 +8,14 @@ que continuam a servir de base às verificações sem IA.
 from __future__ import annotations
 
 import re
+import threading
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 
 from . import biblioteca as _biblioteca
+from . import nomes
 from .netlist import Component, Netlist
-
-GROUND_NETS = re.compile(r"^(GND|GNDD|GNDA|DGND|AGND|VSS|0)$", re.I)
-SUPPLY_NETS = re.compile(r"^\+?(\d+V\d*|\d+V|VCC|VDD|3V3|5V|VBUS|VIN)$", re.I)
+from .nomes import e_massa
 
 # Nomes de pinos do ESP32 que não seguem o padrão IOn / GPIOn.
 ESP32_SPECIAL = {
@@ -202,12 +203,24 @@ def _outro_mcu(nl: Netlist) -> tuple[str, str] | None:
     return None
 
 
-# Biblioteca usada na análise em curso (a do projeto, se houver).
-_BIB: _biblioteca.Biblioteca | None = None
+# A análise em curso neste fio (o Início e o projeto aberto analisam placas ao mesmo tempo): a
+# biblioteca (a do projeto, se houver) e a tensão das nets sem nome, dada pelos pinos dos conectores.
+_analise = threading.local()
 
 
 def _bib() -> _biblioteca.Biblioteca:
-    return _BIB or _biblioteca.default()
+    return getattr(_analise, "bib", None) or _biblioteca.default()
+
+
+@contextmanager
+def com_biblioteca(bib: _biblioteca.Biblioteca | None, tensoes: dict[str, float] | None = None):
+    """Neste fio, as peças identificam-se com `bib` e as nets de `tensoes` são alimentações."""
+    antes = getattr(_analise, "bib", None), getattr(_analise, "tensoes", None)
+    _analise.bib, _analise.tensoes = bib, tensoes
+    try:
+        yield
+    finally:
+        _analise.bib, _analise.tensoes = antes
 
 
 def _tipo(c: Component) -> str | None:
@@ -285,7 +298,7 @@ def divisor(nl: Netlist, mcu: Mcu, net: str, exclude: str) -> tuple[float, str]:
             continue
         outro = next((p for p in comp.pins.values() if p.number != pin.number), None)
         r = _biblioteca.valor_si(comp.value) or 0.0
-        if outro is not None and GROUND_NETS.match((outro.net or "").lstrip("/")) and r > 0:
+        if outro is not None and e_massa(outro.net) and r > 0:
             g_baixo += 1 / r
             nomes.append(f"{comp.ref} ({comp.value})")
     if r_cima <= 0 or g_baixo == 0:
@@ -321,10 +334,8 @@ _CONTACT = re.compile(r"^(COM|NO|NC)\d*$", re.I)
 
 
 def _is_rail(net: str | None) -> bool:
-    if (net or "").startswith(("Ilha-", "Sem-pad-", "unconnected-")):
-        return False
-    n = (net or "").lstrip("/")
-    return bool(GROUND_NETS.match(n) or SUPPLY_NETS.match(n) or _supply_voltage(n) is not None or n.upper().startswith(("+", "VCC", "VDD")))
+    """Massa ou alimentação, pelo nome (`nomes.py`) ou pelo pino do conector (VBUS)."""
+    return e_massa(net) or _supply_voltage(net) is not None or nomes.e_alimentacao(net)
 
 
 def _pass_through(comp: Component, pin) -> list:
@@ -410,10 +421,7 @@ SUPPLY_SIDE, GROUND_SIDE = "alimentacao", "massa"
 def _reaches(nl: Netlist, net: str, avoid: str, exclude: str, side: str, depth: int = 2) -> bool:
     """A net chega à alimentação (ou à massa) diretamente ou por uma resistência?"""
     def ok(n):
-        n0 = (n or "").lstrip("/")
-        if side == GROUND_SIDE:
-            return bool(GROUND_NETS.match(n0))
-        return _is_rail(n) and not GROUND_NETS.match(n0)
+        return e_massa(n) if side == GROUND_SIDE else _is_rail(n) and not e_massa(n)
     if ok(net):
         return True
     if depth == 0 or not net or net.startswith("unconnected-"):
@@ -512,8 +520,7 @@ def _buttons(nl: Netlist, mcu: Mcu, avisos: list[Aviso]) -> list[Periferico]:
         if len(nets) != 2:
             continue
         for lado, outro in (nets, nets[::-1]):
-            o = outro.lstrip("/")
-            if GROUND_NETS.match(o):
+            if e_massa(outro):
                 ativo = "baixo"
             elif _is_rail(outro):
                 ativo = "alto"
@@ -560,16 +567,14 @@ def _natural_ref(ref: str):
 
 
 def analyse(nl: Netlist, bib: _biblioteca.Biblioteca | None = None) -> Ambiente:
-    global _BIB
-    _BIB = bib
-    try:
+    nl = _biblioteca.so_montadas(nl)
+    with com_biblioteca(bib):
+        tensoes = _tensoes_pelos_pinos(nl)
+    with com_biblioteca(bib, tensoes):
         return _analyse(nl)
-    finally:
-        _BIB = None
 
 
 def _analyse(nl: Netlist) -> Ambiente:
-    nl = _biblioteca.so_montadas(nl)
     avisos: list[Aviso] = []
     mcu = find_mcu(nl)
     perifericos: list[Periferico] = []
@@ -807,45 +812,34 @@ def _external_on_connectors(nl: Netlist, mcu: Mcu) -> list[Periferico]:
     return out
 
 
-_VBUS_OVERRIDE: dict[str, float] = {}
+def _supply_voltage(net: str | None) -> float | None:
+    """Tensão nominal de uma alimentação pelo nome ('+3V3' -> 3.3, 'VBAT' -> 3.7; ver `nomes.tensao`)
+    ou, numa net sem nome, pelo pino do conector (VBUS, bateria)."""
+    v = (getattr(_analise, "tensoes", None) or {}).get(net)
+    return v if v is not None else nomes.tensao(net)
 
 
-def _supply_voltage(net: str) -> float | None:
-    """'+3V3' -> 3.3, '+5V' -> 5.0, 'VBAT' -> 3.7, '12V' -> 12.0."""
-    if net in _VBUS_OVERRIDE:
-        return _VBUS_OVERRIDE[net]
-    if net.startswith(("unconnected-", "Net-(", "Ilha-", "Sem-pad-")):
-        return None
-    n = net.lstrip("/+").upper()
-    m = re.match(r"(\d+)V(\d*)(?:_|$)", n) or re.match(r"(\d+)\.(\d+)V(?:_|$)", n)
-    if m:
-        return float(f"{m.group(1)}.{m.group(2) or 0}")
-    if re.search(r"USB_?D[PNM+-]?$|USB_?D[PN]_|USB_?DATA|^D[PNM]$|^D[+-]$", n):
-        return None  # linhas de dados do USB, não alimentação
-    if "BAT" in n:
-        return 3.7
-    if n in ("VBUS", "USB", "5V") or "VBUS" in n or "USB" in n:
-        return 5.0
-    return None
+def _tensoes_pelos_pinos(nl: Netlist) -> dict[str, float]:
+    """Alimentações cujo nome não diz a tensão, dadas pelo conector: o VBUS de uma ficha USB (5 V) e o
+    positivo de um conector de bateria (3,7 V), antes do fusível ou do díodo (`Net-(D1-A)`)."""
+    out: dict[str, float] = {}
+    for comp in nl.components.values():
+        if not _is_connector(comp):
+            continue
+        ligados = [p for p in comp.pins.values() if p.net and not p.net.startswith("unconnected-")]
+        if not any(nomes.tensao(p.net) for p in ligados):
+            out.update({p.net: 5.0 for p in ligados if p.name.upper() == "VBUS" and not e_massa(p.net)})
+        if re.search(r"BAT", comp.ref + comp.lib_id, re.I):
+            out.update({p.net: 3.7 for p in ligados
+                        if p.net.startswith("Net-(") and p.name not in ("-", "NEG", "N") and p.net not in out})
+    return out
 
 
 def _power_input(comp: Component) -> Periferico | None:
     """Conector com um pino de alimentação e um de massa: fonte ou bateria externa."""
-    nets = [p.net for p in comp.pins.values() if p.net and not p.net.startswith(("unconnected-", "Net-("))]
-    vbus = [p.net for p in comp.pins.values() if p.net and p.name.upper() == "VBUS"]
-    if vbus and not any(_supply_voltage(n) for n in nets):
-        nets = [n for n in nets if n not in vbus]
-        fake = vbus[0]
-        nets.append(fake)
-        _VBUS_OVERRIDE[fake] = 5.0
-    bat = [p.net for p in comp.pins.values() if p.net and p.net.startswith("Net-(") and re.search(r"BAT", comp.ref + comp.lib_id, re.I)]
-    for n in bat:
-        nets.append(n)
-        _VBUS_OVERRIDE[n] = 3.7
-    gnd = [n for n in nets if GROUND_NETS.match(n.lstrip("/"))]
-    supplies = [(n, _supply_voltage(n)) for n in nets if not GROUND_NETS.match(n.lstrip("/"))]
-    supplies = [(n, v) for n, v in supplies if v is not None]
-    if not gnd or not supplies:
+    nets = [p.net for p in comp.pins.values() if p.net and not p.net.startswith("unconnected-")]
+    supplies = [(n, v) for n in nets if (v := _supply_voltage(n)) is not None]
+    if not supplies or not any(e_massa(n) for n in nets):
         return None
     net, volts = supplies[0]
     pin = next(num for num, p in sorted(comp.pins.items()) if p.net == net)

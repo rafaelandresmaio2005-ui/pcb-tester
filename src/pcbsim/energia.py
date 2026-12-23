@@ -21,8 +21,9 @@ from dataclasses import dataclass, field
 
 from .biblioteca import Biblioteca, nao_montado, valor_si
 from .eletrico import dropout_min
-from .board import GROUND_NETS, Ambiente, Aviso, _is_rail
+from .board import Ambiente, Aviso, _is_rail
 from .netlist import Netlist
+from .nomes import e_massa
 
 # Tensão em vazio de uma célula de lítio pela carga (%), de 3,0 a 4,2 V.
 OCV_LITIO = [(0, 3.0), (5, 3.3), (10, 3.45), (20, 3.6), (40, 3.7), (60, 3.8), (80, 3.95), (100, 4.2)]
@@ -308,7 +309,7 @@ def construir(nl: Netlist, bib: Biblioteca, amb: Ambiente, res) -> Energia:
                 ligacoes.append(Ligacao(comp.ref, "passa", pins[1].net, pins[0].net))
         elif r.tipo == "diodo":
             an, ka = r.pino("anodo"), r.pino("catodo")
-            if an and ka and an.net and ka.net and not GROUND_NETS.match(ka.net.lstrip("/")):
+            if an and ka and an.net and ka.net and not e_massa(ka.net):
                 ligacoes.append(Ligacao(comp.ref, "diodo", an.net, ka.net, queda=e.get("vf_v", 0.7)))
     fixo = dict(res.consumo_fixo)
     mcu_rail, v_min, mcu_ref, i_mcu = None, 3.0, "", 0.0

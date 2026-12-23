@@ -860,7 +860,7 @@ def _periferico_i2c(eid: str, tipo: str, conector: str, par: dict, det: dict, nl
             falta.append(f"o conector {ref} não tem um pino {linha.upper()} (diz qual em parametros.{linha})")
         elif g is None:
             falta.append(f"o {linha.upper()} ({pino}) não chega a nenhum GPIO")
-        elif not any(board._is_rail(n) and not board.GROUND_NETS.match(n.lstrip("/")) for n in _vizinhas_i2c(nl, net)):
+        elif not any(board._is_rail(n) and not board.e_massa(n) for n in _vizinhas_i2c(nl, net)):
             _uma_vez(amb, Aviso("info", f"{ref}: o {linha.upper()} ({pino}, GPIO{g}) não tem pull-up na placa; confirma que o módulo ligado o tem.", [ref], "config"))
     det["avaria"] = "; ".join(falta)
     if falta:

@@ -29,6 +29,7 @@ from pathlib import Path
 from .biblioteca import Biblioteca, Reconhecido, nao_montado, resolve_pin, valor_si
 from .board import _led_colour
 from .netlist import Component, Netlist
+from .nomes import e_massa
 
 VT = 0.025852
 R_CONTACTO = 0.05
@@ -94,10 +95,9 @@ def _nos_usados(texto: str) -> set[str]:
 
 def _no(net: str) -> str:
     """Nome de nó SPICE para uma net: a massa é 0, o resto só com letras, números e _."""
-    n = net.lstrip("/")
-    if re.fullmatch(r"(?i)(gnd|gnda|gndd|agnd|dgnd|vss|0|earth|gnd_?pwr)", n):
+    if e_massa(net):
         return "0"
-    n = re.sub(r"[^A-Za-z0-9_]+", "_", n).strip("_") or "n"
+    n = re.sub(r"[^A-Za-z0-9_]+", "_", net.lstrip("/")).strip("_") or "n"
     return n if n[0].isalpha() else "n" + n
 
 

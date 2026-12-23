@@ -19,8 +19,9 @@ import re
 from dataclasses import dataclass, field
 
 from .biblioteca import Biblioteca, Reconhecido, _natural, nao_montado, so_montadas, valor_si
-from .board import GROUND_NETS, Ambiente, Aviso, _is_rail, _led_colour, _supply_voltage
+from .board import Ambiente, Aviso, _is_rail, _led_colour, _supply_voltage
 from .netlist import Netlist
+from .nomes import e_massa
 
 VT = 0.025852  # tensão térmica a 27 °C
 GMIN = 1e-12
@@ -328,7 +329,7 @@ def correntes_rails(elementos, ctx: _Ctx) -> dict[str, float]:
     for el in elementos:
         if not isinstance(el, Source):
             el.stamp(c2, F, J)
-    return {n: F[i] for n, i in idx.items() if not _is_ground(n) and abs(F[i]) > 1e-9}
+    return {n: F[i] for n, i in idx.items() if not e_massa(n) and abs(F[i]) > 1e-9}
 
 
 def _gauss(A, b):
@@ -361,10 +362,6 @@ def dropout_min(e: dict) -> float:
     return e.get("dropout_min_v", 0.3 * e.get("dropout_v", 0.0))
 
 
-def _is_ground(net: str | None) -> bool:
-    return bool(net) and bool(GROUND_NETS.match(net.lstrip("/")))
-
-
 def power_tree(nl: Netlist, bib: Biblioteca, amb: Ambiente) -> tuple[dict[str, float], list[Aviso], bool]:
     """Tensão de cada rail. Devolve (rails, avisos, encontrou_fontes)."""
     rails: dict[str, float] = {}
@@ -374,7 +371,7 @@ def power_tree(nl: Netlist, bib: Biblioteca, amb: Ambiente) -> tuple[dict[str, f
             rails[p.net] = max(rails.get(p.net, 0.0), float(p.detalhes["tensao_v"]))
     for comp in nl.components.values():
         for p in comp.pins.values():
-            if _is_ground(p.net):
+            if e_massa(p.net):
                 rails[p.net] = 0.0
     fontes = any(v > 0 for v in rails.values())
     if not fontes:
@@ -418,10 +415,10 @@ def power_tree(nl: Netlist, bib: Biblioteca, amb: Ambiente) -> tuple[dict[str, f
                 an, ka = r.pino("anodo"), r.pino("catodo")
                 # Díodo em série numa alimentação (ex.: Schottky de proteção contra a inversão):
                 # passa a tensão menos a queda. Só com o ânodo numa alimentação positiva.
-                if an and ka and an.net in rails and rails[an.net] > 0 and ka.net and not _is_ground(ka.net):
+                if an and ka and an.net in rails and rails[an.net] > 0 and ka.net and not e_massa(ka.net):
                     new.append((ka.net, rails[an.net] - r.peca.eletrico.get("vf_v", 0.7)))
             for net, v in new:
-                if v > rails.get(net, -1.0) + 1e-6 and not _is_ground(net):
+                if v > rails.get(net, -1.0) + 1e-6 and not e_massa(net):
                     rails[net] = v
                     changed = True
     # Rails com nome de alimentação mas sem fonte.

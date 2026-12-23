@@ -25,6 +25,7 @@ from pathlib import Path
 from . import sexpr as sx
 from .kicad_pcb import _arc_points, _f, _layer, _net_name, _rot, _shape_polylines, _xy
 from .netlist import Component, Netlist, Pin
+from .nomes import e_massa
 
 EPS = 1e-4  # mm: cobre a esta distância conta como a tocar
 
@@ -489,10 +490,9 @@ def _short_name(net: str) -> str:
 
 
 def _net_rank(net: str) -> tuple:
-    from .board import GROUND_NETS, _is_rail
+    from .board import _is_rail
 
-    n = net.lstrip("/")
-    return (0 if GROUND_NETS.match(n) else 1 if _is_rail(net) else 2, net)
+    return (0 if e_massa(net) else 1 if _is_rail(net) else 2, net)
 
 
 def verify(nl: Netlist, cobre: Cobre) -> Verificacao:
@@ -710,7 +710,7 @@ def _real(net: str | None) -> bool:
 
 
 def _mcu_power(fis: Netlist, ref: str, erros: list[Erro]) -> str:
-    from .board import GROUND_NETS, _is_rail
+    from .board import _is_rail
 
     comp = fis.components.get(ref)
     if comp is None:
@@ -723,7 +723,7 @@ def _mcu_power(fis: Netlist, ref: str, erros: list[Erro]) -> str:
         return f"O {ref} não recebe alimentação na PCB (pinos {', '.join(p.number for p in sup)})."
     for e in erros:
         if e.tipo == "curto":
-            g = [n for n in e.nets if GROUND_NETS.match(n.lstrip("/"))]
+            g = [n for n in e.nets if e_massa(n)]
             v = [n for n in e.nets if _is_rail(n) and n not in g]
             if g and v:
                 msg = f"Curto-circuito entre {_short_name(v[0])} e {_short_name(g[0])}: a alimentação vai abaixo e o {ref} não arranca."

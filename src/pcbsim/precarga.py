@@ -25,8 +25,9 @@ import re
 from dataclasses import dataclass, field
 
 from .biblioteca import so_montadas, valor_si
-from .board import GROUND_NETS, Aviso, Mcu, Periferico, _gpio_on_net, _is_resistor
+from .board import Aviso, Mcu, Periferico, _gpio_on_net, _is_resistor
 from .netlist import Netlist
+from .nomes import e_massa
 
 R_ENTRADA_AMC = 250e3  # impedância de entrada do AMC131M03 com f_MOD = 4,096 MHz (SBAS994)
 
@@ -51,7 +52,7 @@ def _resolve_divisor(nl: Netlist, fonte: str, ref: str, no: str, r_carga: float)
             if outro is None or not outro.net or r <= 0:
                 continue
             ramos[comp.ref] = (n, outro.net, r)
-            if outro.net not in vistos and outro.net not in (fonte, ref) and not GROUND_NETS.match(outro.net.lstrip("/")):
+            if outro.net not in vistos and outro.net not in (fonte, ref) and not e_massa(outro.net):
                 vistos.add(outro.net)
                 fila.append(outro.net)
     idx = {n: i for i, n in enumerate(nos)}
