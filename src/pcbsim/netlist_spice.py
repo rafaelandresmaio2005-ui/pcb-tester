@@ -434,7 +434,8 @@ class _Gerador:
             d, g, s = r.pino("d"), r.pino("g"), r.pino("s")
             if not (d and g and s and d.net and g.net and s.net):
                 return "pinos em falta"
-            vt, von, rds = e.get("vgs_th_v", 2.0), e.get("vgs_on_v", 4.5), e.get("rds_on_ohm", 0.5)
+            # Em módulo: as fichas dos PMOS dão Vgs(th) e Vgs(on) negativos (o sinal vai no VTO).
+            vt, von, rds = abs(e.get("vgs_th_v", 2.0)), abs(e.get("vgs_on_v", 4.5)), e.get("rds_on_ohm", 0.5)
             kp = 1 / (rds * max(von - vt, 0.1))
             sinal = -1 if t == "pmos" else 1
             self.modelos.append(f".model M_{ref} {t.upper()}(LEVEL=1 VTO={_num(sinal * vt)} KP={_num(kp)})")

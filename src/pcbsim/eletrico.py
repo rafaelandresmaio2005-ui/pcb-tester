@@ -165,7 +165,14 @@ class BJT:
 
 @dataclass
 class Mosfet:
-    """Interruptor com condutância que cresce suavemente de Vth até Von."""
+    """MOSFET com as equações do nível 1 do ngspice (região linear e saturação, com o ganho
+    tirado do Rds(on) da datasheet, dado a Von) e o díodo de corpo entre a fonte e o dreno.
+    Num PMOS as tensões e correntes trocam de sinal.
+
+    A passagem para o corte é a exponencial da inversão fraca (modelo EKV): 0,5 V abaixo de
+    Vgs(th) passa menos de 1 nA, e o Newton-Raphson nunca encontra um bico nem um patamar. A
+    corrente é a diferença de duas parcelas iguais, uma do lado da fonte e outra do lado do
+    dreno, por isso vale para os dois sentidos."""
 
     ref: str
     d: str
@@ -176,24 +183,40 @@ class Mosfet:
     ron: float
     pmos: bool = False
 
-    def _g(self, vgs):
+    IS_CORPO = 1e-14  # A: a corrente de saturação por omissão do modelo do ngspice (IS)
+
+    def __post_init__(self):
+        self.vt = abs(self.vth)  # as fichas dos PMOS dão as tensões negativas
+        self.kp = 1 / (self.ron * max(abs(self.von) - self.vt, 0.1))
+
+    @staticmethod
+    def _acima(v: float) -> tuple[float, float]:
+        """Tensão acima do limiar (nunca negativa) e a derivada."""
+        x = v / (2 * VT)
+        if x > EXP_MAX:
+            return v, 1.0
+        e = math.exp(max(x, -300.0))
+        return 2 * VT * math.log1p(e), e / (1 + e)
+
+    def i_e_derivadas(self, vgs: float, vds: float) -> tuple[float, float, float]:
+        """(corrente do dreno para a fonte, d/dVgs, d/dVds), com o díodo de corpo."""
         sgn = -1.0 if self.pmos else 1.0
-        mid, w = (self.vth + self.von) / 2 * sgn, max(abs(self.von - self.vth) / 6, 0.05)
-        x = max(min((sgn * vgs - mid) / w, 60), -60)
-        sig = 1 / (1 + math.exp(-x))
-        return sig / self.ron, sig * (1 - sig) / w / self.ron * sgn
+        vgs, vds = sgn * vgs, sgn * vds
+        fs, ds = self._acima(vgs - self.vt)
+        fd, dd = self._acima(vgs - vds - self.vt)
+        e, de = _lexp(-vds / VT)
+        i = self.kp / 2 * (fs - fd) * (fs + fd) - self.IS_CORPO * (e - 1)
+        return sgn * i, self.kp * (fs * ds - fd * dd), self.kp * fd * dd + self.IS_CORPO * de / VT
 
     def stamp(self, c: _Ctx, F, J):
-        vgs, vds = c.v(self.g) - c.v(self.s), c.v(self.d) - c.v(self.s)
-        G, dG = self._g(vgs)
-        i = G * vds
-        dd = [(self.d, G), (self.s, -G - dG * vds), (self.g, dG * vds)]
+        i, gm, gds = self.i_e_derivadas(c.v(self.g) - c.v(self.s), c.v(self.d) - c.v(self.s))
+        dd = [(self.d, gds), (self.g, gm), (self.s, -gm - gds)]
         _add(F, J, c.idx, self.d, i, dd)
         _add(F, J, c.idx, self.s, -i, [(n, -x) for n, x in dd])
 
     def corrente(self, c: _Ctx) -> float:
         """Corrente do dreno para a fonte."""
-        return self._g(c.v(self.g) - c.v(self.s))[0] * (c.v(self.d) - c.v(self.s))
+        return self.i_e_derivadas(c.v(self.g) - c.v(self.s), c.v(self.d) - c.v(self.s))[0]
 
 
 @dataclass
@@ -214,31 +237,81 @@ class Source:
         return (self.v - c.v(self.net)) / self.r
 
 
-def solve(elements, nodes: list[str], fixed: dict[str, float], guess: dict[str, float] | None = None, iters: int = 600):
-    idx = {n: i for i, n in enumerate(nodes)}
-    n = len(nodes)
-    V = [(guess or {}).get(x, 0.0) for x in nodes]
-    ctx = _Ctx(idx, fixed, V)
-    ok = False
+PASSO_MAX_V = 0.25  # cada nó anda no máximo isto por iteração do Newton-Raphson
+TOL_V, TOL_A = 1e-7, 1e-9  # convergiu: o último passo e a corrente que sobra em cada nó
+
+
+def _sistema(elements, ctx: _Ctx) -> tuple[list[float], list[list[float]]]:
+    """(corrente que sai de cada nó, derivadas) no ponto `ctx.V`."""
+    n = len(ctx.V)
+    F = [GMIN * v for v in ctx.V]
+    J = [[0.0] * n for _ in range(n)]
+    for i in range(n):
+        J[i][i] = GMIN
+    for el in elements:
+        el.stamp(ctx, F, J)
+    return F, J
+
+
+def _newton(elements, ctx: _Ctx, iters: int) -> bool:
+    """Newton-Raphson a partir de `ctx.V` (que muda no sítio). True se convergiu.
+
+    Cada nó é limitado à parte: com um passo só para todos, um nó quase solto (o dreno de um
+    MOSFET na saturação) pedia passos enormes e deixava os outros parados. O limite de um nó
+    que anda para trás e para a frente (a saltar por cima de uma zona linear muito estreita)
+    vai encolhendo até ele assentar."""
+    V = ctx.V
+    limite, antes = [PASSO_MAX_V] * len(V), [0.0] * len(V)
     for _ in range(iters):
-        F = [0.0] * n
-        J = [[0.0] * n for _ in range(n)]
-        for i in range(n):
-            F[i] += GMIN * V[i]
-            J[i][i] += GMIN
-        for el in elements:
-            el.stamp(ctx, F, J)
+        F, J = _sistema(elements, ctx)
         dx = _gauss(J, [-f for f in F])
         if dx is None:
-            break
-        step = max((abs(d) for d in dx), default=0.0)
-        k = min(1.0, 0.25 / step) if step > 0 else 1.0  # passos de no máximo 0,25 V
-        for i in range(n):
-            V[i] += k * dx[i]
-        if step < 1e-7 and max((abs(f) for f in F), default=0) < 1e-9:
-            ok = True
-            break
-    return ctx, ok
+            return False
+        for i, d in enumerate(dx):
+            limite[i] = limite[i] * 0.5 if d * antes[i] < 0 else min(limite[i] * 1.5, PASSO_MAX_V)
+            antes[i] = d
+            V[i] += max(-limite[i], min(limite[i], d))
+        if max((abs(d) for d in dx), default=0.0) < TOL_V and max((abs(f) for f in F), default=0.0) < TOL_A:
+            return True
+    return False
+
+
+def _pseudo_transitorio(elements, ctx: _Ctx, iters: int) -> bool:
+    """Como ligar a placa: cada nó tem um condensador e anda para onde a corrente que sobra o
+    leva, com passos de tempo que crescem à medida que assenta (no fim é o Newton-Raphson).
+    Mais lento, mas chega a um estado estável onde o Newton anda às voltas (básculas,
+    transístores com realimentação). O condensador não muda a solução."""
+    V, g = ctx.V, 1.0  # g = C/Δt
+    F, J = _sistema(elements, ctx)
+    for _ in range(iters):
+        for i in range(len(V)):
+            J[i][i] += g
+        dx = _gauss(J, [-f for f in F])
+        if dx is None:
+            return False
+        for i, d in enumerate(dx):
+            V[i] += max(-PASSO_MAX_V, min(PASSO_MAX_V, d))
+        antes = max((abs(f) for f in F), default=0.0)
+        F, J = _sistema(elements, ctx)
+        agora = max((abs(f) for f in F), default=0.0)
+        if agora < TOL_A and max((abs(d) for d in dx), default=0.0) < TOL_V and g <= GMIN:
+            return True
+        g = max(g * min(max(agora / antes, 0.1), 2.0) if antes > 0 else 0.0, GMIN)
+        if agora < TOL_A:
+            g = max(g * 0.1, GMIN)
+    return False
+
+
+def solve(elements, nodes: list[str], fixed: dict[str, float], guess: dict[str, float] | None = None, iters: int = 600):
+    """Resolve o circuito: (contexto com as tensões, convergiu)."""
+    idx = {n: i for i, n in enumerate(nodes)}
+    ctx = _Ctx(idx, fixed, [(guess or {}).get(x, 0.0) for x in nodes])
+    if _newton(elements, ctx, iters):
+        return ctx, True
+    outro = _Ctx(idx, fixed, [0.0] * len(nodes))
+    if _pseudo_transitorio(elements, outro, 2 * iters):
+        return outro, True
+    return ctx, False
 
 
 def correntes_rails(elementos, ctx: _Ctx) -> dict[str, float]:
