@@ -320,7 +320,7 @@ class _Gerador:
         if not dev:
             return False
         tipo = (f.get("Sim.Type") or "").strip()
-        params = (f.get("Sim.Params") or "").strip()
+        params = re.sub(r"=(\d+(?:\.\d+)?)M(?=\s|$)", r"=\1Meg", (f.get("Sim.Params") or "").strip())  # M é mega no KiCad e mili no SPICE
         pinos = dict(re.findall(r"(\S+?)=(\S+)", f.get("Sim.Pins") or ""))  # pino do símbolo -> pino do modelo
         nets = {num: p.net for num, p in comp.pins.items()}
         lib, nome = (f.get("Sim.Library") or "").strip(), (f.get("Sim.Name") or "").strip()
@@ -345,7 +345,8 @@ class _Gerador:
             v = valor.group(1) if valor else comp.value
             if a is None or b is None or not v:
                 return False
-            self.linhas.append(f"{dev}{ref} {a} {b} {v}")
+            si = valor_si(v, {"R": "R", "C": "F", "L": "H"}[dev])  # para o SPICE, "1M" é um mili e "4k7" são 4k
+            self.linhas.append(f"{dev}{ref} {a} {b} {v if si is None else _num(si)}")
         elif dev == "D":
             a, k = ordem(["A", "K"]) if pinos else ordem(["+", "-"])
             mod = nome or f"D_{ref}"
@@ -367,7 +368,9 @@ class _Gerador:
         elif dev == "V" and tipo.upper() in ("", "DC"):
             a, b = ordem(["+", "-"])
             dc = re.search(r"(?i)dc=(\S+)", params)
-            self.linhas.append(f"V{ref} {a} {b} DC {dc.group(1) if dc else comp.value}")
+            v = dc.group(1) if dc else comp.value
+            si = valor_si(v, "V")
+            self.linhas.append(f"V{ref} {a} {b} DC {v if si is None else _num(si)}")
         elif dev in ("SUBCKT", "SPICE") and nome and lib:
             portas = _subckt_portas(caminho, nome) or []
             nos = ordem(portas)
@@ -416,20 +419,22 @@ class _Gerador:
         lados = r.terminais() if t in ("resistencia", "bobine", "fusivel") else None
         dois = [self.no(p.net) for p in lados] if lados is not None and all(p.net for p in lados) else None
         if t == "resistencia":
-            v = valor_si(comp.value)
+            v = valor_si(comp.value, "R")
             if v is None or dois is None:
                 return "valor ou pinos em falta"
             self.linhas.append(f"R{ref} {dois[0]} {dois[1]} {_num(max(v, 1e-3))}")
         elif t == "condensador":
             a, b = r.pino("a"), r.pino("b")
-            v = valor_si(comp.value)
-            if v is None or not (a and b and a.net and b.net):
-                return "valor ou pinos em falta"
+            v = valor_si(comp.value, "F")
+            if v is None:
+                return "não consigo ler o valor (ex.: 100n, 10uF)"
+            if not (a and b and a.net and b.net):
+                return "pinos em falta"
             self.linhas.append(f"C{ref} {self.no(a.net)} {self.no(b.net)} {_num(v)}")
         elif t in ("bobine", "fusivel"):
             if dois is None:
                 return "pinos em falta"
-            h = valor_si(comp.value) if re.search(r"[mµun]?H\b", comp.value or "") else None
+            h = valor_si(comp.value, "H")
             if t == "bobine" and h:
                 self.linhas.append(f"L{ref} {dois[0]} {dois[1]} {_num(h)}")
             else:
@@ -495,14 +500,13 @@ class _Gerador:
             op, lib = e.get("operar", 0.75) * vnom, e.get("libertar", 0.10) * vnom
             self.linhas.append(f"R{ref}_bob {na} {nb} {_num(e.get('r_bobina_ohm', 70))}")
             self.r.bobinas[ref] = (na, nb, op, lib)
-            com, no_, nc = r.pino("com"), r.pino("no"), r.pino("nc")
             vt, vh = (op + lib) / 2, (op - lib) / 2
-            contactos = [(x, p) for x, p in (("no", no_), ("nc", nc)) if com and com.net and p and p.net]
+            contactos = [(x, com, p) for x, com, p in r.contactos() if com.net and p.net]
             if contactos:
                 # A bobina não tem polaridade: os contactos seguem o módulo da tensão nela (ctl_<ref>).
                 self.linhas.append(f"B{ref}_ctl ctl_{ref} 0 V=abs(V({na},{nb}))")
-            for x, p in contactos:  # o NC abre quando o NO fecha: o mesmo limiar, com o comando ao contrário
-                ctl, limiar = (f"ctl_{ref} 0", vt) if x == "no" else (f"0 ctl_{ref}", -vt)
+            for x, com, p in contactos:  # o NC abre quando o NO fecha: o mesmo limiar, com o comando ao contrário
+                ctl, limiar = (f"ctl_{ref} 0", vt) if x.startswith("no") else (f"0 ctl_{ref}", -vt)
                 self.modelos.append(f".model SW_{ref}_{x} SW(VT={_num(limiar)} VH={_num(vh)} RON={R_CONTACTO} ROFF={R_ABERTO:g})")
                 self.linhas.append(f"S{ref}_{x} {self.no(com.net)} {self.no(p.net)} {ctl} SW_{ref}_{x}")
         elif t in ("botao", "interruptor", "jumper"):
@@ -515,10 +519,11 @@ class _Gerador:
             ent, sai = r.pino("entrada"), r.pino("saida")
             if not (ent and sai and ent.net and sai.net):
                 return "pinos em falta"
-            if not e.get("vout_v"):
-                return "sem vout_v na ficha"
             lig = self.passagens.get(ref)
-            self.regulador(ref, ent.net, sai.net, e["vout_v"], alimentacao.dropout_min(e), lig.comando if lig else None)
+            vout = lig.vout if lig is not None else e.get("vout_v")
+            if not vout:
+                return "sem vout_v na ficha"
+            self.regulador(ref, ent.net, sai.net, vout, alimentacao.dropout_min(e), lig.comando if lig else None)
         elif t in ("temporizador", "ampop", "comparador", "logica"):
             porque = self.comportamental(comp, r)
             if porque:
@@ -555,6 +560,9 @@ class _Gerador:
         ni, no_ = self.no(entrada), self.no(saida)
         m = self.no(cmd.massa) if cmd is not None and cmd.massa else "0"
         vin = f"V({ni})" if m == "0" else f"V({ni},{m})"
+        if cmd is not None and cmd.sem_fb:  # não regula: a simulação deixa a saída sem tensão
+            self.linhas += [f"R{ref}_i {ni} {m} {R_ENTRADA_REG:g}", f"R{ref}_d {no_} {m} {R_ENTRADA_REG:g}"]
+            return
         self.linhas += [f"B{ref} {ref}_o {m} V=min({_num(vout)}, max({vin}-{_num(queda)}, 0))",
                         f"R{ref}_i {ni} {m} {R_ENTRADA_REG:g}"]
         ultimo = f"{ref}_o"

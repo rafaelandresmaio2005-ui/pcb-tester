@@ -332,14 +332,14 @@ def divisor(nl: Netlist, mcu: Mcu, net: str, exclude: str) -> tuple[float, str]:
     g, gnet, res = _trace_to_gpio(nl, mcu, net, exclude)
     if g is None or res is None:
         return 1.0, ""
-    r_cima = _biblioteca.valor_si(res.value) or 0.0
+    r_cima = _biblioteca.valor_si(res.value, "R") or 0.0
     g_baixo = 0.0
     nomes = []
     for comp, pin in nl.members(gnet):
         if comp.ref in (res.ref, mcu.ref) or not _is_resistor(comp):
             continue
         outro = next((p for p in comp.pins.values() if p.number != pin.number), None)
-        r = _biblioteca.valor_si(comp.value) or 0.0
+        r = _biblioteca.valor_si(comp.value, "R") or 0.0
         if outro is not None and e_massa(outro.net) and r > 0:
             g_baixo += 1 / r
             nomes.append(f"{comp.ref} ({comp.value})")
@@ -496,13 +496,16 @@ def _switch_driving(nl: Netlist, net: str):
     return None, None
 
 
+CONTACTOS = ("com", "no", "nc", "com2", "no2", "nc2")
+
+
 def _relays(nl: Netlist, mcu: Mcu, avisos: list[Aviso]) -> list[Periferico]:
     out: list[Periferico] = []
     for comp in sorted(nl.components.values(), key=lambda c: _natural_ref(c.ref)):
         if not _is_relay(comp):
             continue
         coil = [p for p in (_papel(comp, "bobina_a"), _papel(comp, "bobina_b")) if p is not None]
-        contacts = {k.upper(): p.net for k in ("com", "no", "nc") if (p := _papel(comp, k)) is not None}
+        contacts = {k.upper(): p.net for k in CONTACTOS if (p := _papel(comp, k)) is not None}
         if not coil:
             coil = [p for p in comp.pins.values() if not (_CONTACT.match(p.name) or _CONTACT.match(p.number))]
             contacts = {(p.name or p.number).upper(): p.net for p in comp.pins.values() if _CONTACT.match(p.name) or _CONTACT.match(p.number)}
@@ -866,7 +869,7 @@ def _circuito_sem_mcu(nl: Netlist, avisos: list[Aviso], da_placa: set[str] | Non
                 det["resistencia"] = {"ref": res.ref, "valor": res.value}
             out.append(Periferico("led", comp.ref, -1, "circuito", a.net, det))
         elif _is_relay(comp):
-            contactos = {k.upper(): p.net for k in ("com", "no", "nc") if (p := _papel(comp, k)) is not None}
+            contactos = {k.upper(): p.net for k in CONTACTOS if (p := _papel(comp, k)) is not None}
             out.append(Periferico("rele", comp.ref, -1, "circuito", "", {"modelo": comp.value, "contactos": contactos}))
         out += fontes.get(comp.ref, [])
     return out
@@ -924,8 +927,9 @@ def _supply_voltage(net: str | None) -> float | None:
 
 
 def _tensoes_pelos_pinos(nl: Netlist) -> dict[str, float]:
-    """Alimentações cujo nome não diz a tensão, dadas pelo conector: o VBUS de uma ficha USB (5 V) e o
-    positivo de um conector de bateria (3,7 V), antes do fusível ou do díodo (`Net-(D1-A)`)."""
+    """Alimentações cujo nome não diz a tensão, dadas pelo conector: o VBUS de uma ficha USB (5 V), o
+    positivo de um conector de bateria (3,7 V), antes do fusível ou do díodo (`Net-(D1-A)`), e a tensão
+    escrita no valor («BATERIA 12V», «LiPo 2S»)."""
     out: dict[str, float] = {}
     for comp in nl.components.values():
         if not _is_connector(comp):
@@ -933,10 +937,26 @@ def _tensoes_pelos_pinos(nl: Netlist) -> dict[str, float]:
         ligados = [p for p in comp.pins.values() if p.net and not p.net.startswith("unconnected-")]
         if not any(nomes.tensao(p.net) for p in ligados):
             out.update({p.net: 5.0 for p in ligados if p.name.upper() == "VBUS" and not e_massa(p.net)})
-        if re.search(r"BAT", comp.ref + comp.lib_id, re.I):
-            out.update({p.net: 3.7 for p in ligados
-                        if p.net.startswith("Net-(") and p.name not in ("-", "NEG", "N") and p.net not in out})
+        bateria = bool(re.search(r"BAT", comp.ref + comp.lib_id, re.I))
+        v = _tensao_do_conector(comp)
+        pode = {p.net for p in ligados if p.name not in ("-", "NEG", "N") and nomes.escrita(p.net) is None and p.net not in out
+                and (bateria and p.net.startswith("Net-(") or nomes.e_alimentacao(p.net) and not nomes.nome(p.net).startswith("-"))}
+        if v is not None and len(pode) == 1:
+            out[pode.pop()] = v
+        elif bateria:
+            out.update({n: 3.7 for n in pode if nomes.tensao(n) is None})
     return out
+
+
+def _tensao_do_conector(comp: Component) -> float | None:
+    """A tensão que o valor de um conector ou de uma bateria diz: «BATERIA 12V» -> 12, «LiPo 2S» -> 7,4."""
+    t = comp.value or ""
+    vs = {float(x.replace(",", ".")) for x in re.findall(r"(?<![\w.,])(\d+(?:[.,]\d+)?)\s?V(?:DC)?(?!\w)", t, re.I)}
+    if len(vs) == 1 and 1 <= (v := vs.pop()) <= 60:
+        return v
+    if not vs and re.search(r"BAT|LI-?PO|LI-?ION|18650|21700", f"{t} {comp.ref} {comp.lib_id}", re.I) and (m := re.search(r"(?<!\w)(\d)S(?!\w)", t, re.I)):
+        return round(3.7 * int(m[1]), 1)
+    return None
 
 
 def _led_colour(value: str) -> str:

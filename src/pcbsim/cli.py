@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import sys
 import threading
@@ -276,12 +277,17 @@ def _montar(amb, usada, bib, sch: Path, pcb: Path | None, usar_cobre: bool, cfg)
         )
     ilegiveis = [
         c for c in usada.components.values()
-        if bib.tipo(c) == "resistencia" and not biblioteca.nao_montado(c) and biblioteca.valor_si(c.value) is None
+        if bib.tipo(c) == "resistencia" and not biblioteca.nao_montado(c) and biblioteca.valor_si(c.value, "R") is None
     ]
     for c in sorted(ilegiveis, key=lambda c: biblioteca._natural(c.ref)):
         amb.avisos.append(board.Aviso(
             "erro", f"{c.ref}: não consigo ler o valor {c.value!r} como resistência (ex.: 330, 4k7, 10k); "
             "na simulação fica como circuito aberto.", [c.ref], "biblioteca"))
+    variaveis = [c for c in usada.components.values() if bib.tipo(c) == "resistencia" and not biblioteca.nao_montado(c) and c not in ilegiveis
+                 and re.search(r"R_Variable|R_Trim|R_Pot|rheostat|re[oó]stato|vari[aá]vel|trimmer", f"{c.value} {c.lib_id}", re.I)]
+    for c in sorted(variaveis, key=lambda c: biblioteca._natural(c.ref)):
+        amb.avisos.append(board.Aviso(
+            "info", f"{c.ref} ({c.value}) é uma resistência variável: simula-se com o valor escrito, o máximo dela.", [c.ref], "biblioteca"))
     retirados = projeto_sim.aplicar(amb, usada, cfg)
     if retirados:
         amb.avisos.append(board.Aviso("info", f"Retirados da simulação no .pcb_sim: {', '.join(retirados)}.", [], "config"))

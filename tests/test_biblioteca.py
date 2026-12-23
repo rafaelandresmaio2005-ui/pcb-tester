@@ -21,6 +21,22 @@ def test_valor_si(texto, valor):
     assert B.valor_si(texto) == pytest.approx(valor)
 
 
+@pytest.mark.parametrize("unidade, texto, valor", [
+    ("R", "R47", 0.47), ("R", "R010", 0.01), ("R", "0R01", 0.01), ("R", "10mR", 0.01), ("R", "5 mΩ", 0.005), ("R", "500uR", 5e-4),
+    ("R", "1M", 1e6), ("R", "1Meg", 1e6), ("R", "10 kOhm", 1e4), ("R", "10k ohm", 1e4), ("R", "4k7 Ω", 4700), ("R", "10,5k", 10500),
+    ("R", "10k_0402", 1e4), ("R", "10k±1%", 1e4), ("R", "1/4W 4K7", 4700), ("R", "0603 10k", 1e4), ("R", "100 5V", 100),
+    ("R", "R1206", None), ("R", "100n", None), ("R", "1N4148", None), ("R", "5%", None), ("R", "R", None), ("R", "1-776280-1", None),
+    ("F", "2u2", 2.2e-6), ("F", "22 pF", 22e-12), ("F", "10UF/16V", 1e-5), ("F", "50V 100nF", 1e-7), ("F", "5.5V 1F", 1.0),
+    ("F", "2(CL-Cs)", None), ("F", "100", None), ("F", "0.1", None), ("F", "10k", None), ("F", "1N4148", None),
+    ("H", "4u7", 4.7e-6), ("H", "10uH", 1e-5), ("H", "600R@100MHz", None),
+    ("V", "3V3", 3.3), ("V", "5V1", 5.1), ("V", "12", 12.0),
+    ("", "3V3", 3.3), ("", "2N7002", None), ("", "16F84", None), ("", "74HC14", None), ("", "1393212-8", None),
+])
+def test_valor_com_a_unidade_da_peca(unidade, texto, valor):
+    v = B.valor_si(texto, unidade)
+    assert v is None if valor is None else v == pytest.approx(valor)
+
+
 def test_reconhece_todas_as_pecas_dos_exemplos():
     bib = B.default()
     for sch in (RELES, EX / "blink" / "blink.kicad_sch"):
@@ -328,3 +344,12 @@ def test_dois_diodos_no_ngspice_dao_o_mesmo(tmp_path):
     v = spice.Ngspice.carregar().correr(n.texto, "op")
     for net in ("A1", "A2", "K1", "B1", "B2"):
         assert v[n.nos[net]][0] == pytest.approx(dc[net], abs=0.03), net
+
+
+def test_resistencia_variavel_simula_se_com_o_maximo(tmp_path):
+    """«R_Variable 5K» lê-se como 5 kΩ, com uma nota: não se sabe em que posição está."""
+    from placas import J, R, ambiente, mensagens, peca
+
+    amb = ambiente(tmp_path, J("J1", "+5V"), peca("R1", "R_Variable 5K", "Device:R_Variable", {"1": ("", "+5V"), "2": ("", "A")}), R("R2", "5k", "A", "GND"))
+    assert amb.dc.resolver({}).nets["A"] == pytest.approx(2.5, abs=0.01)
+    assert not mensagens(amb, "erro") and [m for m in mensagens(amb, "info") if m.startswith("R1") and "variável" in m]

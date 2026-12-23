@@ -63,6 +63,7 @@ class Comando:
     v_liga: float = 0.0  # EN: a partir daqui está ligado (pelo meio, a datasheet não garante)
     solto: bool | None = None  # EN solto: ligado, desligado, ou a ficha não diz (None)
     massa: str = ""  # regulador: a net do pino de massa, se não é a massa da placa
+    sem_fb: str = ""  # regulador ajustável: porque é que o FB não segue a saída (não regula)
     livre: tuple[str, ...] = ()  # peças ligadas à net que a podem comandar e não se simulam
     suposto: bool = False  # só uma dessas peças o pode ligar: supõe-se ligado
 
@@ -99,6 +100,8 @@ class Ligacao:
     fecha_com: bool = True  # interruptor ou contacto: fechado com a peça ligada (True) ou desligada (o outro lado)
     fechada: bool = True  # interruptor: como começa
     fixa: bool = False  # jumper de solda: fica como está (não se muda na janela)
+    divisor: tuple[str, ...] = ()  # regulador ajustável: as peças ligadas ao FB que dão a tensão da saída
+    vout_suposta: str = ""  # regulador ajustável: a peça do divisor que não se simula (a tensão é a do nome da net)
 
     def __post_init__(self):
         self.chave = self.chave or self.ref
@@ -118,6 +121,8 @@ class Ligacao:
         if c is None:
             return True, self.r
         if self.tipo == "regulador":
+            if c.sem_fb:
+                return False, 0.0
             if c.massa:
                 v = nets.get(c.massa)
                 if v is None or abs(v) > V_MASSA_MAX:

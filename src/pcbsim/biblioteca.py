@@ -10,10 +10,12 @@ from __future__ import annotations
 import os
 import re
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from importlib import resources
 from pathlib import Path
 
+from . import nomes
 from .netlist import Component, Netlist, Pin
 
 USER_DIR = Path.home() / ".pcbsim" / "biblioteca"  # sem PCBSIM_CASA; ver dir_utilizador()
@@ -137,6 +139,15 @@ class Reconhecido:
             a, b = self.comp.pins.values()
         return a, b
 
+    def contactos(self) -> list[tuple[str, Pin, Pin]]:
+        """Os contactos de um relé: (lado, comum, pino), com o lado "no" ou "nc" ("no2" e "nc2" no segundo polo)."""
+        out = []
+        for polo in ("", "2"):
+            com = self.pino("com" + polo)
+            out += [(lado + polo, com, p) for lado in ("no", "nc")
+                    if com is not None and (p := self.pino(lado + polo)) is not None and p is not com]
+        return out
+
     def em_falta(self) -> list[str]:
         """Os papéis de que o modelo precisa e que não se encontram nos pinos da peça."""
         papeis = PAPEIS.get(self.tipo) or {x: x for x in PAPEIS_MODELO.get(self.tipo, ())}
@@ -172,6 +183,19 @@ def textos_valor(comp: Component) -> list[str]:
     return [comp.value, *(v for k, v in comp.fields.items() if re.search(r"mpn|part|manufacturer_part|lcsc|pn$", k, re.I))]
 
 
+TENSOES_BOBINA = (3, 5, 6, 9, 12, 24, 48)
+_BOBINA = [re.compile(x, re.I) for x in (r"(?<![\d.])0?(3|5|6|9|12|24|48)\s?V(?!AC)", r"DC\s?-?0?(3|5|6|9|12|24|48)(?!\d)", r"0(05|06|09|12|24|48)(?!\d)")]
+
+
+def tensao_da_bobina(comp: Component) -> float | None:
+    """A tensão da bobina de um relé, pelo valor ou pelo MPN: 'SRD-05VDC' -> 5, 'G5LE-1-DC12' -> 12, 'RT314024' -> 24."""
+    for padrao in _BOBINA:
+        for t in textos_valor(comp):
+            if t and (m := padrao.search(t)):
+                return float(m[1])
+    return None
+
+
 def resolve_pin(comp: Component, nomes: list[str]) -> Pin | None:
     """Primeiro pelo nome do pino, depois pelo número."""
     for n in nomes:
@@ -188,6 +212,7 @@ class Biblioteca:
     def __init__(self, pecas: list[Peca]):
         self.pecas = pecas
         self._cache: dict[tuple, Reconhecido | None] = {}
+        self._reles: dict[tuple, Peca] = {}
 
     @classmethod
     def carregar(cls, projeto: str | Path | list | tuple | None = None, extras: list[dict] | None = None,
@@ -226,7 +251,26 @@ class Biblioteca:
                     best, score = p, s
             self._cache[key] = Reconhecido(comp, best) if best else None
         hit = self._cache[key]
-        return Reconhecido(comp, hit.peca) if hit else None
+        if hit is None:
+            return None
+        peca = hit.peca
+        if peca.tipo == "rele" and "v_bobina_v" not in peca.eletrico:
+            peca = self._com_a_bobina(peca, comp)
+        return Reconhecido(comp, peca)
+
+    def _com_a_bobina(self, peca: Peca, comp: Component) -> Peca:
+        """Ficha genérica de um relé: a tensão da bobina vem do valor («G5LE-1-DC12») ou, se ele não a diz, da
+        alimentação a que a bobina está ligada; a resistência, da potência típica (`p_bobina_w`)."""
+        nets = tuple(p.net for x in ("bobina_a", "bobina_b") if (p := resolve_pin(comp, peca.pinos.get(x, []))) is not None)
+        chave = (peca.id, peca.origem, *textos_valor(comp), nets)
+        if chave not in self._reles:
+            v = tensao_da_bobina(comp)
+            alim = next((t for n in nets if (t := nomes.tensao(n))), None)
+            nominal = v or max((x for x in TENSOES_BOBINA if x <= 1.05 * (alim or 5.0)), default=TENSOES_BOBINA[0])
+            self._reles[chave] = replace(peca, eletrico={
+                **peca.eletrico, "v_bobina_v": float(nominal), "r_bobina_ohm": round(nominal**2 / peca.eletrico.get("p_bobina_w", 0.36), 1),
+                "bobina_suposta": v is None})
+        return self._reles[chave]
 
     def tipo(self, comp: Component) -> str | None:
         r = self.identificar(comp)
@@ -311,23 +355,47 @@ def _natural(ref: str):
 
 # --- valores --------------------------------------------------------------------
 
-_SI = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "m": 1e-3, "k": 1e3, "K": 1e3, "M": 1e6, "G": 1e9, "R": 1.0, "r": 1.0}
+_SI = {"f": 1e-15, "p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "m": 1e-3, "k": 1e3, "K": 1e3, "M": 1e6, "meg": 1e6, "G": 1e9}
+# Os prefixos que fazem sentido em cada grandeza, e as formas de escrever a unidade.
+_PREFIXOS = {"R": "uµμmkKMG", "F": "fpnuµμmPNU", "H": "pnuµμmPNU", "V": "uµμmkK", "A": "pnuµμmkK"}
+_UNIDADES = {"R": "RrΩΩ", "F": "Ff", "H": "Hh", "V": "Vv", "A": "Aa"}
+_ENCAPSULAMENTOS = {"0201", "0402", "0603", "0805", "1206", "1210", "1812", "2010", "2512"}
+# Número, prefixo e unidade; o prefixo (ou o R e o V) pode fazer de vírgula: 4k7, 0R01, 3V3.
+_RE_VALOR = {u: re.compile(
+    rf"(?<![\w.+\-])(?P<n>\d+(?:\.\d+)?|\.\d+)(?:\s?(?:(?P<mult>[Mm][Ee][Gg]|[{_PREFIXOS[u]}])(?P<u1>[{un}])?(?P<frac>\d+)?\s?(?P<u3>[{un}])?"
+    rf"|(?P<u2>[{un}]){'(?P<f2>[0-9]+)?' if u in 'RV' else '(?P<f2>(?!))?'})(?=$|[\s/();,_±\-])|(?=$|[\s/(]))") for u, un in _UNIDADES.items()}
 
 
-def valor_si(texto: str) -> float | None:
-    """'10k/R0603' -> 10000, '2K2' -> 2200, '4.7k' -> 4700, '330R' -> 330, '0R' -> 0, '22uF' -> 2.2e-5."""
+@lru_cache(maxsize=8192)
+def valor_si(texto: str, unidade: str = "") -> float | None:
+    """'10k/R0603' -> 10000, '2K2' -> 2200, '4.7k' -> 4700, '330R' -> 330, 'R010' e '10mR' -> 0.01,
+    '100nF 50V X7R' -> 1e-7, '3V3' -> 3.3; None se não se consegue ler.
+
+    `unidade`: "R", "F", "H", "V" ou "A"; sem ela, a primeira que servir. Só uma resistência ou uma tensão se
+    lê sem prefixo nem unidade: um condensador de "100" tanto pode ser de 100 pF como o código de 10 pF."""
     if not texto:
         return None
-    t = texto.strip().split("/")[0].split("(")[0].strip().replace(",", ".").replace("Ω", "").replace("ohm", "")
-    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([pnuµmkKMGRr]?)(\d*)\s*[FHAVfha]?", t)
-    if not m and " " in t:
-        # '330k 1%', '100nF 50V X7R', '2k 100W TO-247': o valor é a primeira palavra
-        m = re.fullmatch(r"(\d+(?:\.\d+)?)([pnuµmkKMGRr]?)(\d*)[FHAVfha]?", t.split()[0])
-    if not m:
-        return None
-    num, mult, frac = m.groups()
-    v = float(num + ("." + frac if frac and "." not in num else ""))
-    return v * _SI.get(mult, 1.0)
+    if not unidade:
+        return next((v for u in "RFHVA" if (v := valor_si(texto, u)) is not None), None)
+    t = re.sub(r"(?<=\d),(?=\d)", ".", texto.strip())
+    if unidade == "R":
+        t = re.sub(r"(?i)ohms?", "Ω", t)
+    simples = None
+    for m in _RE_VALOR[unidade].finditer(t):
+        n, mult, frac = m["n"], m["mult"], m["frac"] or m["f2"]
+        if frac and "." in n:
+            continue
+        v = float(f"{n}.{frac}" if frac else n)
+        if mult is None and not m["u2"]:
+            simples = v if m.start() == 0 else simples
+            continue
+        # "1N4148" não é 1,4 nF, nem "5u" uma resistência: aqui o prefixo só conta com a unidade escrita.
+        if mult and mult in ("uµμ" if unidade == "R" else "PNU") and not (m["u1"] or m["u3"]):
+            continue
+        return v * _SI[mult if mult in _SI else mult.lower()] if mult else v
+    if simples is None and unidade == "R" and (m := re.match(r"R(\d{2,4})(?=$|[\s/();,_±\-])", t)) and m[1] not in _ENCAPSULAMENTOS:
+        return float("0." + m[1])
+    return simples if unidade in ("R", "V") else None
 
 
 def nao_montado(comp: Component) -> bool:

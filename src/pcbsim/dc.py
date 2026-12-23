@@ -154,7 +154,7 @@ class PlacaDC:
     interruptores: dict[str, tuple[str, str]] = field(default_factory=dict)  # botão/interruptor: (net, net)
     comutados: dict[str, tuple[str, str]] = field(default_factory=dict)  # o outro lado de um comutador: fechado com ele desligado
     ligados: list[Resistor] = field(default_factory=list)  # jumpers que saem fechados
-    contactos: dict[str, dict] = field(default_factory=dict)  # relé -> {"com", "no", "nc", "operar_v", "libertar_v"}
+    contactos: dict[str, dict] = field(default_factory=dict)  # relé -> {"lados": {"no": (comum, net)...}, "operar_v", "libertar_v"}
     reles: dict[str, bool] = field(default_factory=dict)  # estado atual de cada relé (fechado = COM–NO)
     _palpite: dict[str, float] = field(default_factory=dict)
     # Soluções já calculadas, pelas entradas do resolver e o estado dos relés: um firmware que
@@ -206,14 +206,12 @@ class PlacaDC:
             if r.tipo == "rele":
                 e = r.peca.eletrico
                 vnom = e.get("v_bobina_v", 5.0)
-                cont = {k: p.net for k in ("com", "no", "nc") if (p := r.pino(k)) is not None and p.net}
-                for lado in ("no", "nc"):
-                    if f"{comp.ref}:{lado}" in na_alimentacao:
-                        placa.passa[f"{comp.ref}:{lado}"] = (cont["com"], cont.pop(lado), R_CONTACTO)
-                if "com" in cont:  # mesmo só com contactos na alimentação: é o estado da bobina que os fecha
-                    placa.contactos[comp.ref] = {**cont, "operar_v": e.get("operar", 0.75) * vnom,
-                                                 "libertar_v": e.get("libertar", 0.10) * vnom}
-                    placa.reles[comp.ref] = False
+                lados = {lado: (com.net, p.net) for lado, com, p in r.contactos() if com.net and p.net}
+                for lado in [x for x in lados if f"{comp.ref}:{x}" in na_alimentacao]:
+                    placa.passa[f"{comp.ref}:{lado}"] = (*lados.pop(lado), R_CONTACTO)
+                # Mesmo só com contactos na alimentação: é o estado da bobina que os fecha.
+                placa.contactos[comp.ref] = {"lados": lados, "operar_v": e.get("operar", 0.75) * vnom, "libertar_v": e.get("libertar", 0.10) * vnom}
+                placa.reles[comp.ref] = False
             if r.tipo not in _SIMULA:
                 continue
             els = _elements(comp, r, pior=False)
@@ -293,7 +291,7 @@ class PlacaDC:
         grupos += [(ref, par, ()) for ref, pares in self.refs_interruptores().items() for par in pares]
         for ref, c in self.contactos.items():
             bobina = tuple(n for el in self.elementos.get(ref, []) for n in _nets_de(el))
-            grupos.append(("", tuple(c[k] for k in ("com", "no", "nc") if k in c), bobina))
+            grupos += [("", nets, bobina) for nets in c["lados"].values()]
         de: dict[str, list[int]] = {}
         for k, (_, nets, _) in enumerate(grupos):
             for n in nets:
@@ -377,9 +375,8 @@ class PlacaDC:
         out += [Resistor(ref, a, b, R_CONTACTO) for ref, (a, b) in self.comutados.items() if not ligado(ref)]
         out += self.ligados
         for ref, c in self.contactos.items():
-            lado = "no" if reles.get(ref) else "nc"
-            if lado in c:
-                out.append(Resistor(f"{ref}:{lado}", c["com"], c[lado], R_CONTACTO))
+            out += [Resistor(f"{ref}:{lado}", com, net, R_CONTACTO) for lado, (com, net) in c["lados"].items()
+                    if lado.startswith("no") == bool(reles.get(ref))]
         return out
 
     def sem_energia(self, fechados: dict[str, bool] | None = None) -> list:
@@ -493,7 +490,7 @@ class PlacaDC:
             d = comps.setdefault(ref, {"pinos": {}})
             i = el.corrente(ctx_global)
             if ref in self.contactos:
-                d["i_contacto_a"] = i
+                d["i_contacto_a"] = max(i, d.get("i_contacto_a", 0.0), key=abs)  # com dois polos, o que leva mais
                 d["p_w"] = d.get("p_w", 0.0) + i * i * el.r
             else:
                 d.update(i_a=i, p_w=i * i * el.r)

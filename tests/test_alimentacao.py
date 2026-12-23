@@ -14,6 +14,14 @@ def _mcu(v33="+3V3", en="EN", io=None, massa="GND"):
             R("R92", "330", "SINAL", "LED_A"), LED("D91", "LED_A", "GND")]
 
 
+def _buck(*divisor, fb="FB"):
+    """Um TPS62933 (buck ajustável, FB a 0,8 V) de +12V para +3V3, com a bobine e o divisor."""
+    return [peca("U2", "TPS62933DRLR", "Regulator_Switching:TPS62933", {
+        "1": ("RT", "unconnected-(U2-RT-Pad1)"), "2": ("EN", "unconnected-(U2-EN-Pad2)"), "3": ("VIN", "+12V"), "4": ("GND", "GND"),
+        "5": ("SW", "SW"), "6": ("BST", "Net-(U2-BST)"), "8": ("FB", fb)}),
+        peca("L1", "4.7uH", "Device:L", {"1": ("1", "SW"), "2": ("2", "+3V3")}), *divisor]
+
+
 def _erros(amb):
     return mensagens(amb, "erro")
 
@@ -61,11 +69,8 @@ def test_en_solto_depende_da_peca(tmp_path):
     """O AP2112 tem um pull-down no EN (solto = desligado); o TPS62933 puxa-o para cima (solto = ligado)."""
     amb = ambiente(tmp_path, J("J1", "+5V"), LDO_EN(en="unconnected-(U2-EN-Pad3)"), *_mcu())
     assert amb.rails["+3V3"] == 0.0 and any("U2" in m and "solto" in m for m in _erros(amb))
-    buck = peca("U2", "TPS62933DRLR", "Regulator_Switching:TPS62933", {
-        "1": ("RT", "unconnected-(U2-RT-Pad1)"), "2": ("EN", "unconnected-(U2-EN-Pad2)"), "3": ("VIN", "+12V"), "4": ("GND", "GND"),
-        "5": ("SW", "SW"), "6": ("BST", "Net-(U2-BST)"), "8": ("FB", "Net-(U2-FB)")})
-    amb = ambiente(tmp_path, J("J1", "+12V"), buck, peca("L1", "4.7uH", "Device:L", {"1": ("1", "SW"), "2": ("2", "+3V3")}), *_mcu())
-    assert amb.rails["+3V3"] == pytest.approx(3.3) and not _erros(amb)
+    amb = ambiente(tmp_path, J("J1", "+12V"), *_buck(R("R1", "31.6k", "+3V3", "FB"), R("R2", "10k", "FB", "GND")), *_mcu())
+    assert amb.rails["+3V3"] == pytest.approx(3.328) and not _erros(amb)
 
 
 def test_en_comandado_por_uma_peca_sem_ficha(tmp_path):
@@ -504,3 +509,87 @@ def test_um_erro_que_nao_vem_da_alimentacao_em_falta_continua_a_ser_um_erro(tmp_
     """1 MΩ em série com o LED: com ou sem os 12 V, nunca acende."""
     amb = ambiente(tmp_path, J("J1", "+5V"), LDO(), *_mcu(io={5: "IO5"}), R("R1", "1M", "IO5", "LA"), LED("D1", "LA", "GND"), R("R2", "1k", "+12V", "GND"))
     assert [m for m in _erros(amb) if m.startswith("D1 nunca acende: passam no máximo 1,")]
+
+
+# --- reguladores ajustáveis: a saída é a do divisor do FB ----------------------------------
+
+
+@pytest.mark.parametrize("divisor, v", [
+    ([R("R1", "31.6k", "+3V3", "FB"), R("R2", "10k", "FB", "GND")], 3.328),
+    ([R("R1", "56k", "+3V3", "FB"), R("R2", "10k", "FB", "GND")], 5.28),
+    ([R("R1", "22k", "+3V3", "N1"), R("R3", "9.6k", "N1", "FB"), R("R2", "10k", "FB", "GND")], 3.328),  # dois em série
+    ([R("R1", "31.6k", "+3V3", "FB"), R("R2", "20k", "FB", "GND"), R("R3", "20k", "FB", "GND")], 3.328),  # dois em paralelo
+    ([R("R1", "31.6k", "+3V3", "FB")], 0.8),  # sem a de baixo, a saída fica à tensão do FB
+])
+def test_saida_pelo_divisor_do_fb(tmp_path, divisor, v):
+    amb = ambiente(tmp_path, J("J1", "+12V"), *_buck(*divisor), *_mcu())
+    assert amb.rails["+3V3"] == pytest.approx(v)
+
+
+def test_divisor_errado_da_um_erro(tmp_path):
+    """56 kΩ em vez de 31,6 kΩ: 5,28 V num ESP32 de 3,6 V no máximo."""
+    amb = ambiente(tmp_path, J("J1", "+12V"), *_buck(R("R1", "56k", "+3V3", "FB"), R("R2", "10k", "FB", "GND")), *_mcu())
+    assert any("U1" in m and "5,28 V" in m for m in _erros(amb))
+    (m,) = [m for m in mensagens(amb, "aviso") if "o nome da net diz 3,3 V" in m]
+    assert "U2 dá 5,28 V em +3V3" in m and "R1 (56k)" in m and "R2 (10k)" in m
+
+
+@pytest.mark.parametrize("divisor, fb, porque", [
+    ([R("R2", "10k", "FB", "GND")], "FB", "não recebe a tensão da saída"),
+    ([R("R1", "31.6k", "+3V3", "FB"), R("R2", "10k", "FB", "GND")], "unconnected-(U2-FB-Pad8)", "não está ligado a nada"),
+])
+def test_sem_realimentacao_o_regulador_nao_regula(tmp_path, divisor, fb, porque):
+    amb = ambiente(tmp_path, J("J1", "+12V"), *_buck(*divisor, fb=fb), *_mcu())
+    assert amb.rails["+3V3"] == 0.0 and amb.alimentacao
+    (m,) = [m for m in _erros(amb) if "U2" in m]
+    assert porque in m and "+3V3" in m and "12 V" in m
+
+
+def test_divisor_com_uma_peca_que_nao_se_simula(tmp_path):
+    """Com um potenciómetro no divisor não se sabe a tensão: supõe-se a do nome da net, e diz-se."""
+    pot = peca("RV1", "10k", "Device:R_Potentiometer", {"1": ("1", "+3V3"), "2": ("2", "FB"), "3": ("3", "GND")})
+    amb = ambiente(tmp_path, J("J1", "+12V"), *_buck(pot), *_mcu())
+    assert amb.rails["+3V3"] == pytest.approx(3.3) and not _erros(amb)
+    assert any("RV1" in m and "suponho 3,3 V" in m for m in mensagens(amb, "aviso"))
+
+
+def test_regulador_fixo_trocado(tmp_path):
+    """Um AMS1117-5.0 onde devia estar o de 3,3 V."""
+    u2 = peca("U2", "AMS1117-5.0", "Regulator_Linear:AMS1117-5.0", {"1": ("GND", "GND"), "2": ("VO", "+3V3"), "3": ("VI", "+12V")})
+    amb = ambiente(tmp_path, J("J1", "+12V"), u2, *_mcu())
+    assert any("U2 dá 5 V em +3V3" in m and "AMS1117-5.0" in m for m in mensagens(amb, "aviso")) and any("U1" in m for m in _erros(amb))
+
+
+@pytest.mark.skipif(not spice.disponivel(), reason="sem a libngspice")
+@pytest.mark.parametrize("divisor, v", [([R("R1", "56k", "+3V3", "FB"), R("R2", "10k", "FB", "GND")], 5.28), ([R("R2", "10k", "FB", "GND")], 0.0)])
+def test_saida_pelo_divisor_no_ngspice(tmp_path, divisor, v):
+    pecas = [J("J1", "+12V"), *_buck(*divisor), *_mcu()]
+    ns = spice_de(ambiente(tmp_path, *pecas), *pecas)
+    assert spice.Ngspice.carregar().correr(ns.texto, "op")[ns.no("+3V3").lower()][-1] == pytest.approx(v, abs=0.01)
+
+
+# --- a tensão escrita no valor do conector -------------------------------------------------
+
+
+@pytest.mark.parametrize("ref, valor, lib, net, v", [
+    ("J1", "BATERIA 12V", "Connector_Generic:Conn_01x02", "VIN", 12.0),
+    ("J1", "24V BAT", "Connector_Generic:Conn_01x02", "+BATT", 24.0),
+    ("BT1", "LiPo 2S 7.4V", "Device:Battery", "VBAT", 7.4),
+    ("BT1", "LiPo 2S", "Device:Battery", "VBAT", 7.4),
+    ("BT1", "18650", "Device:Battery_Cell", "VIN", 3.7),
+    ("BT1", "12V", "Device:Battery", "Net-(BT1-+)", 12.0),
+    ("J1", "Terminal 250V 10A", "Connector:Screw_Terminal_01x02", "VIN", 5.0),  # a do isolamento não conta: supõe-se
+    ("J1", "BATERIA 12V", "Connector_Generic:Conn_01x02", "+9V", 9.0),  # o nome da net manda
+])
+def test_a_tensao_escrita_no_valor_do_conector(tmp_path, ref, valor, lib, net, v):
+    fonte = peca(ref, valor, lib, {"1": ("+", net), "2": ("-", "GND")})
+    amb = ambiente(tmp_path, fonte, LDO(entrada=net), *_mcu())
+    assert periferico(amb, ref).detalhes["tensao_v"] == pytest.approx(v)
+    assert any("suponho" in m and ref in m for m in mensagens(amb, "aviso")) == (v == 5.0)
+
+
+def test_valor_com_a_tensao_de_uma_saida(tmp_path):
+    """Uma ficha «Ventoinha 12V» ligada a um transístor é uma saída, não uma fonte de 12 V."""
+    j2 = peca("J2", "Ventoinha 12V", "Connector_Generic:Conn_01x02", {"1": ("Pin_1", "+12V"), "2": ("Pin_2", "Net-(J2-Pin_2)")})
+    amb = ambiente(tmp_path, J("J1", "+12V"), LDO(entrada="+12V"), *_mcu(io={5: "IO5"}), j2, NMOS("Q1", "2N7002", "Net-(J2-Pin_2)", "IO5", "GND"))
+    assert (periferico(amb, "J2.2").tipo, periferico(amb, "J2.2").gpio) == ("sinal", 5)

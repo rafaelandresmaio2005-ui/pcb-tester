@@ -104,3 +104,50 @@ def test_ngspice_da_o_mesmo_que_o_dc(alvo, niveis, fechados):
     assert comparadas >= 3
     if "sem-mcu" in str(alvo):
         assert r["CARGA"][0] > 4.9  # o relé fechou pela bobina
+
+
+def test_valores_si_do_kicad(tmp_path):
+    """No KiCad "1M" é um mega e "4k7" são 4,7 kΩ; o SPICE lia 1 mΩ e 4 kΩ. Um condensador sem unidade fica de fora."""
+    from pcbsim.board import Ambiente
+    from pcbsim.netlist import Component, Netlist, Pin
+
+    def comp(ref, valor, lib, a, b, **campos):
+        return Component(ref, valor, lib, pins={"1": Pin("1", "", a), "2": Pin("2", "", b)}, fields=campos)
+
+    nl = Netlist({c.ref: c for c in (
+        comp("R1", "1M", "Device:R", "+5V", "/A", **{"Sim.Device": "R"}), comp("R2", "x", "Device:R", "/A", "GND", **{"Sim.Device": "R", "Sim.Params": "r=4k7"}),
+        comp("C1", "2u2", "Device:C", "/A", "GND", **{"Sim.Device": "C"}), comp("C2", "2(CL-Cs)", "Device:C", "/A", "GND"), comp("C3", "10UF/16V", "Device:C", "/A", "GND"),
+        comp("V1", "3V3", "Simulation_SPICE:VDC", "/B", "GND", **{"Sim.Device": "V", "Sim.Type": "DC"}))})
+    ns = netlist_spice.gerar(nl, biblioteca.Biblioteca.carregar(), Ambiente(None, [], []), {"+5V": 5.0, "GND": 0.0})
+    for linha in ("RR1 n5V A 1e+06", "RR2 A 0 4700", "CC1 A 0 2.2e-06", "CC3 A 0 1e-05", "VV1 B 0 DC 3.3"):
+        assert linha in ns.texto
+    assert "CC2" not in ns.texto and "não consigo ler o valor" in ns.omitidos["C2"]
+
+
+@pytest.mark.skipif(not spice.disponivel(), reason="sem a libngspice")
+@pytest.mark.parametrize("fechados", [{}, {"SW1.1": True}, {"SW1.2": True}, {"SW2": True}, {"SW3": True}])
+def test_interruptores_de_varios_contactos_dao_o_mesmo(tmp_path, fechados):
+    """Um DIP de duas posições, um comutador e um comutador duplo: o ngspice e a solução DC da placa."""
+    from placas import J, R, ambiente, peca, spice_de
+
+    nets = ("A", "B", "C1", "C3", "D1", "D3", "D4", "D6")
+    pecas = [J("J1", "+5V"),
+             peca("SW1", "SW_DIP_x02", "Switch:SW_DIP_x02", {"1": ("", "+5V"), "2": ("", "+5V"), "3": ("", "B"), "4": ("", "A")}),
+             peca("SW2", "SW_SPDT", "Switch:SW_SPDT", {"1": ("A", "C1"), "2": ("B", "+5V"), "3": ("C", "C3")}),
+             peca("SW3", "SW_DPDT", "Switch:SW_DPDT_x2", {"1": ("A", "D1"), "2": ("B", "+5V"), "3": ("C", "D3"),
+                                                          "4": ("A", "D4"), "5": ("B", "+5V"), "6": ("C", "D6")}),
+             *(R(f"R{i}", "10k", n, "GND") for i, n in enumerate(nets, 1))]
+    amb = ambiente(tmp_path, *pecas)
+    ns = spice_de(amb, *pecas, fechados=fechados)
+    v, sol = spice.Ngspice.carregar().correr(ns.texto, "op"), amb.dc.resolver({}, fechados=fechados)
+    assert [v[ns.no(n).lower()][-1] for n in nets] == pytest.approx([sol.nets[n] or 0.0 for n in nets], abs=0.02)
+    assert sum((sol.nets[n] or 0.0) > 4.9 for n in nets) == 3 + ("SW1.1" in fechados or "SW1.2" in fechados)
+
+
+@pytest.mark.skipif(not spice.disponivel(), reason="sem a libngspice")
+def test_recorte_so_com_uma_alimentacao():
+    """A ponta do osciloscópio numa alimentação (+3V3): fica uma fonte com a tensão dela."""
+    amb, ns = _ns(EX / "reles-4-canais", niveis={21: "0"})
+    r = netlist_spice.recortar(ns, {"/+3.3V"} & set(ns.rigidas) or {sorted(ns.rigidas)[0]}, dict.fromkeys(ns.rigidas, 3.21))
+    net = next(iter(r.recorte))
+    assert spice.Ngspice.carregar().correr(r.texto, "op")[r.no(net).lower()][-1] == pytest.approx(3.21)

@@ -80,20 +80,32 @@ def e_massa(net: str | None) -> bool:
     return bool({"NEG", "N", "MINUS"} & set(p)) and any(re.fullmatch(_BATERIA + r"\d*", x) for x in p)
 
 
+def _de_alimentacao(net: str | None, n: str, p: list[str]) -> bool:
+    """Pode ser o nome de uma alimentação positiva: nem massa, nem sinal, nem negativa."""
+    # LED_5V é o LED que mostra os 5 V; +5V_LED é a alimentação dos LEDs
+    return bool(p) and not (n.startswith("-") or n.endswith("-") or e_massa(net) or _tem_sinal(p) or "LED" in p and not n.startswith("+"))
+
+
+@lru_cache(maxsize=8192)
+def escrita(net: str | None) -> float | None:
+    """A tensão escrita no nome ('+3V3' -> 3.3, 'VBAT_12V' -> 12.0); None em 'VBAT' ou 'VBUS', que não a dizem."""
+    n = nome(net).upper()
+    p = _palavras(n)
+    if not _de_alimentacao(net, n, p):
+        return None
+    v = _volts(p[0])
+    return _volts(p[1]) if v is None and len(p) > 1 and p[0] in _PREFIXOS else v
+
+
 @lru_cache(maxsize=8192)
 def tensao(net: str | None) -> float | None:
     """'+3V3' -> 3.3, '/+12V_IN' -> 12.0, 'VBAT' -> 3.7 (nominal), 'USB_VBUS' -> 5.0; None se o
     nome não diz a tensão, se é um sinal (3V3_EN) ou se é negativa (-12V)."""
     n = nome(net).upper()
     p = _palavras(n)
-    if not p or n.startswith("-") or n.endswith("-") or e_massa(net) or _tem_sinal(p):
+    if not _de_alimentacao(net, n, p):
         return None
-    if "LED" in p and not n.startswith("+"):  # LED_5V é o LED que mostra os 5 V; +5V_LED é a alimentação dos LEDs
-        return None
-    v = _volts(p[0])
-    if v is None and len(p) > 1 and p[0] in _PREFIXOS:
-        v = _volts(p[1])
-    if v is not None:
+    if (v := escrita(net)) is not None:
         return v
     if any(re.fullmatch(_BATERIA + r"\d*", x) for x in p):
         return 3.7

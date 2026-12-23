@@ -469,7 +469,7 @@ def relogios(placa, bib) -> dict[str, tuple[str, float]]:
             if r.ref == comp.ref or len(r.pins) != 2:
                 continue
             rr = bib.identificar(r)
-            ohm = valor_si(r.value) if rr is not None and rr.tipo == "resistencia" else None
+            ohm = valor_si(r.value, "R") if rr is not None and rr.tipo == "resistencia" else None
             nets = [q.net for q in r.pins.values()]
             if ohm is not None and ohm < R_SERIE_RELOGIO and p.net in nets:
                 outra = nets[1] if nets[0] == p.net else nets[0]

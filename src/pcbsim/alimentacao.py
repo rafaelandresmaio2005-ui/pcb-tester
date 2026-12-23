@@ -140,10 +140,59 @@ def _regulador(comp: Component, r, nl: Netlist, bib: Biblioteca) -> list[_Peca]:
         solto = r.limite("en_solto")
         cmd.solto = None if solto is None else bool(solto)
         cmd.livre = _comandantes(nl, bib, cmd.net, comp.ref)
-    lig = Ligacao(comp.ref, "regulador", ent.net, sai.net, vout=e.get("vout_v", 0.0), dropout=e.get("dropout_v", 0.0),
+    vout, divisor, suposta = e.get("vout_v", 0.0), (), ""
+    if e.get("vref_v") and r.pino("fb") is not None:
+        vout, cmd.sem_fb, divisor, suposta = _pelo_divisor(comp, r, nl, bib, vout)
+    lig = Ligacao(comp.ref, "regulador", ent.net, sai.net, vout=vout, dropout=e.get("dropout_v", 0.0),
                   i_max=e.get("i_max_a", 0.0), iq=e.get("iq_a", 0.005), dropout_min=dropout_min(e),
-                  eficiencia=float(e.get("eficiencia", 0.0)), comando=cmd if cmd.net or cmd.massa else None)
+                  eficiencia=float(e.get("eficiencia", 0.0)), comando=cmd if cmd.net or cmd.massa or cmd.sem_fb else None,
+                  divisor=divisor, vout_suposta=suposta)
     return [_Peca(ent.net, sai.net, [lig])]
+
+
+def _pelo_divisor(comp: Component, r, nl: Netlist, bib: Biblioteca, vout: float) -> tuple[float, str, tuple[str, ...], str]:
+    """Regulador ajustável: a saída é a que põe o pino FB a `vref_v` com as resistências da placa.
+    (V, porque é que não regula, peças do divisor, peça que não se simula e obriga a supor a tensão)."""
+    from .eletrico import Resistor, solve
+
+    fb, vref = r.pino("fb").net, r.peca.eletrico["vref_v"]
+    if not _real(fb):
+        return vout, "o FB não está ligado a nada", (), ""
+    saidas, fila = {r.pino("saida").net}, [r.pino("saida").net]
+    while fila:  # a saída e o que fica depois da bobine e do fusível
+        for c, p in nl.members(fila.pop()):
+            t, rc = bib.tipo(c), bib.identificar(c)
+            ohm = valor_si(c.value, "R") if t == "resistencia" else 0.0 if t in ("bobine", "fusivel") else None
+            for q in (rc.terminais() or ()) if ohm is not None and ohm < 0.1 else ():
+                if q.net and q.net not in saidas and not e_massa(q.net):
+                    saidas.add(q.net)
+                    fila.append(q.net)
+    nome = next((v for n in sorted(saidas) if (v := nomes.tensao(n))), None) or vout
+    if fb in saidas:
+        return vref, "", (), ""
+    res: dict[str, Resistor] = {}
+    nos, fixas, fila = {fb}, {}, [fb]
+    while fila:
+        for c, p in nl.members(fila.pop()):
+            t, rc = bib.tipo(c), bib.identificar(c)
+            if c.ref in res or c.ref == comp.ref or t in ("condensador", "mecanico", "conector", "mcu"):
+                continue
+            lados, valor = rc.terminais() if t == "resistencia" else None, valor_si(c.value, "R")
+            if lados is None or valor is None:
+                return nome, "", (*res, c.ref), c.ref
+            res[c.ref] = Resistor(c.ref, *(q.net for q in lados), valor)
+            for q in lados:
+                if not _real(q.net) or q.net in nos or q.net in saidas:
+                    continue
+                if e_massa(q.net) or nomes.tensao(q.net) is not None:
+                    fixas[q.net] = 0.0 if e_massa(q.net) else nomes.tensao(q.net)
+                else:
+                    nos.add(q.net)
+                    fila.append(q.net)
+    v0, v1 = (solve(list(res.values()), sorted(nos), {**fixas, **dict.fromkeys(saidas, x)})[0].v(fb) for x in (0.0, 1.0))
+    if v1 - v0 < 1e-6:
+        return vout, "o FB não recebe a tensão da saída (falta a resistência de cima do divisor)", tuple(res), ""
+    return max(0.0, (vref - v0) / (v1 - v0)), "", tuple(sorted(res, key=_natural)), ""
 
 
 def _comandantes(nl: Netlist, bib: Biblioteca, net: str, exceto: str, conectores: bool = True) -> tuple[str, ...]:
@@ -186,7 +235,7 @@ def _em_serie(comp: Component, r, nl: Netlist, bib: Biblioteca, cobre: bool) -> 
         return _transistor(comp, r, nl, bib)
     if t in ("fusivel", "bobine", "resistencia"):
         lados = r.terminais()
-        v = valor_si(comp.value) if t == "resistencia" else 0.0
+        v = valor_si(comp.value, "R") if t == "resistencia" else 0.0
         if lados is None or v is None or v > R_SERIE_MAX:
             return []
         a, b = (p.net for p in lados)
@@ -202,14 +251,9 @@ def _em_serie(comp: Component, r, nl: Netlist, bib: Biblioteca, cobre: bool) -> 
                                                           chave=f"{comp.ref}:{i + 1}" if i else "")]))
         return out
     if t == "rele":
-        com = r.pino("com")
-        out = []
-        for lado in ("no", "nc"):
-            p = r.pino(lado)
-            if com is not None and p is not None and _real(com.net) and _real(p.net) and com.net != p.net:
-                out.append(_Peca(com.net, p.net, _dois_sentidos(
-                    Ligacao(comp.ref, "contacto", com.net, p.net, chave=f"{comp.ref}:{lado}", fecha_com=lado == "no"))))
-        return out
+        return [_Peca(com.net, p.net, _dois_sentidos(
+            Ligacao(comp.ref, "contacto", com.net, p.net, chave=f"{comp.ref}:{lado}", fecha_com=lado.startswith("no"))))
+            for lado, com, p in r.contactos() if _real(com.net) and _real(p.net) and com.net != p.net]
     fechada, fixa = _comeca_fechado(comp, t, cobre), e_jumper(comp, t) and _de_solda(comp)
     return [_Peca(a, b, _dois_sentidos(Ligacao(ref, "interruptor", a, b, chave=chave, fecha_com=ligado, fechada=fechada, fixa=fixa)))
             for ref, contactos in interruptores(comp, t).items() for chave, a, b, ligado in contactos]
@@ -684,6 +728,8 @@ def _porque_nao(lig: Ligacao, nets: dict[str, float | None]) -> str:
     """Porque é que uma passagem comandada não liga, com as tensões da placa."""
     c = lig.comando
     if lig.tipo == "regulador":
+        if c.sem_fb:
+            return c.sem_fb
         if c.massa:
             v = nets.get(c.massa)
             if v is None or abs(v) > 0.3:
@@ -720,10 +766,14 @@ def _explicar(arv: Arvore, en: Energia, placa, nl: Netlist, bib: Biblioteca, amb
             razao = _porque_nao(lig, nets)
             if lig.tipo == "regulador":
                 feitas.add(lig.chave)
-                msg = f"O {lig.ref} não dá tensão a {_curto(lig.saida)}: {razao}."
-                if razao.startswith("o pino de massa") and not lig.eficiencia:
+                onde = _curto(_nome_da_saida(arv, lig))
+                msg = f"O {lig.ref} não dá tensão a {onde}: {razao}."
+                if c.sem_fb:
+                    msg = (f"O {lig.ref} não regula a tensão de {onde}: {razao}. Sem a realimentação, a saída pode subir até perto da "
+                           f"entrada ({_v(arv.rails[lig.entrada])}) e estragar o que alimenta; a simulação deixa-a sem tensão.")
+                elif razao.startswith("o pino de massa") and not lig.eficiencia:
                     # TI LM340 (SNOSBT0L), 8.1.3: sem massa, a saída aproxima-se da entrada.
-                    msg = (f"O {lig.ref} não regula a tensão de {_curto(lig.saida)}: {razao}. Sem massa, a saída de um regulador "
+                    msg = (f"O {lig.ref} não regula a tensão de {onde}: {razao}. Sem massa, a saída de um regulador "
                            f"linear pode subir até perto da entrada ({_v(arv.rails[lig.entrada])}) e estragar o que alimenta; "
                            "a simulação deixa-a sem tensão.")
                 avisos.append(Aviso("erro", msg, [lig.ref], "alimentacao"))
@@ -750,11 +800,43 @@ def _explicar(arv: Arvore, en: Energia, placa, nl: Netlist, bib: Biblioteca, amb
             pecas = [f"{r} ({nl.components[r].value})" if nl.components[r].value else r for r in c.livre[:3]]
             avisos.append(Aviso("info", f"O {lig.ref} dá tensão a {_curto(lig.saida)} e é comandado por {', '.join(pecas)}, que não se simula: "
                                 "suponho-o ligado.", [lig.ref, *c.livre], "alimentacao"))
+    _tensao_dos_reguladores(arv, nl, vivas)
     _interruptores(arv, nl, bib, vivas, porque)
     _sem_tensao(arv, nl, bib, amb, nets, porque)
     if mcu is not None:
         _mcu(arv, en, placa, nl, bib, amb, mcu, nets, frio)
     _dependentes(arv, placa, nets, vivas, feitas, frio)
+
+
+def _saidas_de(arv: Arvore, lig: Ligacao) -> list[str]:
+    """A saída de um regulador e as nets a seguir à bobine, ao fusível ou à ferrite (sem díodos nem transístores)."""
+    nets = [lig.saida]
+    for n in nets:
+        nets += [x.saida for x in arv.ligacoes if x.tipo == "passa" and x.entrada == n and x.saida not in nets]
+    return nets
+
+
+def _nome_da_saida(arv: Arvore, lig: Ligacao) -> str:
+    """O nome por que se conhece a saída: «+3V3» em vez do «SW» antes da bobine."""
+    return next((n for n in _saidas_de(arv, lig) if nomes.tensao(n)), lig.saida)
+
+
+def _tensao_dos_reguladores(arv: Arvore, nl: Netlist, vivas: set[str]) -> None:
+    """A tensão que cada regulador dá, contra a que o nome da net diz."""
+    for lig in arv.ligacoes:
+        if lig.tipo != "regulador" or lig.chave in arv.nunca or lig.entrada not in vivas:
+            continue
+        net = _nome_da_saida(arv, lig)
+        valor = lambda r: f"{r} ({nl.components[r].value})" if nl.components[r].value else r  # noqa: E731
+        if lig.vout_suposta:
+            arv.avisos.append(Aviso("aviso", f"A tensão que o {lig.ref} dá em {_curto(net)} depende do {valor(lig.vout_suposta)}, que não se simula: "
+                                    f"suponho {_v(lig.vout)}.", [lig.ref, lig.vout_suposta], "alimentacao"))
+            continue
+        v = nomes.tensao(net) if re.search(r"\d", net) else None
+        if v and lig.vout and abs(lig.vout - v) > 0.05 * v:
+            onde = f"o divisor do FB ({', '.join(valor(x) for x in lig.divisor)})" if lig.divisor else f"o regulador ({nl.components[lig.ref].value})"
+            arv.avisos.append(Aviso("aviso", f"O {lig.ref} dá {_v(lig.vout)} em {_curto(net)}, e o nome da net diz {_v(v)}: confirma {onde}.",
+                                    [lig.ref, *lig.divisor], "alimentacao"))
 
 
 def _interruptores(arv: Arvore, nl: Netlist, bib: Biblioteca, vivas: set[str], porque: dict[str, str]) -> None:

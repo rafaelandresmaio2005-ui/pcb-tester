@@ -498,7 +498,7 @@ def _elements(comp, r: Reconhecido, pior: bool) -> list:
     t = r.tipo
     pins = list(comp.pins.values())
     if t == "resistencia":
-        v, lados = valor_si(comp.value), r.terminais()
+        v, lados = valor_si(comp.value, "R"), r.terminais()
         if v is None or lados is None or not lados[0].net or not lados[1].net:
             return []
         return [Resistor(comp.ref, lados[0].net, lados[1].net, v)]
@@ -644,12 +644,17 @@ def _comandos_das_saidas(nl: Netlist, amb: Ambiente, placa) -> dict[str, list]:
 
 
 def _sem_os_pinos_da_ficha(nl: Netlist, bib: Biblioteca) -> list[Aviso]:
-    """Peças que se reconhecem, mas com pinos que a ficha não conhece: ficam fora do circuito."""
+    """Peças que se reconhecem, mas com pinos que a ficha não conhece: ficam fora do circuito. E os relés de que
+    só se pode supor a tensão da bobina."""
     out = []
     for comp in sorted(so_montadas(nl).components.values(), key=lambda c: _natural(c.ref)):
         r = bib.identificar(comp)
         falta = r.em_falta() if r is not None else []
         if not falta:
+            if r is not None and r.peca.eletrico.get("bobina_suposta"):
+                e = r.peca.eletrico
+                out.append(Aviso("info", f"{comp.ref} ({comp.value}): o valor não diz a tensão da bobina. Suponho um relé de {e['v_bobina_v']:g} V, pela "
+                                 f"alimentação dele, com uma bobina de {e['r_bobina_ohm']:.0f} Ω.", [comp.ref], "biblioteca"))
             continue
         pinos = ", ".join(f"{p.number} «{p.name}»" if p.name else str(p.number) for p in list(comp.pins.values())[:8])
         out.append(Aviso("aviso", f"{comp.ref} ({comp.value}): a ficha {r.peca.id} não diz qual é o pino de {_e(falta)} nesta peça, que tem "
