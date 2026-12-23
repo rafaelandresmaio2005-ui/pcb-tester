@@ -12,15 +12,20 @@ Durante a simulação (`Energia.passo`), com o estado dos GPIOs do firmware:
    resistência interna), queda dos reguladores com a corrente, díodos;
 3. descarrega as baterias e diz se o MCU fica abaixo da tensão mínima (brownout).
 
+As passagens da árvore (`Ligacao`, montadas no `alimentacao.py`) podem abrir e fechar: um
+interruptor em série, o contacto de um relé, um MOSFET ou o EN de um regulador. `Energia.comandar`
+põe-nas pelo que a solução DC da placa dá nesse instante; o que fica a jusante de uma
+passagem aberta fica a 0 V.
+
 Não chama a IA e não precisa do QEMU (os testes usam um estado de GPIO falso).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
 
-from .biblioteca import Biblioteca, nao_montado, valor_si
-from .eletrico import dropout_min
+from .biblioteca import Biblioteca
 from .board import Ambiente, Aviso, _is_rail
 from .netlist import Netlist
 from .nomes import e_massa
@@ -29,6 +34,10 @@ from .nomes import e_massa
 OCV_LITIO = [(0, 3.0), (5, 3.3), (10, 3.45), (20, 3.6), (40, 3.7), (60, 3.8), (80, 3.95), (100, 4.2)]
 I_MCU_PADRAO = 0.05  # ESP32 a correr, sem Wi-Fi nem BT (datasheet: 20-68 mA)
 I_MODULO = {"ecra": 0.015, "sensor": 0.001}  # OLED com metade dos píxeis acesos; SHT3x a medir
+V_MASSA_MAX = 0.3  # V: o pino de massa de um regulador acima disto não está na massa
+VBE_LIGA = 0.55  # V: a partir daqui um PNP em série na alimentação conduz
+MAX_ITER = 12  # um transístor que liga muda as tensões, que podem ligar outro
+I_MINIMA = 1e-6  # A: abaixo disto é fuga ou erro de arredondamento
 
 
 def _interp(tab, x):
@@ -40,11 +49,39 @@ def _interp(tab, x):
 
 
 @dataclass
+class Comando:
+    """O que liga e desliga uma passagem: a porta de um MOSFET, a base de um PNP, ou o EN e o
+    pino de massa de um regulador. As tensões vêm da solução DC da placa."""
+
+    net: str = ""  # porta, base ou EN ("": não tem)
+    fonte: str = ""  # transístor: a net da fonte (ou do emissor), a que a tensão de comando se refere
+    canal_p: bool = False
+    bipolar: bool = False
+    vth: float = 0.0  # MOSFET: |Vgs(th)| e |Vgs| a que a ficha dá o Rds(on)
+    von: float = 0.0
+    v_desliga: float = 0.0  # EN: até aqui o regulador está desligado
+    v_liga: float = 0.0  # EN: a partir daqui está ligado (pelo meio, a datasheet não garante)
+    solto: bool | None = None  # EN solto: ligado, desligado, ou a ficha não diz (None)
+    massa: str = ""  # regulador: a net do pino de massa, se não é a massa da placa
+    livre: tuple[str, ...] = ()  # peças ligadas à net que a podem comandar e não se simulam
+    suposto: bool = False  # só uma dessas peças o pode ligar: supõe-se ligado
+
+    def valor(self, nets: dict[str, float | None]) -> float | None:
+        """A tensão de comando (Vgs ou Veb em módulo, tensão no EN); None = net solta."""
+        v = nets.get(self.net)
+        if v is None or not self.fonte:
+            return v
+        vs = nets.get(self.fonte) or 0.0
+        return vs - v if self.canal_p else v - vs
+
+
+@dataclass
 class Ligacao:
-    """Passagem de energia de um rail para outro: regulador, fusível, bobine ou díodo."""
+    """Passagem de energia de um rail para outro: regulador, fusível, bobine, díodo, interruptor,
+    contacto de relé ou transístor em série."""
 
     ref: str
-    tipo: str  # "regulador" | "passa" | "diodo"
+    tipo: str  # "regulador" | "passa" | "diodo" | "interruptor" | "contacto" | "transistor"
     entrada: str
     saida: str
     vout: float = 0.0
@@ -52,9 +89,53 @@ class Ligacao:
     i_max: float = 0.0
     iq: float = 0.0  # corrente de repouso do regulador
     dropout_min: float = 0.0  # queda com corrente quase nula
-    queda: float = 0.0  # díodo
+    queda: float = 0.0  # díodo; num transístor, a do díodo interno que passa neste sentido mesmo desligado
     eficiencia: float = 0.0  # regulador comutado (buck): 0 = linear (corrente de entrada = de saída)
     vin_nominal: float = 0.0  # tensão de entrada do buck, para passar a corrente para a entrada
+    r: float = 0.0  # resistência em série; num MOSFET, o Rds(on)
+    vsat: float = 0.0  # PNP a conduzir: Vce(sat)
+    chave: str = ""  # a mesma nos dois sentidos de uma peça ("SW1", "K1:no")
+    comando: Comando | None = None  # transístor ou regulador que se liga e desliga
+    fecha_com: bool = True  # interruptor ou contacto: fechado com a peça ligada (True) ou desligada (o outro lado)
+    fechada: bool = True  # interruptor: como começa
+    fixa: bool = False  # jumper de solda: fica como está (não se muda na janela)
+
+    def __post_init__(self):
+        self.chave = self.chave or self.ref
+
+    @property
+    def comandada(self) -> bool:
+        return self.comando is not None or self.tipo in ("interruptor", "contacto")
+
+    def interruptor_fechado(self, fechados: dict[str, bool] | None) -> bool:
+        """Este contacto do interruptor está fechado, com os botões e interruptores assim (os que faltam
+        ficam como começam)?"""
+        return (self.fechada if self.fixa else (fechados or {}).get(self.ref, self.fechada)) == self.fecha_com
+
+    def conduz(self, nets: dict[str, float | None]) -> tuple[bool, float]:
+        """(liga?, resistência do canal) com as tensões da solução DC; só para as que têm `comando`."""
+        c = self.comando
+        if c is None:
+            return True, self.r
+        if self.tipo == "regulador":
+            if c.massa:
+                v = nets.get(c.massa)
+                if v is None or abs(v) > V_MASSA_MAX:
+                    return False, 0.0
+            if not c.net or c.suposto:
+                return True, 0.0
+            v = c.valor(nets)
+            return (c.solto is not False, 0.0) if v is None else (v > c.v_desliga, 0.0)
+        if c.suposto:
+            return True, self.r
+        v = c.valor(nets)
+        if v is None:
+            return False, 0.0
+        if c.bipolar:
+            return v >= VBE_LIGA, 0.0
+        if v <= c.vth:
+            return False, 0.0
+        return True, self.r * max(c.von - c.vth, 0.1) / (v - c.vth)
 
 
 @dataclass
@@ -88,6 +169,7 @@ class Estado:
     brownout: bool
     avisos: list[str] = field(default_factory=list)
     totais: dict[str, float] = field(default_factory=dict)  # rail -> A, com o que os rails a jusante tiram
+    passagens: dict[str, float] = field(default_factory=dict)  # chave da peça em série na alimentação ("SW1", "K1:no") -> A
 
     def para_dict(self) -> dict:
         return {
@@ -114,13 +196,125 @@ class Energia:
     i_mcu: float = 0.0  # consumo do MCU a correr (já somado em `fixo`)
     i_mcu_reset: float = 0.002  # em reset (EN a 0 ou brownout) o ESP32 gasta poucos mA
     em_reset: bool = False
+    rails: set[str] = field(default_factory=set)  # nets da árvore: as que nada alimenta agora ficam a 0 V
+    abertas: set[str] = field(default_factory=set)  # chaves das passagens abertas agora
+    arranque: set[str] = field(default_factory=set)  # as que estão abertas quando a placa recebe energia
+    nunca: set[str] = field(default_factory=set)  # as que nada na placa fecha
+    r_canal: dict[str, float] = field(default_factory=dict)  # MOSFET -> resistência do canal agora
+    fixo_circuito: dict[str, float] = field(default_factory=dict)  # a parte de `fixo` que a solução DC também dá (LEDs de alimentação...)
+
+    # --- passagens que abrem e fecham --------------------------------------------
+    @property
+    def comandadas(self) -> bool:
+        return any(lig.comandada for lig in self.ligacoes)
+
+    def comandar(self, sol, fechados: dict[str, bool] | None = None) -> bool:
+        """Abre e fecha as passagens pela solução DC `sol` e pelos interruptores (`fechados`);
+        True se alguma mudou (as tensões mudam: é preciso outro `passo` e outra solução)."""
+        abertas: set[str] = set()
+        r_canal: dict[str, float] = {}
+        for lig in self.ligacoes:
+            if lig.tipo == "interruptor":
+                ligado = lig.interruptor_fechado(fechados)
+            elif lig.tipo == "contacto":
+                ligado = bool(sol.reles.get(lig.ref)) == lig.fecha_com
+            elif lig.comando is not None:
+                ligado, r = lig.conduz(sol.nets)
+                if ligado and r:
+                    r_canal[lig.chave] = r
+            else:
+                continue
+            if not ligado:
+                abertas.add(lig.chave)
+        mudou = abertas != self.abertas or any(
+            abs(r - self.r_canal.get(k, 0.0)) > 0.1 * r for k, r in r_canal.items())
+        self.abertas, self.r_canal = abertas, r_canal
+        return mudou
+
+    def arrancar(self, placa, niveis: dict[int, str] | None = None, fechados: dict[str, bool] | None = None, externas: dict | None = None):
+        """A placa a receber energia: começa com tudo o que é comandado desligado e liga o que o
+        circuito manda ligar, até estabilizar. Devolve a solução DC (`dc.Solucao`) com que ficou."""
+        self.abertas = {lig.chave for lig in self.ligacoes if lig.comandada}
+        self.r_canal = {}
+        for _ in range(MAX_ITER):
+            est = self.passo(niveis or {})
+            sol = placa.resolver(niveis or {}, est.tensoes, est, fechados, externas)
+            if not self.comandar(sol, fechados):
+                break
+        return sol
+
+    def ensaiar(self, placa, niveis: dict[int, str] | None = None, fechados: dict[str, bool] | None = None, externas: dict | None = None):
+        """A solução DC com a placa a arrancar nestas condições, sem mudar o estado da energia nem o dos relés."""
+        guardado = self.abertas, self.r_canal, dict(placa.reles)
+        placa.reles = dict.fromkeys(placa.reles, False)
+        try:
+            if not self.comandadas:  # as tensões são sempre as nominais
+                return placa.resolver(niveis, None, None, fechados, externas)
+            return self.arrancar(placa, niveis, fechados, externas)
+        finally:
+            self.abertas, self.r_canal, placa.reles = guardado
+
+    def situacao(self, placa, niveis: dict[int, str] | None = None, fechados: dict[str, bool] | None = None,
+                 externas: dict | None = None) -> tuple[Estado, object]:
+        """(Estado, `dc.Solucao`) da placa alimentada com os GPIO e os interruptores assim, sem mudar o estado
+        da energia nem o dos relés."""
+        guardado = self.abertas, self.r_canal, dict(placa.reles)
+        placa.reles = dict.fromkeys(placa.reles, False)
+        try:
+            sol = self.arrancar(placa, niveis, fechados, externas)
+            est = self.passo(niveis or {}, circuito=placa.consumo(sol))
+            return est, placa.resolver(niveis, est.tensoes, est, fechados, externas)
+        finally:
+            self.abertas, self.r_canal, placa.reles = guardado
+
+    @contextmanager
+    def tudo_ligado(self):
+        """Com ligado tudo o que se pode ligar na alimentação (para o consumo máximo)."""
+        guardado = self.abertas, self.r_canal
+        self.abertas, self.r_canal = set(self.nunca), {}
+        try:
+            yield
+        finally:
+            self.abertas, self.r_canal = guardado
+
+    def manter(self, antes: Energia) -> None:
+        """A janela mudou um externo com a placa ligada: as passagens da alimentação ficam como estavam."""
+        novas, velhas = ({lig.chave for lig in e.ligacoes} for e in (self, antes))
+        self.abertas = antes.abertas & novas | self.abertas - velhas
+        self.r_canal = {k: r for k, r in antes.r_canal.items() if k in novas}
+
+    def _saida(self, lig: Ligacao, vin: float, i: float) -> float:
+        """Tensão à saída de uma passagem com `vin` à entrada e a corrente `i`."""
+        aberta = lig.chave in self.abertas
+        if lig.tipo == "regulador":
+            if aberta:
+                return 0.0
+            # Queda do LDO cresce com a corrente (o valor da ficha é à corrente máxima).
+            drop = lig.dropout_min + (lig.dropout - lig.dropout_min) * min(i / lig.i_max, 1.5) if lig.i_max and i > 0 else (
+                lig.dropout if i > 0 else lig.dropout_min)
+            return max(0.0, min(lig.vout, vin - drop))
+        if lig.tipo == "diodo":
+            return max(0.0, vin - lig.queda)
+        interno = vin - lig.queda if lig.queda > 0 else 0.0  # o díodo interno do MOSFET
+        if aberta:
+            return max(0.0, interno)
+        return max(0.0, interno, vin - lig.vsat - i * self.r_canal.get(lig.chave, lig.r))
 
     # --- correntes -------------------------------------------------------------
-    def correntes(self, niveis: dict[int, str]) -> dict[str, float]:
-        """Corrente tirada de cada rail pelos circuitos, com o nível de cada GPIO ("0", "1", "z")."""
+    def correntes(self, niveis: dict[int, str], circuito: dict[str, float] | None = None) -> dict[str, float]:
+        """Corrente tirada de cada rail pelos circuitos, com o nível de cada GPIO ("0", "1", "z").
+
+        `circuito`: a que a solução DC da placa dá neste instante (`dc.PlacaDC.consumo`), em vez da
+        das tabelas por GPIO: conta também o que os botões, os relés e as outras peças gastam."""
         out = dict(self.fixo)
         if self.em_reset and self.mcu_rail:
             out[self.mcu_rail] = out.get(self.mcu_rail, 0.0) - self.i_mcu + self.i_mcu_reset
+        if circuito is not None:
+            for net, i in self.fixo_circuito.items():
+                out[net] = max(out.get(net, 0.0) - i, 0.0)
+            for net, i in circuito.items():
+                out[net] = out.get(net, 0.0) + max(i, 0.0)
+            return out
         for g, por_nivel in self.consumo_gpio.items():
             d = por_nivel.get(niveis.get(g, "z")) or por_nivel.get("z") or {}
             for rail, i in d.items():
@@ -158,13 +352,9 @@ class Energia:
             for lig in self.ligacoes:
                 if lig.entrada not in v or lig.saida in v and lig.saida not in escolhida and lig.saida in {f.net for f in self.fontes}:
                     continue
-                vin = v[lig.entrada]
-                if lig.tipo == "regulador":
-                    out = max(0.0, min(lig.vout, vin - lig.dropout_min))
-                elif lig.tipo == "diodo":
-                    out = vin - lig.queda
-                else:
-                    out = vin
+                if lig.chave in self.abertas and not lig.queda:
+                    continue
+                out = self._saida(lig, v[lig.entrada], 0.0)
                 if out > v.get(lig.saida, float("-inf")) + 1e-6:
                     v[lig.saida] = out
                     escolhida[lig.saida] = lig
@@ -185,12 +375,10 @@ class Energia:
         return ordem
 
     # --- passo -----------------------------------------------------------------
-    def passo(self, niveis: dict[int, str], dt_s: float = 0.0, extra: dict[str, float] | None = None) -> Estado:
-        """`extra`: corrente (A) por rail que vem de fora das tabelas por GPIO — numa placa
-        sem MCU, a que a solução DC do circuito tira a cada rail."""
-        cargas = self.correntes(niveis)
-        for net, i in (extra or {}).items():
-            cargas[net] = cargas.get(net, 0.0) + max(i, 0.0)
+    def passo(self, niveis: dict[int, str], dt_s: float = 0.0, circuito: dict[str, float] | None = None) -> Estado:
+        """`circuito`: corrente (A) que a solução DC da placa tira a cada rail, em vez das tabelas por
+        GPIO (ver `correntes`)."""
+        cargas = self.correntes(niveis, circuito)
         total = self._subir(cargas)
         tensoes: dict[str, float] = {}
         fontes: dict[str, dict] = {}
@@ -218,15 +406,16 @@ class Energia:
                 avisos.append(f"{f.ref}: o circuito pede {i * 1000:.0f} mA e a fonte só dá {f.corrente_max * 1000:.0f} mA.")
             fontes[f.ref] = info
         reguladores: dict[str, dict] = {}
+        passagens: dict[str, float] = {}
         for lig in self._ordem():
             vin = tensoes.get(lig.entrada)
             if vin is None:
                 continue
             i = total.get(lig.saida, 0.0)
-            if lig.tipo == "regulador":
-                # Queda do LDO cresce com a corrente (o valor da ficha é à corrente máxima).
-                drop = lig.dropout_min + (lig.dropout - lig.dropout_min) * min(i / lig.i_max, 1.5) if lig.i_max else lig.dropout
-                vout = max(0.0, min(lig.vout, vin - drop))
+            vout = self._saida(lig, vin, i)
+            if lig.tipo != "regulador":
+                passagens[lig.chave] = i
+            else:
                 reguladores[lig.ref] = {
                     "entrada": lig.entrada, "saida": lig.saida, "vin": round(vin, 3), "vout": round(vout, 3),
                     "corrente_ma": round(i * 1000, 2), "potencia_w": round(vout * i * (1 / lig.eficiencia - 1) if lig.eficiencia > 0 else max(vin - vout, 0) * i, 3),
@@ -236,33 +425,33 @@ class Energia:
                     avisos.append(f"{lig.ref}: {i * 1000:.0f} mA na saída, acima do máximo do regulador ({lig.i_max * 1000:.0f} mA).")
                 if vout < lig.vout - 0.02 and vin > 0.5:
                     n = lambda x: f"{x:.2f}".replace(".", ",")  # noqa: E731
-                    avisos.append(f"{lig.ref}: só tem {n(vin)} V na entrada; a saída cai para {n(vout)} V (precisa de {n(lig.vout + drop)} V).")
-            elif lig.tipo == "diodo":
-                vout = max(0.0, vin - lig.queda)
-            else:
-                vout = vin
+                    avisos.append(f"{lig.ref}: só tem {n(vin)} V na entrada; a saída cai para {n(vout)} V (precisa de {n(lig.vout + vin - vout)} V).")
             if vout > tensoes.get(lig.saida, -1):
                 tensoes[lig.saida] = vout
+        for net in self.rails:  # a jusante de uma passagem aberta: sem tensão
+            tensoes.setdefault(net, 0.0)
         mcu_v = tensoes.get(self.mcu_rail) if self.mcu_rail else None
         brown = mcu_v is not None and mcu_v < self.mcu_v_min
         if brown:
             n = lambda x: f"{x:.2f}".replace(".", ",")  # noqa: E731
-            avisos.append(f"{self.mcu_ref or 'MCU'} com {n(mcu_v)} V, abaixo do mínimo ({n(self.mcu_v_min)} V): o chip reinicia (brownout).")
-        return Estado(cargas, tensoes, fontes, reguladores, mcu_v, brown, avisos, total)
+            avisos.append(f"{self.mcu_ref or 'MCU'} com {n(mcu_v)} V, abaixo do mínimo ({n(self.mcu_v_min)} V): o chip reinicia (brownout)."
+                          if mcu_v > 0.5 else f"{self.mcu_ref or 'MCU'} sem tensão na alimentação: o chip está desligado.")
+        return Estado(cargas, tensoes, fontes, reguladores, mcu_v, brown, avisos, total, passagens)
 
-    def resumo(self, extra_base: dict[str, float] | None = None, extra_max: dict[str, float] | None = None,
+    def resumo(self, circuito_base: dict[str, float] | None = None, circuito_max: dict[str, float] | None = None,
                maximo: str = "com as saídas ligadas") -> str:
-        """Consumo típico e máximo, para o `pcbsim validar`. `extra_base`/`extra_max`: corrente
+        """Consumo típico e máximo, para o `pcbsim validar`. `circuito_base`/`circuito_max`: corrente
         por rail que vem do circuito (placa sem MCU: a solução DC em repouso e no pior caso)."""
         gpios = list(self.consumo_gpio)
-        base = self.passo({g: "z" for g in gpios}, extra=extra_base)
+        base = self.passo({g: "z" for g in gpios}, circuito=circuito_base)
         # Máximo: cada GPIO no nível que mais consome.
         pior = {}
         for g in gpios:
             def soma(n, g=g):
                 return sum(max(v, 0) for k, v in self.consumo_gpio[g].get(n, {}).items())
             pior[g] = max(("0", "1", "z"), key=soma)
-        maxi = self.passo(pior, extra=extra_max)
+        with self.tudo_ligado():
+            maxi = self.passo(pior, circuito=circuito_max)
         linhas = []
         for ref, f in base.fontes.items():
             fm = maxi.fontes.get(ref, f)
@@ -274,43 +463,10 @@ class Energia:
 
 
 def construir(nl: Netlist, bib: Biblioteca, amb: Ambiente, res) -> Energia:
-    """Junta a árvore de alimentação e os consumos que o modelo elétrico calculou."""
-    fontes = []
-    for p in amb.perifericos:
-        if p.tipo not in ("fonte", "bateria") or not p.net or p.detalhes.get("avaria"):
-            continue
-        d = p.detalhes
-        v = float(d.get("tensao_v") or 0)
-        f = Fonte(p.ref, p.tipo, p.net, v, d.get("corrente_max_a"))
-        if p.tipo == "bateria":
-            f.capacidade_mah = float(d.get("capacidade_mah") or 1000)
-            f.carga_pct = float(d.get("carga_pct", 100))
-            f.r_interna = float(d.get("resistencia_ohm", 0.15))
-            f.celulas = (v / 3.7) if v > 0 else 1.0
-        fontes.append(f)
-    ligacoes = []
-    for comp in nl.components.values():
-        if nao_montado(comp):
-            continue
-        r = bib.identificar(comp)
-        if r is None:
-            continue
-        e = r.peca.eletrico
-        if r.tipo == "regulador":
-            pi, po = r.pino("entrada"), r.pino("saida")
-            if pi and po and pi.net and po.net:
-                ligacoes.append(Ligacao(comp.ref, "regulador", pi.net, po.net, e.get("vout_v", 0.0), e.get("dropout_v", 0.0),
-                                        e.get("i_max_a", 0.0), e.get("iq_a", 0.005), dropout_min(e),
-                                        eficiencia=float(e.get("eficiencia", 0.0)), vin_nominal=float(amb.rails.get(pi.net, 0.0))))
-        elif r.tipo in ("fusivel", "bobine") or (r.tipo == "resistencia" and (valor_si(comp.value) or 1) < 1):
-            pins = list(comp.pins.values())
-            if len(pins) >= 2 and pins[0].net and pins[1].net:
-                ligacoes.append(Ligacao(comp.ref, "passa", pins[0].net, pins[1].net))
-                ligacoes.append(Ligacao(comp.ref, "passa", pins[1].net, pins[0].net))
-        elif r.tipo == "diodo":
-            an, ka = r.pino("anodo"), r.pino("catodo")
-            if an and ka and an.net and ka.net and not e_massa(ka.net):
-                ligacoes.append(Ligacao(comp.ref, "diodo", an.net, ka.net, queda=e.get("vf_v", 0.7)))
+    """Junta a árvore de alimentação (`alimentacao.arvore`, em `res.arvore`) e os consumos que o modelo
+    elétrico calculou."""
+    arv = res.arvore
+    ligacoes = [replace(lig, vin_nominal=float(arv.rails.get(lig.entrada, 0.0))) for lig in arv.ligacoes]
     fixo = dict(res.consumo_fixo)
     mcu_rail, v_min, mcu_ref, i_mcu = None, 3.0, "", 0.0
     if amb.mcu is not None:
@@ -331,7 +487,34 @@ def construir(nl: Netlist, bib: Biblioteca, amb: Ambiente, res) -> Energia:
             if rail:
                 fixo[rail] = fixo.get(rail, 0.0) + I_MODULO[p.tipo]
     # Rails que só têm consumo mas nenhuma fonte a montante não contam (placa sem fonte).
-    return Energia(fontes, ligacoes, {g: dict(c) for g, c in res.consumo.items()}, fixo, mcu_rail, v_min, mcu_ref, i_mcu=i_mcu)
+    en = Energia(list(arv.fontes) + arv.supostas, ligacoes, {g: dict(c) for g, c in res.consumo.items()}, fixo, mcu_rail, v_min,
+                 mcu_ref, i_mcu=i_mcu)
+    en.fixo_circuito = dict(res.consumo_fixo)
+    if en.fontes:
+        en.rails = {n for n in arv.rails if not e_massa(n)}
+    en.abertas = {k for k in arv.arranque if k in {lig.chave for lig in ligacoes}}
+    en.arranque, en.nunca = set(en.abertas), set(arv.nunca)
+    return en
+
+
+def juntar_circuito(en: Energia, placa) -> None:
+    """Junta ao consumo fixo o das peças que nenhum GPIO comanda e que não são LEDs de alimentação (uma
+    resistência entre um rail e a massa, o divisor de uma realimentação): o que a solução DC da placa, com
+    os pinos soltos, gasta a mais do que as tabelas dizem."""
+    sol = placa.resolver({}, energia=None)
+    total = placa.consumo(sol)
+    if total is None:
+        return
+    tabelas = dict(en.fixo_circuito)
+    for por_nivel in en.consumo_gpio.values():
+        for net, i in por_nivel.get("z", {}).items():
+            if net != "_gpio" and i > 0:
+                tabelas[net] = tabelas.get(net, 0.0) + i
+    for net, i in total.items():
+        a_mais = i - tabelas.get(net, 0.0)
+        if a_mais > I_MINIMA and not e_massa(net):
+            en.fixo[net] = en.fixo.get(net, 0.0) + a_mais
+            en.fixo_circuito[net] = en.fixo_circuito.get(net, 0.0) + a_mais
 
 
 def avisos_estaticos(en: Energia) -> list[Aviso]:
@@ -340,7 +523,8 @@ def avisos_estaticos(en: Energia) -> list[Aviso]:
     pior = {}
     for g in gpios:
         pior[g] = max(("0", "1", "z"), key=lambda n, g=g: sum(max(v, 0) for v in en.consumo_gpio[g].get(n, {}).values()))
-    est = en.passo(pior)
+    with en.tudo_ligado():
+        est = en.passo(pior)
     out = []
     for txt in est.avisos:
         ref = txt.split(":")[0]

@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import sexpr as sx
+from .biblioteca import so_montadas
 from .kicad_pcb import _arc_points, _f, _layer, _net_name, _rot, _shape_polylines, _xy
 from .netlist import Component, Netlist, Pin
 from .nomes import e_massa
@@ -739,11 +740,15 @@ def environment(nl: Netlist, pcb: str | Path, bib=None):
     periféricos vêm do cobre; os que só existem no esquemático ficam marcados com
     avaria e nunca respondem. Devolve (ambiente, verificação).
     """
-    from .board import Aviso, analyse
+    from . import alimentacao
+    from .board import Aviso, _bib, analise_de, analyse
 
     esperado = analyse(nl, bib)
     ver = verify(nl, load_copper(pcb))
-    real = analyse(ver.netlist, bib)
+    montada = so_montadas(nl)
+    with analise_de(montada, bib):
+        da_placa = alimentacao.geradas(montada, _bib())
+    real = analyse(ver.netlist, bib, da_placa)
     real.origem = "cobre da PCB"
     if real.mcu is None:
         real.mcu = esperado.mcu
@@ -768,7 +773,8 @@ def environment(nl: Netlist, pcb: str | Path, bib=None):
                 gpio_net[g].add(mcu_comp.pins[num].net)
     for p in esperado.perifericos:
         q = por_chave.pop((p.tipo, p.ref), None)
-        if q is None:
+        if q is None or q.ativo == "circuito" and p.ativo != "circuito":  # na PCB não chega ao GPIO (ou à alimentação)
+            por_chave = {c: x for c, x in por_chave.items() if x.ref != p.ref or x.ativo != "circuito"}
             nets = {p.net} | gpio_net.get(p.gpio, set())
             causa = next((e for e in ver.erros if e.gravidade == "erro" and (p.ref in e.refs or nets & set(e.nets))), None)
             motivo = causa.mensagem if causa else "o circuito na PCB não é o do esquemático"
@@ -812,8 +818,9 @@ def environment(nl: Netlist, pcb: str | Path, bib=None):
     for motivo, refs in avariados.items():
         quem = ", ".join(refs)
         avisos.append(Aviso("erro", f"Não {'vão' if len(refs) > 1 else 'vai'} funcionar na placa: {quem}. Causa: {motivo}", refs, "avaria"))
-    # Avisos de projeto (strapping, etc.) continuam a ser os do esquemático.
-    avisos += esperado.avisos
+    # Avisos de projeto (strapping, etc.) continuam a ser os do esquemático; um botão que só está ligado na
+    # PCB entra na simulação por ela.
+    avisos += [a for a in esperado.avisos if a.tipo != "sem duas ligações" or not soltos & set(a.refs)]
     real.perifericos = perifericos
     real.avisos = avisos
     if real.alimentacao and not any(a.mensagem == real.alimentacao for a in avisos):

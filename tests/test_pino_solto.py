@@ -45,7 +45,7 @@ def test_com_pull_down_o_rele_fica_aberto_no_arranque(tmp_path):
     amb = ambiente(tmp_path, *_rele("GND"))
     k1 = periferico(amb, "K1")
     assert k1.detalhes["eletrico"]["z"]["v_bobina"] == 0.0
-    assert not any("solto" in m for m in mensagens(amb))
+    assert not any("K1" in m and "solto" in m for m in mensagens(amb))
     assert not _modelo(k1).ativo and not _modelo(periferico(amb, "J2")).ativo
 
 

@@ -26,15 +26,23 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import alimentacao
 from .biblioteca import Biblioteca, Reconhecido, nao_montado, resolve_pin, valor_si
 from .board import _led_colour
+from .energia import V_MASSA_MAX, Comando, Fonte, Ligacao
 from .netlist import Component, Netlist
 from .nomes import e_massa
 
 VT = 0.025852
 R_CONTACTO = 0.05
-R_ABERTO = 1e9
-RSHUNT = 1e12
+# Um contacto aberto e cada nó à massa: com 100 vezes mais no contacto, uma net que só chega a um
+# contacto aberto fica perto de 0 V, e não à tensão do outro lado dele.
+R_ABERTO = 1e12
+RSHUNT = 1e10
+R_FUGA = 1e9  # um GPIO em entrada ou um conector sem nada ligado, à massa
+R_ENTRADA_REG = 1e7  # entrada e saída de um regulador à massa dele: sem tensão, não ficam soltas
+R_EN = 1e8  # um EN solto vai para onde a datasheet diz, sem mexer num divisor que lá esteja
+HISTERESE_EN_V = 0.01
 R_BASE_OPTO = 1e8  # base do fototransístor ao emissor: às escuras fica desligado (fuga ~0)
 # Modelos comportamentais dos tipos temporizador, ampop, comparador e logica (CIs sem modelo
 # do fabricante): um .lib do pcbsim, incluído quando a placa tem uma destas peças.
@@ -62,8 +70,12 @@ class NetlistSpice:
     amperimetros: dict[str, str] = field(default_factory=dict)
     # Relé -> (nó do lado A da bobina, nó do lado B, tensão de operar, tensão de libertar) (V).
     bobinas: dict[str, tuple[str, str, float, float]] = field(default_factory=dict)
-    # Rail -> vetor da corrente da fonte que o alimenta ("vj1#branch": negativa quando dá corrente).
+    # Rail -> vetor da corrente da fonte ou do regulador que o alimenta ("vj1#branch", "bu2#branch":
+    # negativa quando dá corrente). A corrente à entrada de um regulador não entra na da fonte dele.
     rails_fonte: dict[str, str] = field(default_factory=dict)
+    fontes: dict[str, tuple[str, float]] = field(default_factory=dict)  # net -> (fonte de alimentação, V)
+    fechados: dict[str, bool] = field(default_factory=dict)  # como começa cada botão/interruptor de `controlos`
+    externo: bool = False  # o que muda são fontes `external` (co-simulação)
 
     def no(self, net: str) -> str:
         return self.nos.get(net, _no(net))
@@ -107,8 +119,8 @@ DESLIGADO_V = -1e4  # valor de uma fonte external de GPIO/conector desligada (pi
 
 def _puxar(nome: str, no: str, ctl: str, r_ohm: float) -> str:
     """Fonte de corrente que puxa `no` para V(`ctl`) por `r_ohm`; com `ctl` desligado fica só uma
-    fuga de R_ABERTO à massa (como o interruptor aberto de antes: a net nunca fica sem caminho DC)."""
-    return f"{nome} {no} 0 I=(V({ctl}) > {DESLIGADO_V / 2:g}) ? (V({no})-V({ctl}))/{_num(r_ohm)} : V({no})/{R_ABERTO:g}"
+    fuga de R_FUGA à massa (a net nunca fica sem caminho DC)."""
+    return f"{nome} {no} 0 I=(V({ctl}) > {DESLIGADO_V / 2:g}) ? (V({no})-V({ctl}))/{_num(r_ohm)} : V({no})/{R_FUGA:g}"
 
 
 _RE_V = re.compile(r"(?i)\bv\(\s*([^,()\s]+)\s*(?:,\s*([^,()\s]+)\s*)?\)")
@@ -138,9 +150,10 @@ def _nos_do_elemento(t: list[str]) -> list[str] | None:
 def recortar(ns: NetlistSpice, nets: list[str] | set[str], fixas: dict[str, float]) -> NetlistSpice | None:
     """Só o pedaço da netlist ligado a `nets`, cortado nas nets rígidas (`ns.rigidas`).
 
-    As nets rígidas que o pedaço toca ficam fontes de tensão ideais com o valor de `fixas`
-    (net -> V, da solução DC). Menos nós e menos fontes `external`: a co-simulação anda
-    mais depressa. None se não houver nada a cortar ou se uma linha não se souber ler."""
+    As nets rígidas que o pedaço toca (ou que se pediram) ficam fontes de tensão ideais com o
+    valor de `fixas` (net -> V, da solução DC; na co-simulação, `external`: seguem-na). Menos nós
+    e menos fontes: a co-simulação anda mais depressa. None se não houver nada a cortar ou se uma
+    linha não se souber ler."""
     rigidos = {"0"} | {ns.no(n).lower() for n in ns.rigidas}
     linhas = ns.texto.splitlines()
     elementos: list[tuple[int, list[str]]] = []
@@ -178,10 +191,11 @@ def recortar(ns: NetlistSpice, nets: list[str] | set[str], fixas: dict[str, floa
     if len(dentro) == len(elementos):
         return None
     usadas = {i for k, (i, _) in enumerate(elementos) if k in dentro}
-    tocados = {m for k in dentro for m in elementos[k][1] if m in rigidos and m != "0"}
+    tocados = ({m for k in dentro for m in elementos[k][1]} | {ns.no(n).lower() for n in nets}) & rigidos - {"0"}
     net_de = {ns.no(n).lower(): n for n in ns.rigidas}
     corpo = [x for i, x in enumerate(linhas) if i in usadas or not x.split() or x.split()[0][0] in "*.+"]
-    fixos = [f"VFIXA_{m} {m} 0 DC {_num(fixas.get(net_de.get(m, ''), 0.0) or 0.0)}" for m in sorted(tocados)]
+    v_fixa = {m: float(fixas.get(net_de.get(m, ""), 0.0) or 0.0) for m in sorted(tocados)}
+    fixos = [f"VFIXA_{m} {m} 0 {_valor(v, ns.externo)}" for m, v in v_fixa.items()]
     fim = next((k for k, x in enumerate(corpo) if x.lower().startswith(".model") or x.lower().startswith(".option")), len(corpo))
     corpo[fim:fim] = fixos
     fontes = {linhas[i].split()[0].lower() for i in usadas}
@@ -192,8 +206,16 @@ def recortar(ns: NetlistSpice, nets: list[str] | set[str], fixas: dict[str, floa
                      avisos=list(ns.avisos), rigidas=set(ns.rigidas), recorte=set(nets),
                      amperimetros={k: v for k, v in ns.amperimetros.items() if v.split("#")[0] in fontes},
                      bobinas=dict(ns.bobinas),
-                     rails_fonte={k: v for k, v in ns.rails_fonte.items() if v.split("#")[0] in fontes})
+                     rails_fonte={k: v for k, v in ns.rails_fonte.items() if v.split("#")[0] in fontes},
+                     fontes={**{k: v for k, v in ns.fontes.items() if v[0].lower() in fontes},
+                             **{net_de[m]: (f"VFIXA_{m}", v) for m, v in v_fixa.items()}},
+                     fechados=dict(ns.fechados), externo=ns.externo)
     return r
+
+
+def _valor(v: float, externo: bool) -> str:
+    """O valor de uma fonte de alimentação: na co-simulação pede-se a cada passo (`NetlistSpice.fontes`)."""
+    return "DC 0 EXTERNAL" if externo else f"DC {_num(v)}"
 
 
 def _num(x: float) -> str:
@@ -268,6 +290,9 @@ class _Gerador:
         self.includes: list[str] = []
         self.r = NetlistSpice("", {})
         self.externo = False
+        self.cobre = False  # as ligações são as da PCB (um jumper de solda está como o cobre o deixou)
+        self.passagens: dict[str, Ligacao] = {}  # chave -> passagem da alimentação
+        self.fechados: dict[str, bool] = {}
 
     def no(self, net: str | None) -> str | None:
         if not net:
@@ -388,7 +413,8 @@ class _Gerador:
         """Devolve None se entrou; senão, porque ficou de fora."""
         e, t, ref = r.peca.eletrico, r.tipo, comp.ref
         pins = list(comp.pins.values())
-        dois = [self.no(p.net) for p in pins[:2]] if len(pins) >= 2 and all(p.net for p in pins[:2]) else None
+        lados = r.terminais() if t in ("resistencia", "bobine", "fusivel") else None
+        dois = [self.no(p.net) for p in lados] if lados is not None and all(p.net for p in lados) else None
         if t == "resistencia":
             v = valor_si(comp.value)
             if v is None or dois is None:
@@ -409,14 +435,15 @@ class _Gerador:
             else:
                 self.linhas.append(f"R{ref} {dois[0]} {dois[1]} {_num(e.get('r_ohm', 0.1))}")
         elif t in ("led", "diodo"):
-            a, k = r.pino("anodo"), r.pino("catodo")
-            if not (a and k and a.net and k.net):
+            pares = [(u["anodo"], u["catodo"]) for u in r.unidades() if u.get("anodo") and u.get("catodo") and u["anodo"].net and u["catodo"].net]
+            if not pares:
                 return "pinos em falta"
             vf = e.get("vf_por_cor", {}).get(_led_colour(comp.value), 2.0) if t == "led" else e.get("vf_v", 0.7)
             n, i_f = e.get("n", 1.9), e.get("if_a", 0.01)
             i_s = i_f / math.expm1(min(vf / (n * VT), 300))
             self.modelos.append(f".model D_{ref} D(IS={_num(i_s)} N={_num(n)} RS=0.5)")
-            self.linhas.append(f"D{ref} {self.no(a.net)} {self.no(k.net)} D_{ref}")
+            for i, (a, k) in enumerate(pares):
+                self.linhas.append(f"D{ref}{f'_{i + 1}' if i else ''} {self.no(a.net)} {self.no(k.net)} D_{ref}")
         elif t in ("npn", "pnp"):
             ok = False
             for i, u in enumerate(r.unidades()):
@@ -478,29 +505,20 @@ class _Gerador:
                 ctl, limiar = (f"ctl_{ref} 0", vt) if x == "no" else (f"0 ctl_{ref}", -vt)
                 self.modelos.append(f".model SW_{ref}_{x} SW(VT={_num(limiar)} VH={_num(vh)} RON={R_CONTACTO} ROFF={R_ABERTO:g})")
                 self.linhas.append(f"S{ref}_{x} {self.no(com.net)} {self.no(p.net)} {ctl} SW_{ref}_{x}")
-        elif t in ("botao", "interruptor"):
-            nets = sorted({p.net for p in comp.pins.values() if p.net and not p.net.startswith("unconnected-")})
-            if len(nets) != 2:
+        elif t in ("botao", "interruptor", "jumper"):
+            grupos = alimentacao.interruptores(comp, t)
+            if not grupos:
                 return "sem duas ligações"
-            ctl = f"VCTL_{ref}"
-            self.modelos.append(f".model SW_{ref} SW(VT=0.5 VH=0.1 RON={R_CONTACTO} ROFF={R_ABERTO:g})")
-            valor = "DC 0 EXTERNAL" if self.externo else f"DC {{fechado_{ref}}}"
-            self.linhas += [f"{ctl} ctl_{ref} 0 {valor}", f"S{ref} {self.no(nets[0])} {self.no(nets[1])} ctl_{ref} 0 SW_{ref}"]
-            self.r.controlos[ref] = ctl
+            for sw, contactos in grupos.items():
+                self.interruptor(comp, t, sw, contactos)
         elif t == "regulador":
             ent, sai = r.pino("entrada"), r.pino("saida")
             if not (ent and sai and ent.net and sai.net):
                 return "pinos em falta"
-            vout = e.get("vout_v")
-            if not vout:
+            if not e.get("vout_v"):
                 return "sem vout_v na ficha"
-            drop = e.get("dropout_min_v", 0.3 * e.get("dropout_v", 0.0))
-            ni, no_ = self.no(ent.net), self.no(sai.net)
-            # Fonte comandada: vout enquanto a entrada chega (a corrente da entrada não se conta).
-            self.linhas += [
-                f"B{ref} {ref}_o 0 V=min({_num(vout)}, max(V({ni})-{_num(drop)}, 0))",
-                f"R{ref}_o {ref}_o {no_} 0.05",
-            ]
+            lig = self.passagens.get(ref)
+            self.regulador(ref, ent.net, sai.net, e["vout_v"], alimentacao.dropout_min(e), lig.comando if lig else None)
         elif t in ("temporizador", "ampop", "comparador", "logica"):
             porque = self.comportamental(comp, r)
             if porque:
@@ -509,6 +527,52 @@ class _Gerador:
             return f"tipo {t} sem modelo SPICE"
         self.r.origem[ref] = "ficha"
         return None
+
+    def interruptor(self, comp: Component, tipo: str | None, sw: str, contactos: list[tuple[str, str, str, bool]]) -> None:
+        """Um botão, interruptor ou jumper (`alimentacao.interruptores`): num comutador, o segundo contacto
+        fecha quando o primeiro abre. Um jumper que não se muda na janela fica como a placa o traz."""
+        base = re.sub(r"\W", "_", sw)
+        lig = self.passagens.get(contactos[0][0])
+        if lig.fixa if lig is not None else tipo not in ("botao", "interruptor"):
+            fechado = lig.fechada if lig is not None else alimentacao.sai_fechado(comp, self.cobre)
+            self.linhas += [f"R{re.sub(r'[^A-Za-z0-9_]', '_', chave)} {self.no(a)} {self.no(b)} {R_CONTACTO}"
+                            for chave, a, b, ligado in contactos if ligado == fechado]
+            return
+        self.r.controlos[sw] = f"VCTL_{base}"
+        self.r.fechados[sw] = bool(self.fechados.get(sw, lig is not None and lig.fechada))
+        self.linhas.append(f"VCTL_{base} ctl_{base} 0 " + ("DC 0 EXTERNAL" if self.externo else f"DC {{fechado_{base}}}"))
+        for chave, a, b, ligado in contactos:
+            nome = re.sub(r"\W", "_", chave)
+            ctl, vt = (f"ctl_{base} 0", 0.5) if ligado else (f"0 ctl_{base}", -0.5)
+            self.modelos.append(f".model SW_{nome} SW(VT={vt} VH=0.1 RON={R_CONTACTO} ROFF={R_ABERTO:g})")
+            self.linhas.append(f"S{nome} {self.no(a)} {self.no(b)} {ctl} SW_{nome}")
+
+    def regulador(self, ref: str, entrada: str, saida: str, vout: float, queda: float, cmd: Comando | None) -> None:
+        """Fonte comandada: `vout` enquanto a entrada chega (a corrente dela não se conta). Com um pino EN,
+        ou com o de massa fora da massa da placa, há um interruptor em série para cada um, que abre quando
+        o regulador se desliga na solução DC (`energia.Ligacao.conduz`)."""
+        ref = re.sub(r"\W", "_", ref)
+        ni, no_ = self.no(entrada), self.no(saida)
+        m = self.no(cmd.massa) if cmd is not None and cmd.massa else "0"
+        vin = f"V({ni})" if m == "0" else f"V({ni},{m})"
+        self.linhas += [f"B{ref} {ref}_o {m} V=min({_num(vout)}, max({vin}-{_num(queda)}, 0))",
+                        f"R{ref}_i {ni} {m} {R_ENTRADA_REG:g}"]
+        ultimo = f"{ref}_o"
+        portas: list[tuple[str, str, float]] = []  # (nome, comando, a partir de que tensão fecha)
+        if m != "0":  # o pino de massa acima disto não está na massa
+            portas.append(("m", f"0 {m}", -V_MASSA_MAX))
+        if cmd is not None and cmd.net and not cmd.suposto:
+            en = self.no(cmd.net)
+            self.linhas.append(f"R{ref}_en {en} {m if cmd.solto is False else ni} {R_EN:g}")
+            portas.append(("en", f"{en} {m}", cmd.v_desliga + 2 * HISTERESE_EN_V))
+        for nome, ctl, vt in portas:
+            self.modelos.append(f".model SW_{ref}_{nome} SW(VT={_num(vt)} VH={HISTERESE_EN_V} RON={R_CONTACTO} ROFF={R_ABERTO:g})")
+            self.linhas.append(f"S{ref}_{nome} {ultimo} {ref}_{nome}o {ctl} SW_{ref}_{nome}")
+            ultimo = f"{ref}_{nome}o"
+        if portas:
+            self.linhas.append(f"R{ref}_d {no_} {m} {R_ENTRADA_REG:g}")
+        self.linhas.append(f"R{ref}_o {ultimo} {no_} 0.05")
+        self.r.rails_fonte[saida] = f"b{ref}#branch".lower()
 
     # --- 3b. CIs com modelo comportamental do pcbsim (MODELOS_PCBSIM) -------------
     def _no_papel(self, r: Reconhecido, papel: str, u: int | None, livre: str) -> str | None:
@@ -626,6 +690,8 @@ def gerar(nl: Netlist, bib: Biblioteca, amb, rails: dict[str, float] | None = No
       para essa tensão pela resistência do pino; `VGPIO<n>` abaixo de `DESLIGADO_V`/2
       (`cosim.DESLIGADO`) é o pino em entrada, solto (uma só fonte por pino: a libngspice
       chama o Python por cada fonte em cada iteração, e isso era o grosso do tempo);
+    - cada fonte de alimentação (`NetlistSpice.fontes`: uma bateria descarrega, a janela muda a
+      tensão de uma fonte);
     - cada botão/interruptor é comandado por `VCTL_<ref>` (1 = fechado);
     - `externas` (net -> resistência da fonte, Ω): o que se liga nos conectores (fonte,
       botão externo) é a fonte `VEXT_<nó>`, da mesma forma (desligada = `DESLIGADO_V`).
@@ -633,11 +699,14 @@ def gerar(nl: Netlist, bib: Biblioteca, amb, rails: dict[str, float] | None = No
     `amperimetros`: LEDs com uma fonte de 0 V em série (`VAM_<ref>`), para a co-simulação
     ler a corrente de cada um (`NetlistSpice.amperimetros`)."""
     g = _Gerador(nl, bib, pasta)
-    g.externo = externo
+    g.externo = g.r.externo = externo
+    g.cobre = getattr(amb, "origem", "") == "cobre da PCB"
+    g.fechados = dict(fechados or {})
     mcu_ref = amb.mcu.ref if getattr(amb, "mcu", None) else ""
     rails = dict(rails if rails is not None else getattr(amb, "rails", {}) or {})
-    fontes_feitas: set[str] = set()
-    regs_saida: set[str] = set()
+    en = getattr(amb, "energia", None)
+    ligs = en.ligacoes if en is not None else alimentacao.arvore(nl, bib, amb).ligacoes
+    g.passagens = {lig.chave: lig for lig in ligs}
     for comp in sorted(nl.components.values(), key=lambda c: c.ref):
         if comp.ref == mcu_ref:
             continue
@@ -657,28 +726,37 @@ def gerar(nl: Netlist, bib: Biblioteca, amb, rails: dict[str, float] | None = No
         porque = g.ficha(comp, r)
         if porque:
             g.r.omitidos[comp.ref] = porque
-        elif r.tipo == "regulador" and (s := r.pino("saida")) is not None and s.net:
-            regs_saida.add(s.net)
-    g.r.rigidas |= regs_saida
-    # Alimentação: fontes e baterias nos conectores; os rails sem fonte pelo nome (como em dc.py).
-    for p in getattr(amb, "perifericos", []):
-        if p.tipo in ("fonte", "bateria") and p.net and p.detalhes.get("tensao_v") and p.net not in fontes_feitas:
-            no = g.no(p.net)
-            if no != "0":
-                nome = f"V{p.ref.replace('.', '_')}"
-                g.linhas.append(f"{nome} {no} 0 DC {_num(float(p.detalhes['tensao_v']))}")
-                fontes_feitas.add(p.net)
-                g.r.rigidas.add(p.net)
-                g.r.rails_fonte[p.net] = f"{nome}#branch".lower()
+    if (kit := g.passagens.get(mcu_ref)) is not None and kit.tipo == "regulador":  # o de um DevKit
+        g.regulador(mcu_ref, kit.entrada, kit.saida, kit.vout, kit.dropout_min, kit.comando)
+        g.r.origem[mcu_ref] = "ficha"
+    # Alimentação: as fontes e baterias ligadas. Com várias na mesma net, ganha a de tensão mais alta.
+    fontes: dict[str, Fonte] = {}
+    for f in alimentacao.fontes_de(amb):
+        if f.tensao > 0 and _no(f.net) != "0" and (f.net not in fontes or f.tensao_vazio() > fontes[f.net].tensao_vazio()):
+            fontes[f.net] = f
+    for net, f in fontes.items():
+        nome, no, v = f"V{re.sub(r'[^A-Za-z0-9_]', '_', f.ref)}", g.no(net), f.tensao_vazio()
+        if f.r_interna > 0 and not externo:  # na co-simulação, a tensão que se lhe dá já traz esta queda
+            g.linhas += [f"{nome} {no}_oc 0 {_valor(v, externo)}", f"R{nome[1:]}_int {no}_oc {no} {_num(f.r_interna)}"]
+        else:
+            g.linhas.append(f"{nome} {no} 0 {_valor(v, externo)}")
+        g.r.fontes[net] = (nome, v)
+        g.r.rails_fonte[net] = f"{nome}#branch".lower()
+    # Os outros rails chegam por peças que estão na netlist (reguladores, fusíveis, interruptores); os
+    # que não têm nenhuma (a tensão vem do nome, ou a peça não tem modelo) são uma fonte ao valor deles.
+    chegam = {lig.saida for lig in ligs if lig.ref in g.r.origem and rails.get(lig.entrada, 0.0) > 0}
     for net, v in sorted(rails.items()):
-        if net in fontes_feitas or net in regs_saida or _no(net) == "0" or not v:
+        if net in fontes or net in chegam or _no(net) == "0" or not v:
             continue
-        g.linhas.append(f"V_{g.no(net)} {g.no(net)} 0 DC {_num(v)}")
-        fontes_feitas.add(net)
-        g.r.rails_fonte[net] = f"V_{g.no(net)}#branch".lower()
+        nome = f"V_{g.no(net)}"
+        g.linhas.append(f"{nome} {g.no(net)} 0 {_valor(v, externo)}")
+        g.r.fontes[net] = (nome, v)
+        g.r.rails_fonte[net] = f"{nome}#branch".lower()
     # Para o recorte, os rails contam como rígidos mesmo quando vêm de um regulador por uma
-    # bobina (o ripple deles não se simula: o regulador é uma fonte ideal).
-    g.r.rigidas |= {net for net, v in rails.items() if v and _no(net) != "0"}
+    # bobina (o ripple deles não se simula: o regulador é uma fonte ideal). Os que estão a seguir a
+    # um interruptor, um transístor ou um EN mudam a meio: ficam no pedaço que se simula.
+    mudam = alimentacao.variaveis(ligs, rails, set(fontes))
+    g.r.rigidas = {net for net, v in rails.items() if v and _no(net) != "0" and net not in mudam}
     # MCU: cada GPIO de saída é uma fonte com a resistência do pino.
     if mcu_ref and mcu_ref in nl.components:
         from .eletrico import _gpio_drive
@@ -722,7 +800,7 @@ def gerar(nl: Netlist, bib: Biblioteca, amb, rails: dict[str, float] | None = No
             g.r.externas[net] = fonte
     for ref in sorted(amperimetros or ()):
         _amperimetro(g, ref)
-    params = [] if externo else [f".param fechado_{ref}={1 if (fechados or {}).get(ref) else 0}" for ref in g.r.controlos]
+    params = [] if externo else [f".param fechado_{re.sub(r'[^A-Za-z0-9_]', '_', ref)}={int(f)}" for ref, f in g.r.fechados.items()]
     corpo = [f"* {titulo} — netlist gerada pelo pcbsim a partir das ligações da simulação (cobre)",
              *g.includes, *params, *g.linhas, *sorted(set(g.modelos)), f".option rshunt={RSHUNT:g}"]
     if g.r.omitidos:

@@ -69,7 +69,7 @@ tipo = "pnp"
 descricao = "PNP genérico (valores conservadores)"
 prioridade = 10
 reconhecer.lib = ["Q_PNP", "PNP"]
-reconhecer.valor = ["BC55[789]", "BC85[678]", "2N3906", "S8550", "BC807"]
+reconhecer.valor = ["BC55[789]", "BC85[678]", "2N3906", "MMBT3906$", "S8550", "BC807"]
 pinos = { c = ["C"], b = ["B"], e = ["E"] }
 eletrico = { hfe_min = 100, hfe = 150, ic_max_a = 0.1, vbe_v = 0.7, vce_sat_v = 0.2 }
 
@@ -79,7 +79,8 @@ tipo = "nmos"
 descricao = "MOSFET N 50 V / 200 mA (nível lógico fraco)"
 prioridade = 100
 reconhecer.valor = ["BSS138", "2N7002"]
-pinos = { d = ["D"], g = ["G"], s = ["S"] }
+# SOT-23: 1 porta, 2 fonte, 3 dreno (símbolos BSS138 e 2N7002 do KiCad, `Q_NMOS_GSD`).
+pinos = { d = ["D", "3"], g = ["G", "1"], s = ["S", "2"] }
 eletrico = { vgs_th_v = 1.5, vgs_on_v = 4.5, rds_on_ohm = 3.5, id_max_a = 0.2 }
 
 [[peca]]

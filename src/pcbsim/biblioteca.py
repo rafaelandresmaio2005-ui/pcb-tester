@@ -22,6 +22,18 @@ TIPOS = ("resistencia", "condensador", "bobine", "fusivel", "led", "diodo", "npn
          "regulador", "mcu", "conector", "botao", "interruptor", "protecao", "ci", "buffer", "cristal", "mecanico", "jumper",
          "temporizador", "ampop", "comparador", "logica")
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
+DE_FABRICA = "pcbsim/biblioteca/"  # origem das fichas que vêm com o pcbsim
+# Ligações de cada tipo de peça simples: com mais pinos do que isto, é outra coisa (`Peca._serve`).
+TERMINAIS = {"resistencia": 2, "condensador": 2, "bobine": 2, "fusivel": 2, "led": 2, "diodo": 2,
+             "npn": 3, "pnp": 3, "nmos": 3, "pmos": 3}
+# Papéis sem os quais a peça não entra no circuito, com o nome deles para as mensagens.
+PAPEIS = {
+    "led": {"anodo": "ânodo", "catodo": "cátodo"}, "diodo": {"anodo": "ânodo", "catodo": "cátodo"},
+    "npn": {"c": "coletor", "b": "base", "e": "emissor"}, "pnp": {"c": "coletor", "b": "base", "e": "emissor"},
+    "nmos": {"d": "dreno", "g": "porta", "s": "fonte"}, "pmos": {"d": "dreno", "g": "porta", "s": "fonte"},
+    "opto": {"anodo": "ânodo", "catodo": "cátodo", "coletor": "coletor", "emissor": "emissor"},
+    "rele": {"bobina_a": "bobina", "bobina_b": "bobina"}, "regulador": {"entrada": "entrada", "saida": "saída"},
+}
 # Papéis de que o modelo comportamental do pcbsim precisa (netlist_spice.comportamental):
 # em `pinos` ou, nas peças com várias unidades, em cada unidade.
 PAPEIS_MODELO = {
@@ -60,7 +72,7 @@ class Peca:
 
     def pontua(self, comp: Component) -> int:
         """0 se não for esta peça; senão, a prioridade (mais alto ganha)."""
-        r = self._re
+        r, de_fabrica = self._re, self.origem.startswith(DE_FABRICA)
         if "ref" in r and not any(p.search(comp.ref) for p in r["ref"]):
             return 0
         textos = {
@@ -68,12 +80,34 @@ class Peca:
             "lib": [comp.lib_id],
             "footprint": [comp.footprint],
         }
+        if any(p.search(t) for p in r.get("nao_valor", []) for t in textos["valor"] if t):
+            return 0
+        if de_fabrica and self.tipo != "conector" and e_conector(comp):
+            textos["valor"] = []  # "TS- ACUMULADOR", "ESP32_PROG": o que lá se liga, não o que a peça é
         hit = any(p.search(t) for k in ("valor", "lib", "footprint") for p in r.get(k, []) for t in textos[k] if t)
         if not hit and any(k in r for k in ("valor", "lib", "footprint")):
             return 0
         if not hit and "ref" not in r:
             return 0
+        if de_fabrica and not self._serve(comp):
+            return 0
         return self.prioridade + (1 if hit else 0)
+
+    def _serve(self, comp: Component) -> bool:
+        """Uma peça com mais pinos do que o tipo da ficha tem (um WS2812B com o símbolo na biblioteca LED, uma
+        ponte retificadora, dois transístores num SOT-363, um potenciómetro) só é a da ficha se os papéis se
+        encontrarem pelo nome dos pinos, como num MOSFET com três pinos S. Pelos números, saía outra ligação."""
+        n = TERMINAIS.get(self.tipo)
+        if n is None or len(comp.pins) <= n or self.unidades:
+            return True
+        numeros = [int(x) for nomes in self.pinos.values() for x in nomes if x.isdigit()]
+        if numeros and max(numeros) > n:  # a ficha já é de um encapsulamento com mais pinos
+            return True
+        for nomes in self.pinos.values():
+            ha = [p for p in comp.pins.values() if any(p.name.upper() == x.upper() for x in nomes if not x.isdigit())]
+            if not ha or n == 2 and len(ha) > 1:  # dois ânodos são dois díodos
+                return False
+        return True
 
 
 @dataclass
@@ -93,6 +127,24 @@ class Reconhecido:
         mapas = self.peca.unidades or [self.peca.pinos]
         return [{papel: resolve_pin(self.comp, nomes) for papel, nomes in m.items()} for m in mapas]
 
+    def terminais(self) -> tuple[Pin, Pin] | None:
+        """Os dois lados de uma peça de dois terminais (resistência, bobine, fusível): os papéis `a` e `b`
+        da ficha (os pinos 1 e 4 de um shunt de quatro) ou, sem eles, os dois únicos pinos."""
+        a, b = self.pino("a"), self.pino("b")
+        if a is None or b is None or a is b:
+            if len(self.comp.pins) != 2:
+                return None
+            a, b = self.comp.pins.values()
+        return a, b
+
+    def em_falta(self) -> list[str]:
+        """Os papéis de que o modelo precisa e que não se encontram nos pinos da peça."""
+        papeis = PAPEIS.get(self.tipo) or {x: x for x in PAPEIS_MODELO.get(self.tipo, ())}
+        comuns = self.peca.pinos
+        falta = [nome for u in self.peca.unidades or [comuns] for papel, nome in papeis.items()
+                 if resolve_pin(self.comp, u.get(papel) or comuns.get(papel, [])) is None]
+        return list(dict.fromkeys(falta))
+
     def limite(self, chave: str) -> float | None:
         """Um máximo do `eletrico` da ficha para esta peça (ex.: `v_max_entrada_v`).
 
@@ -108,6 +160,11 @@ class Reconhecido:
                     return float(x)
             return None
         return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def e_conector(comp: Component) -> bool:
+    """Pelo símbolo: das bibliotecas de conectores do KiCad ou um `Conn_...` copiado para outra."""
+    return bool(re.match(r"conn(ector)?[\w-]*:", comp.lib_id, re.I) or re.search(r":Conn_", comp.lib_id, re.I))
 
 
 def textos_valor(comp: Component) -> list[str]:
@@ -159,7 +216,8 @@ class Biblioteca:
         return cls(pecas)
 
     def identificar(self, comp: Component) -> Reconhecido | None:
-        key = (comp.ref, comp.value, comp.lib_id, comp.footprint)
+        # Com os campos (o MPN) e o número de pinos: a biblioteca serve para mais do que uma placa.
+        key = (comp.ref, comp.value, comp.lib_id, comp.footprint, len(comp.pins), *comp.fields.values())
         if key not in self._cache:
             best, score = None, 0
             for p in self.pecas:

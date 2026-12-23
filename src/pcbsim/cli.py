@@ -57,15 +57,17 @@ def _print_ambiente(nl, amb, ver=None) -> None:
         if p.detalhes.get("avaria"):
             print(f"  Periférico: {p.ref} {p.tipo} NÃO FUNCIONA na placa ({onde})")
         elif p.ativo == "circuito":
-            nomes = {"led": "LED", "rele": "relé", "botao": "botão", "interruptor": "interruptor"}
-            como = "comandado pelo circuito" if p.tipo in ("led", "rele") else "entrada do circuito"
+            nomes = {"led": "LED", "rele": "relé", "botao": "botão", "interruptor": "interruptor", "sinal": "saída"}
+            como = "entrada do circuito" if p.tipo in ("botao", "interruptor") else (
+                "comandado " + p.detalhes["comandos"].replace("o ", "pelo ") if p.detalhes.get("comandos") else "comandado pelo circuito")
             print(f"  Periférico: {p.ref} {nomes.get(p.tipo, p.tipo)}{extra}, {como} ({onde})")
         elif p.gpio < 0 and p.tipo == "led":
             print(f"  Periférico: {p.ref} LED de alimentação{extra}, sempre aceso ({onde})")
         elif p.tipo == "reset":
             print(f"  Periférico: {p.ref} botão de reset no pino EN ({onde})")
         elif p.tipo in ("fonte", "bateria"):
-            print(f"  Periférico: {p.tipo} de {p.detalhes['tensao_v']:g} V ({onde})")
+            fora = f", desligada: {p.detalhes['desligada']}" if p.detalhes.get("desligada") else ""
+            print(f"  Periférico: {p.tipo} de {p.detalhes['tensao_v']:g} V{fora} ({onde})")
         elif p.tipo in ("ecra", "sensor"):
             d = p.detalhes
             nome = "ecrã OLED SSD1306" if p.tipo == "ecra" else "sensor SHT3x"
@@ -228,7 +230,8 @@ def _temperaturas_pior(amb) -> dict:
     pior = {}
     for g, por_nivel in en.consumo_gpio.items():
         pior[g] = max(("0", "1", "z"), key=lambda n, d=por_nivel: sum(max(v, 0) for v in d.get(n, {}).values()))
-    est = en.passo(pior)
+    with en.tudo_ligado():
+        est = en.passo(pior)
     sol = amb.dc.resolver(pior, est.tensoes, est)
     return amb.termica.calcular(sol)
 
@@ -240,7 +243,7 @@ def _pastas_biblioteca(cfg, sch: Path) -> list[Path]:
 
 
 def _build(nl, sch: Path, usar_cobre: bool = True, cfg=None, pcb: Path | None = None):
-    from . import biblioteca, eletrico, projeto_sim
+    from . import biblioteca
 
     bib = biblioteca.Biblioteca.carregar(_pastas_biblioteca(cfg, sch), extras=cfg.pecas if cfg else None)
     pcb = (pcb or find_pcb(Path(sch))) if usar_cobre else None
@@ -251,6 +254,16 @@ def _build(nl, sch: Path, usar_cobre: bool = True, cfg=None, pcb: Path | None = 
 
         amb, ver = cobre.environment(nl, pcb, bib)
         usada = ver.netlist
+    with board.analise_de(biblioteca.so_montadas(usada), bib):  # as fichas do projeto e as nets sem nome dos conectores
+        _montar(amb, usada, bib, sch, pcb, usar_cobre, cfg)
+    return amb, ver, pcb, usada
+
+
+def _montar(amb, usada, bib, sch: Path, pcb: Path | None, usar_cobre: bool, cfg) -> None:
+    """Junta ao ambiente (de `usada`, as ligações da simulação) os externos do .pcb_sim, o modelo elétrico,
+    a energia, a solução DC e a térmica, com os avisos de cada um."""
+    from . import biblioteca, eletrico, projeto_sim
+
     amb.avisos[:0] = _avisos_cobre(cfg, sch, pcb, usar_cobre)
     amb.pecas, amb.nao_reconhecidas = bib.relatorio(usada)
     from . import precarga
@@ -273,14 +286,14 @@ def _build(nl, sch: Path, usar_cobre: bool = True, cfg=None, pcb: Path | None = 
     if retirados:
         amb.avisos.append(board.Aviso("info", f"Retirados da simulação no .pcb_sim: {', '.join(retirados)}.", [], "config"))
     res = eletrico.analyse(usada, bib, amb)
-    eletrico.apply(amb, usada, bib, res)
     amb.rails = {k: round(v, 3) for k, v in res.rails.items()}
-    from . import energia
+    from . import dc, energia
 
     amb.energia = energia.construir(usada, bib, amb, res)
-    from . import dc
-
     amb.dc = dc.construir(usada, bib, amb, res.rails)
+    eletrico.apply(amb, usada, bib, res)
+    if amb.mcu is not None:
+        energia.juntar_circuito(amb.energia, amb.dc)
     if not amb.alimentacao:
         res.avisos.extend(dc.avisos_pinos(amb.dc, amb))
     from . import termica
@@ -312,7 +325,6 @@ def _build(nl, sch: Path, usar_cobre: bool = True, cfg=None, pcb: Path | None = 
             a.mensagem = _re.sub(r"\bGPIO(\d+)\b", nome, a.mensagem)
     if amb.alimentacao and not any(a.mensagem == amb.alimentacao for a in amb.avisos):
         amb.avisos.insert(0, board.Aviso("erro", amb.alimentacao, [amb.mcu.ref] if amb.mcu else [], "alimentacao"))
-    return amb, ver, pcb, usada
 
 
 def _avisos_cobre(cfg, sch: Path, pcb: Path | None, usar_cobre: bool) -> list:
@@ -599,9 +611,8 @@ def spice_e_placa(alvo, niveis: dict[int, str] | None = None, fechados: dict[str
         if g not in validos:
             raise SystemExit(f"--gpio: o GPIO{g} não é um pino do MCU nesta placa"
                              + (f" (GPIOs: {', '.join(map(str, sorted(validos)))})" if validos else " (a placa não tem MCU)"))
-    for ref in fechados or {}:
-        if ref not in usada.components:
-            raise SystemExit(f"--fechado: não há nenhum {ref} na placa")
+    if fechados and amb.dc is not None and (mal := amb.dc.interruptor_desconhecido(fechados)):
+        raise SystemExit(f"--fechado/--aberto: {mal}")
     bib = biblioteca.Biblioteca.carregar(_pastas_biblioteca(cfg, sch), extras=cfg.pecas if cfg else None)
     pasta = cfg.pasta if getattr(cfg, "caminho", None) else Path(sch).parent
     ns = netlist_spice.gerar(usada, bib, amb, amb.dc.rails if amb.dc else amb.rails, niveis, fechados,
@@ -622,7 +633,7 @@ def cmd_spice(args) -> int:
         if gpio is None or n not in ("0", "1", "z"):
             raise SystemExit(f"--gpio {txt!r}: usa G=0, G=1 ou G=z (ex.: --gpio 2=1)")
         niveis[gpio] = n
-    fechados = {ref: True for ref in args.fechado or []}
+    fechados = {**dict.fromkeys(args.fechado or [], True), **dict.fromkeys(args.aberto or [], False)}
     ns = spice_do_projeto(args.projeto, niveis, fechados, args.sem_kicad_cli)
     if args.saida:
         Path(args.saida).write_text(ns.texto, encoding="utf-8")
@@ -727,8 +738,8 @@ def mostrar_eventos(serie: bool = False):
             else:
                 ultimo_texto[d["ref"]] = d["texto"]
             print(f"[{ev.t:7.3f}s] {d['ref']} {d['texto']}")
-        elif ev.tipo == "sistema" and ev.dados.get("estado") == "brownout":
-            print(f"[{ev.t:7.3f}s] BROWNOUT: {ev.dados.get('motivo', '')}")
+        elif ev.tipo == "sistema" and ev.dados.get("estado") in ("brownout", "em reset"):
+            print(f"[{ev.t:7.3f}s] {ev.dados['estado'].upper()}: {ev.dados.get('motivo', '')}")
         elif ev.tipo == "sistema" and ev.dados.get("estado") == "a correr" and ev.dados.get("sem_qemu"):
             print(f"Relógio: {ev.dados.get('relogio', '')}")  # com o QEMU mostra-o o avisos_do_arranque
         elif ev.tipo == "sistema" and ev.dados.get("estado") == "circuito no tempo":
@@ -1222,6 +1233,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("-o", "--saida", help="escreve a netlist neste ficheiro")
     s.add_argument("--gpio", action="append", metavar="G=0|1|z", help="nível de um GPIO de saída (repete-se)")
     s.add_argument("--fechado", action="append", metavar="REF", help="botão/interruptor fechado (repete-se)")
+    s.add_argument("--aberto", action="append", metavar="REF",
+                   help="interruptor aberto (repete-se); os que estão em série na alimentação começam fechados")
     s.add_argument("--correr", metavar="ANALISE", help='análise no ngspice, ex.: "op" ou "tran 10u 5m"')
     s.add_argument("--sem-kicad-cli", action="store_true", help="lê o esquemático sem o kicad-cli")
     s.set_defaults(fn=cmd_spice)

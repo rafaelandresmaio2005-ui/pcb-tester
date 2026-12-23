@@ -208,7 +208,8 @@ def serve(sim, host: str = "127.0.0.1", port: int = 0, editor=None) -> Threading
                 modo = str(body.get("modo") or "v")
                 try:
                     sol = atual.solucao_dc() if modo in ("v", "a") else None
-                    m = multimetro.medir(placa, sol, modo, str(body.get("vermelha") or ""), str(body.get("preta") or "") or None, str(body.get("ref") or ""))
+                    m = multimetro.medir(placa, sol, modo, str(body.get("vermelha") or ""), str(body.get("preta") or "") or None,
+                                         str(body.get("ref") or ""), atual.fechados())
                 except multimetro.ErroMedida as e:
                     self._json(400, {"erro": str(e)})
                     return

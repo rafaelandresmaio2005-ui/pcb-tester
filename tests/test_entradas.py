@@ -177,7 +177,7 @@ def test_ecra_e_sensor_no_i2c():
         d = p[ref].detalhes
         assert p[ref].tipo == tipo and not d["avaria"] and (d["sda_gpio"], d["scl_gpio"]) == (21, 22)
     assert p["OLED1"].detalhes["endereco"] == 0x3C and p["SHT1"].detalhes["temperatura_c"] == 24.5
-    assert sum("pull-up" in a.mensagem for a in amb.avisos) == 2  # um por linha, não por módulo
+    assert sum("não tem pull-up na placa" in a.mensagem for a in amb.avisos) == 2  # um por linha, não por módulo
     sim = Simulacao(amb, Path("/nao/existe.bin"), qemu="/bin/true")
     r = _RunnerAdc()
     r.i2c, r.pedidos = True, []

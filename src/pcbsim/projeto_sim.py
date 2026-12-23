@@ -542,7 +542,7 @@ def externo_de(p: Periferico, origem: str = "auto", completo: bool = False) -> d
         e["predefinicao"] = str(d["predefinicao"])
     if d.get("nome") and (completo or d.get("nome") != d.get("predefinicao_nome")):
         e["nome"] = str(d["nome"])
-    e["ligado"] = True
+    e["ligado"] = not d.get("desligada")  # uma saída da própria placa (o 3V3 do regulador num conector)
     e["origem"] = origem
     par = parametros_de(p)
     if not completo and d.get("predefinicao"):
@@ -653,7 +653,7 @@ def aplicar(amb: Ambiente, nl: Netlist, cfg: ConfigSim | None) -> list[str]:
             usados.add(eid)
         if not e.get("ligado", True):
             retirados.append(eid)
-            if base is not None and base.tipo in ("fonte", "bateria") and base.net:
+            if base is not None and base.tipo in ("fonte", "bateria") and base.net and not base.detalhes.get("desligada"):
                 amb.sem_fonte_ok.add(base.net)  # sem tensão de propósito: não é um erro
             continue
         p = _periferico(e, base, nl, amb, cat)
@@ -702,6 +702,9 @@ def _periferico(e: dict, base: Periferico | None, nl: Netlist, amb: Ambiente, ca
         if not net:
             amb.avisos.append(Aviso("aviso", f"{eid}: o pino {conector} não existe na placa; a {TIPOS[tipo].lower()} não fica ligada.", [conector.split(".")[0]], "config"))
             return None
+        det.pop("desligada", None)  # no ficheiro está ligada: é o utilizador que manda
+        if par.get("tensao_v") is not None:
+            det.pop("tensao_suposta", None)
         det.update({"net": net, "nome": det.get("nome") or (comp.value if comp else net.lstrip("/"))})
         det["tensao_v"] = float(par.get("tensao_v", det.get("tensao_v") or (3.7 if tipo == "bateria" else 5.0)))
         det["corrente_max_a"] = par.get("corrente_max_a", det.get("corrente_max_a"))
@@ -908,9 +911,12 @@ def externos_para_criar(amb: Ambiente, firmware: Path | None = None) -> list[dic
     Uma placa com várias entradas de alimentação (12 V no conector principal, USB, o
     3V3 da ficha de programação...) arranca com todas ligadas ao mesmo tempo, e a de
     tensão mais baixa alimenta o MCU por cima dos reguladores, que ficam sem carga.
-    Fica ligada a de tensão mais alta (a entrada principal); as outras ficam no
+    Fica ligada a de tensão mais alta (a entrada principal) e as que alimentam o que ela
+    não alimenta (24 V para os relés e 5 V à parte para o MCU); as outras ficam no
     ficheiro com `ligado = false`, para se ligarem na janela.
     """
+    from . import alimentacao
+
     out = externos_atuais(amb)
     if firmware is not None and Path(firmware).is_dir() and amb.mcu is not None:
         from . import pinos_firmware
@@ -919,19 +925,24 @@ def externos_para_criar(amb: Ambiente, firmware: Path | None = None) -> list[dic
         por_id = {p.ref: p for p in amb.perifericos if p.local == "externo"}
         for e in out:
             p = por_id.get(e["id"])
-            if p is None or p.tipo != "sinal" or p.gpio < 0 or p.detalhes.get("saida") == "low-side":
+            if p is None or p.tipo != "sinal" or p.gpio < 0 or p.detalhes.get("saida"):
                 continue
             d = usos.direcao(p.gpio)
             if d == "entrada":
                 e["tipo"], e["parametros"] = "entrada", {"nivel": 0}
             elif d == "analogico":
                 e["tipo"], e["parametros"] = "analogico", {"tensao_v": 0.0}
-    fontes = [e for e in out if e.get("tipo") in ALIMENTACAO]
-    if len(fontes) > 1:
-        principal = max(fontes, key=lambda e: float((e.get("parametros") or {}).get("tensao_v") or 0.0))
-        for e in fontes:
-            if e is not principal:
-                e["ligado"] = False
+    fontes = [e for e in out if e.get("tipo") in ALIMENTACAO and e.get("ligado") is not False]
+    ligs = amb.energia.ligacoes if getattr(amb, "energia", None) is not None else []
+    nets = {p.ref: p.net for p in amb.perifericos}
+    chega: set[str] = set()
+    for e in sorted(fontes, key=lambda e: -float((e.get("parametros") or {}).get("tensao_v") or 0.0)):
+        net = nets.get(e["id"], "")
+        novas = alimentacao.chega_a(ligs, {net})
+        if chega and novas - {net} <= chega:
+            e["ligado"] = False
+        else:
+            chega |= novas
     return out
 
 

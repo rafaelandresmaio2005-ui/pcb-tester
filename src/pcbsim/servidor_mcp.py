@@ -761,18 +761,34 @@ def _solucao(a: dict):
     placa = amb.dc
     if placa is None:
         raise ErroFerramenta("não consegui montar o circuito da placa")
-    niveis = {}
-    for g, v in (a.get("gpios") or {}).items():
-        try:
-            niveis[int(str(g).upper().removeprefix("GPIO"))] = str(v).lower() if str(v).lower() in ("0", "1", "z") else "z"
-        except ValueError:
-            raise ErroFerramenta(f"GPIO inválido: {g}") from None
-    en = amb.energia
-    est = en.passo({g: niveis.get(g, "z") for g in en.consumo_gpio}) if en is not None else None
-    tensoes = est.tensoes if est is not None else None
+    niveis = _niveis(a)
+    fechados = _interruptores(a)
+    if mal := placa.interruptor_desconhecido(fechados):
+        raise ErroFerramenta(mal)
     if amb.alimentacao:
-        tensoes = {n: 0.0 for n in placa.rails}
-    return amb, placa, niveis, placa.resolver(niveis, tensoes, est)
+        return amb, placa, niveis, placa.resolver(niveis, {n: 0.0 for n in placa.rails}, None, fechados)
+    if amb.energia is None or not amb.energia.fontes:
+        return amb, placa, niveis, placa.resolver(niveis, None, None, fechados)
+    return amb, placa, niveis, amb.energia.situacao(placa, niveis, fechados)[1]
+
+
+def _interruptores(a: dict) -> dict[str, bool]:
+    """Os argumentos `fechados` e `abertos` das ferramentas: {"SW1": True, "SW2": False}."""
+    fechados, abertos = a.get("fechados") or [], a.get("abertos") or []
+    if not all(isinstance(x, list) and all(isinstance(ref, str) for ref in x) for x in (fechados, abertos)):
+        raise ErroFerramenta('fechados e abertos são listas de referências, ex.: ["SW1"]')
+    return {**dict.fromkeys(fechados, True), **dict.fromkeys(abertos, False)}
+
+
+def _niveis(a: dict) -> dict[int, str]:
+    """O argumento `gpios` das ferramentas: {"2": "1"} -> {2: "1"}."""
+    try:
+        niveis = {int(str(g).upper().removeprefix("GPIO")): str(v).lower() for g, v in (a.get("gpios") or {}).items()}
+    except (ValueError, AttributeError):
+        raise ErroFerramenta('gpios é um objeto {"2": "1", "4": "0", "5": "z"}') from None
+    if any(v not in ("0", "1", "z") for v in niveis.values()):
+        raise ErroFerramenta('o nível de cada GPIO é "0", "1" ou "z"')
+    return niveis
 
 
 def t_temperaturas(a: dict) -> str:
@@ -812,14 +828,7 @@ def t_netlist_spice(a: dict) -> str:
     """Netlist SPICE da placa pelo cobre; com `analise`, o resultado do ngspice."""
     from .cli import spice_do_projeto
 
-    try:
-        niveis = {int(str(g).upper().removeprefix("GPIO")): str(v).lower() for g, v in (a.get("gpios") or {}).items()}
-    except (ValueError, AttributeError):
-        raise ErroFerramenta('gpios é um objeto {"2": "1", "4": "0", "5": "z"}') from None
-    if any(v not in ("0", "1", "z") for v in niveis.values()):
-        raise ErroFerramenta('o nível de cada GPIO é "0", "1" ou "z"')
-    fechados = {ref: True for ref in a.get("fechados") or []}
-    ns = spice_do_projeto(a["projeto"], niveis, fechados)
+    ns = spice_do_projeto(a["projeto"], _niveis(a), _interruptores(a))
     partes = [ns.texto]
     if ns.omitidos:
         partes.append("Fora da simulação (precisam de modelo SPICE na ficha [peca.spice] ou de campos Sim.* no esquemático): "
@@ -847,7 +856,8 @@ def t_medir(a: dict) -> str:
     amb, placa, niveis, sol = _solucao(a)
     modo = a.get("modo") or "v"
     try:
-        m = multimetro.medir(placa, sol, modo, a.get("vermelha") or "", a.get("preta") or None, a.get("ref") or "")
+        m = multimetro.medir(placa, sol, modo, a.get("vermelha") or "", a.get("preta") or None, a.get("ref") or "",
+                             _interruptores(a))
     except multimetro.ErroMedida as e:
         raise ErroFerramenta(str(e))
     if m.modo == "a":
@@ -866,6 +876,7 @@ def t_medir(a: dict) -> str:
 
 
 _P = lambda d: {"type": "string", "description": d}  # noqa: E731
+_REFS = lambda d: {"type": "array", "items": {"type": "string"}, "description": d}  # noqa: E731
 _TRES = lambda d: {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": d}  # noqa: E731
 
 FERRAMENTAS = {
@@ -961,7 +972,9 @@ FERRAMENTAS = {
          "preta": _P("Ponta preta: REF.pino ou net (por omissão, GND)"),
          "ref": _P("Modo a: a peça onde se mede a corrente, ex.: K1"),
          "gpios": {"type": "object", "additionalProperties": {"type": "string", "enum": ["0", "1", "z"]},
-                   "description": "Nível de cada GPIO para v e a, ex.: {\"2\": \"1\"} (os outros ficam em entrada)"}},
+                   "description": "Nível de cada GPIO para v e a, ex.: {\"2\": \"1\"} (os outros ficam em entrada)"},
+         "fechados": _REFS("Botões premidos e interruptores ligados (refs)"),
+         "abertos": _REFS("Interruptores desligados (refs); os que estão em série na alimentação começam ligados")},
         ["projeto"],
     ),
     "netlist_spice": (
@@ -972,7 +985,8 @@ FERRAMENTAS = {
         {"projeto": _P("Pasta do projeto ou .pcb_sim"),
          "gpios": {"type": "object", "additionalProperties": {"type": "string", "enum": ["0", "1", "z"]},
                    "description": "Nível de cada GPIO de saída, ex.: {\"2\": \"1\"}"},
-         "fechados": {"type": "array", "items": {"type": "string"}, "description": "Botões/interruptores fechados (refs)"},
+         "fechados": _REFS("Botões/interruptores fechados (refs)"),
+         "abertos": _REFS("Interruptores abertos (refs); os que estão em série na alimentação começam fechados"),
          "analise": {"type": "string", "description": "Análise do ngspice, ex.: \"op\" ou \"tran 10u 5m\""}},
         ["projeto"],
     ),

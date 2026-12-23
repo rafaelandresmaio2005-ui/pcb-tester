@@ -53,7 +53,9 @@ def test_resistencia_nao_montada_corta_o_caminho_ate_ao_gpio(tmp_path):
     assert periferico(montado, "D1").gpio == 2 and periferico(montado, "K1").gpio == 4
     amb = ambiente(tmp_path, *pecas, R("R1", "0", "A", "LEDA", dnp="yes"), R("R3", "1k", "B", "BASE", dnp="yes"))
     assert not [p.ref for p in amb.perifericos if p.gpio in (2, 4)]
-    assert any("D1: LED não está ligado a um GPIO" in m for m in mensagens(amb))
+    assert mensagens(amb, "aviso", "D1: LED que nunca acende") == ["D1: LED que nunca acende: na ligação dele, R1 não é montado (DNP)."]
+    assert mensagens(amb, "aviso", "K1: relé que nunca fecha") == ["K1: relé que nunca fecha: na ligação dele, R3 não é montado (DNP)."]
+    assert not mensagens(amb, "erro")
 
 
 def test_pecas_nao_montadas_nao_sao_perifericos_nem_fontes(tmp_path):

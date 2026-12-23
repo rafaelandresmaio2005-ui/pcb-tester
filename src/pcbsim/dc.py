@@ -5,7 +5,9 @@ para saber o estado dos periféricos. Aqui junta-se a placa toda num só circuit
 com o estado atual de cada GPIO (0, 1 ou solto) e as tensões dos rails que a energia
 dá nesse instante. É o que o multímetro lê e de onde sai a potência para a térmica.
 
-- Os rails (fontes, saídas dos reguladores, massa) são nós de tensão fixa.
+- Os rails (fontes, saídas dos reguladores, massa) são nós de tensão fixa. As peças que passam a
+  alimentação de um para outro (fusível, interruptor, P-MOSFET, contacto de relé: as `ligacoes` do
+  `alimentacao.py`) não entram no circuito: quem lhes dá a corrente é a energia.
 - O resto parte-se em ilhas independentes (nets ligadas por peças, sem passar por um
   rail); cada ilha resolve-se sozinha, o que mantém as matrizes pequenas.
 - Uma net que não chega a nenhum rail nem a um GPIO a 0/1 fica «flutuante» (None).
@@ -23,7 +25,7 @@ from __future__ import annotations
 import threading
 from dataclasses import dataclass, field
 
-from .biblioteca import Biblioteca, nao_montado
+from .biblioteca import Biblioteca, _natural, nao_montado
 from .board import Ambiente, Aviso
 from .eletrico import (
     _DESTRUIDO,
@@ -121,6 +123,14 @@ class _Ilha:
     gpios: list[int] = field(default_factory=list)  # GPIOs cuja net está nesta ilha
 
 
+@dataclass
+class Comandos:
+    """O que manda numa parte do circuito (`PlacaDC.comandos`)."""
+
+    lista: list[int | str]  # GPIO e botões ou interruptores, dos mais perto para os mais longe
+    nets: set[str]  # nets por onde se passou
+
+
 def _congelar(d: dict) -> tuple:
     return tuple(sorted(d.items(), key=lambda kv: str(kv[0])))
 
@@ -137,9 +147,13 @@ class PlacaDC:
     mcu_ref: str = ""
     mcu_rail: str | None = None
     i_mcu: float = 0.0
-    passa: dict[str, tuple[str, str, float]] = field(default_factory=dict)  # fusível/bobine entre dois rails: (a, b, R)
+    ligacoes: list = field(default_factory=list)  # passagens da alimentação (energia.Ligacao)
+    passa: dict[str, tuple[str, str, float]] = field(default_factory=dict)  # em série na alimentação: chave -> (a, b, R da peça)
+    originais: dict[str, list] = field(default_factory=dict)  # os elementos dessas peças (o multímetro mede-as sem energia)
     reguladores: set[str] = field(default_factory=set)
     interruptores: dict[str, tuple[str, str]] = field(default_factory=dict)  # botão/interruptor: (net, net)
+    comutados: dict[str, tuple[str, str]] = field(default_factory=dict)  # o outro lado de um comutador: fechado com ele desligado
+    ligados: list[Resistor] = field(default_factory=list)  # jumpers que saem fechados
     contactos: dict[str, dict] = field(default_factory=dict)  # relé -> {"com", "no", "nc", "operar_v", "libertar_v"}
     reles: dict[str, bool] = field(default_factory=dict)  # estado atual de cada relé (fechado = COM–NO)
     _palpite: dict[str, float] = field(default_factory=dict)
@@ -160,8 +174,17 @@ class PlacaDC:
         self._lock = threading.Lock()
 
     @classmethod
-    def construir(cls, nl: Netlist, bib: Biblioteca, amb: Ambiente, rails: dict[str, float]) -> PlacaDC:
+    def construir(cls, nl: Netlist, bib: Biblioteca, amb: Ambiente, rails: dict[str, float], ligacoes: list | None = None) -> PlacaDC:
+        """`ligacoes`: as passagens da alimentação (`energia.Ligacao`); por omissão, as de `amb.energia`."""
+        from . import alimentacao
+
         placa = cls(nl, dict(rails))
+        en = getattr(amb, "energia", None)
+        if ligacoes is None:
+            ligacoes = en.ligacoes if en is not None else []
+        placa.ligacoes = list(ligacoes)
+        cobre = getattr(amb, "origem", "") == "cobre da PCB"
+        na_alimentacao = {lig.chave: lig for lig in ligacoes if lig.entrada in rails and lig.saida in rails}
         for comp in nl.components.values():
             if nao_montado(comp):
                 continue
@@ -170,27 +193,47 @@ class PlacaDC:
                 continue
             if r.tipo == "regulador":
                 placa.reguladores.add(comp.ref)
-            if r.tipo in ("botao", "interruptor"):
-                nets = sorted({p.net for p in comp.pins.values() if p.net and not p.net.startswith("unconnected-")})
-                if len(nets) == 2:
-                    placa.interruptores[comp.ref] = (nets[0], nets[1])
+            contactos = [c for cs in alimentacao.interruptores(comp, r.tipo).values() for c in cs]
+            for chave, a, b, ligado in contactos:
+                if chave in na_alimentacao:
+                    placa.passa[chave] = (a, b, R_CONTACTO)
+                elif r.tipo in ("botao", "interruptor"):
+                    (placa.interruptores if ligado else placa.comutados)[chave] = (a, b)
+                elif alimentacao.sai_fechado(comp, cobre):
+                    placa.ligados.append(Resistor(comp.ref, a, b, R_CONTACTO))
+            if contactos:
                 continue
             if r.tipo == "rele":
                 e = r.peca.eletrico
                 vnom = e.get("v_bobina_v", 5.0)
                 cont = {k: p.net for k in ("com", "no", "nc") if (p := r.pino(k)) is not None and p.net}
-                if "com" in cont and ("no" in cont or "nc" in cont):
+                for lado in ("no", "nc"):
+                    if f"{comp.ref}:{lado}" in na_alimentacao:
+                        placa.passa[f"{comp.ref}:{lado}"] = (cont["com"], cont.pop(lado), R_CONTACTO)
+                if "com" in cont:  # mesmo só com contactos na alimentação: é o estado da bobina que os fecha
                     placa.contactos[comp.ref] = {**cont, "operar_v": e.get("operar", 0.75) * vnom,
                                                  "libertar_v": e.get("libertar", 0.10) * vnom}
                     placa.reles[comp.ref] = False
             if r.tipo not in _SIMULA:
                 continue
             els = _elements(comp, r, pior=False)
-            if r.tipo in ("fusivel", "bobine", "resistencia") and len(els) == 1:
+            if r.tipo == "diodo":  # um par pode ter um díodo em série na alimentação e o outro não
+                em_serie = [el for el in els if el.ref in na_alimentacao]
+                if em_serie:
+                    placa.originais[comp.ref] = els
+                    placa.passa.update({el.ref: (el.a, el.k, 0.0) for el in em_serie})
+                    els = [el for el in els if el not in em_serie]
+            elif comp.ref in na_alimentacao and r.tipo != "rele" and els:
                 el = els[0]
-                if el.a in rails and el.b in rails:  # passa a alimentação: a corrente vem da energia
+                placa.originais[comp.ref] = els
+                if isinstance(el, BJT):  # do PNP em série fica a junção emissor-base, que a base tem de aguentar
+                    placa.passa[comp.ref] = (el.e, el.c, 0.0)
+                    placa.elementos[comp.ref] = [Diode(comp.ref, el.e, el.b, el.vbe, 0.01 / el.beta, 1.0)]
+                elif isinstance(el, Mosfet):
+                    placa.passa[comp.ref] = (el.d, el.s, 0.0)
+                else:
                     placa.passa[comp.ref] = (el.a, el.b, el.r)
-                    continue
+                continue
             if els:
                 placa.elementos[comp.ref] = els
         if amb.mcu is not None:
@@ -199,10 +242,102 @@ class PlacaDC:
             if mcu is not None:
                 placa.gpio_net = {g: mcu.pins[num].net for num, g in amb.mcu.gpio_por_pino.items() if num in mcu.pins and mcu.pins[num].net}
                 placa.drive = _gpio_drive(nl, bib, amb.mcu.ref)
-        en = getattr(amb, "energia", None)
         if en is not None:
             placa.mcu_rail, placa.i_mcu = en.mcu_rail, en.i_mcu
         return placa
+
+    # --- quem manda em quê ---------------------------------------------------------
+    def refs_interruptores(self) -> dict[str, list[tuple[str, str]]]:
+        """Botão ou interruptor da placa -> os pares de nets que ele junta, nas duas posições."""
+        out: dict[str, list[tuple[str, str]]] = {}
+        for chave, nets in (*self.interruptores.items(), *self.comutados.items()):
+            out.setdefault(chave.split(":")[0], []).append(nets)
+        return out
+
+    def interruptor_desconhecido(self, refs) -> str:
+        """O que está mal nestes nomes de botões e interruptores ("" se existem todos na placa)."""
+        ha = self.refs_interruptores()
+        for ref in refs:
+            if ref not in ha:
+                oque = f"{ref} não é um botão nem um interruptor" if ref in self.nl.components else f"não há nenhum {ref} na placa"
+                return oque + (f" (há: {', '.join(sorted(ha, key=_natural))})" if ha else "")
+        return ""
+
+    def _do_mcu(self) -> set[str]:
+        """As passagens a caminho da alimentação do MCU: sem elas a placa está desligada, e os GPIO também."""
+        out: set[str] = set()
+        comp = self.nl.components.get(self.mcu_ref)
+        fila = [p.net for p in comp.pins.values() if p.net in self.rails and self.rails[p.net] > 0] if comp is not None else []
+        vistas = set(fila)
+        while fila:
+            n = fila.pop()
+            for lig in self.ligacoes:
+                if lig.saida == n and lig.entrada in self.rails:
+                    out.add(lig.chave)
+                    if lig.entrada not in vistas:
+                        vistas.add(lig.entrada)
+                        fila.append(lig.entrada)
+        return out
+
+    def comandos(self, inicio: list[str], rails: bool = False) -> Comandos:
+        """Os GPIO e os botões ou interruptores da placa que podem mexer nestas nets, através das peças e
+        dos contactos (e das bobinas deles). Com `rails`, também os que ligam a alimentação a que elas
+        chegam, fora a do próprio MCU."""
+        lista: list[int | str] = []
+        por_net: dict[str, list[int]] = {}
+        for g, n in self.gpio_net.items():
+            por_net.setdefault(n, []).append(g)
+        grupos: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []  # (interruptor, nets que junta, outras nets que mandam nele)
+        grupos += [("", tuple(_nets_de(el)), ()) for els in self.elementos.values() for el in els]
+        grupos += [("", (r.a, r.b), ()) for r in self.ligados]
+        grupos += [(ref, par, ()) for ref, pares in self.refs_interruptores().items() for par in pares]
+        for ref, c in self.contactos.items():
+            bobina = tuple(n for el in self.elementos.get(ref, []) for n in _nets_de(el))
+            grupos.append(("", tuple(c[k] for k in ("com", "no", "nc") if k in c), bobina))
+        de: dict[str, list[int]] = {}
+        for k, (_, nets, _) in enumerate(grupos):
+            for n in nets:
+                de.setdefault(n, []).append(k)
+        do_mcu = self._do_mcu() if rails else set()
+        vistas: set[str] = set()
+        fila = list(dict.fromkeys(n for n in inicio if n))
+        while fila:
+            n = fila.pop(0)
+            if n in vistas:
+                continue
+            vistas.add(n)
+            if n in self.rails:
+                for lig in self.ligacoes if rails else ():
+                    if lig.saida != n or lig.entrada not in self.rails:
+                        continue
+                    fila.append(lig.entrada)
+                    if lig.chave in do_mcu:
+                        continue
+                    if lig.tipo == "interruptor" and not lig.fixa and lig.ref not in lista:
+                        lista.append(lig.ref)
+                    if lig.tipo == "contacto":
+                        fila += [m for el in self.elementos.get(lig.ref, []) for m in _nets_de(el)]
+                    if lig.comando is not None:
+                        fila += [m for m in (lig.comando.net, lig.comando.massa) if m]
+                continue
+            lista += [g for g in sorted(por_net.get(n, [])) if g not in lista]
+            for k in de.get(n, []):
+                ref, nets, bobina = grupos[k]
+                if ref and ref not in lista:
+                    lista.append(ref)
+                fila += [m for m in (*nets, *bobina) if m not in vistas]
+        return Comandos(lista, vistas)
+
+    def consumo(self, sol: Solucao) -> dict[str, float] | None:
+        """A corrente que o circuito tira a cada rail (A), com a que os pinos do MCU a 1 dão tirada da
+        alimentação dele; None se a solução não convergiu."""
+        if not sol.convergiu:
+            return None
+        out = {n: i for n, i in sol.i_rails.items() if i > 0}
+        i_pinos = sol.componentes.get(self.mcu_ref, {}).get("i_pinos_a", 0.0) if self.mcu_ref else 0.0
+        if i_pinos > 0 and self.mcu_rail:
+            out[self.mcu_rail] = out.get(self.mcu_rail, 0.0) + i_pinos
+        return out
 
     # --- ilhas -------------------------------------------------------------------
     def _ilhas(self, fixos: dict[str, float], fontes: list[Source], extra: list | None = None) -> list[_Ilha]:
@@ -234,13 +369,32 @@ class PlacaDC:
         return list(grupos.values())
 
     # --- resolver ----------------------------------------------------------------
-    def _fechados(self, fechados: dict[str, bool]) -> list[Resistor]:
+    def _fechados(self, fechados: dict[str, bool], reles: dict[str, bool] | None = None) -> list[Resistor]:
         """Os interruptores fechados (botões, interruptores, contactos dos relés) como resistências."""
-        out = [Resistor(ref, a, b, R_CONTACTO) for ref, (a, b) in self.interruptores.items() if fechados.get(ref)]
+        reles = self.reles if reles is None else reles
+        ligado = lambda chave: bool(fechados.get(chave.split(":")[0]))  # noqa: E731 — "SW1:2": o segundo polo
+        out = [Resistor(ref, a, b, R_CONTACTO) for ref, (a, b) in self.interruptores.items() if ligado(ref)]
+        out += [Resistor(ref, a, b, R_CONTACTO) for ref, (a, b) in self.comutados.items() if not ligado(ref)]
+        out += self.ligados
         for ref, c in self.contactos.items():
-            lado = "no" if self.reles.get(ref) else "nc"
+            lado = "no" if reles.get(ref) else "nc"
             if lado in c:
                 out.append(Resistor(f"{ref}:{lado}", c["com"], c[lado], R_CONTACTO))
+        return out
+
+    def sem_energia(self, fechados: dict[str, bool] | None = None) -> list:
+        """As peças como um multímetro as vê, com a placa desligada: também as que estão em série na
+        alimentação, os relés em repouso (o contacto NC fechado) e os interruptores como estiverem."""
+        out = [el for ref, els in self.elementos.items() if ref not in self.originais for el in els]
+        out += [el for els in self.originais.values() for el in els]
+        out += self._fechados(fechados or {}, {})
+        feitas: set[str] = set()
+        for lig in self.ligacoes:
+            if lig.chave in feitas or lig.chave not in self.passa or lig.tipo not in ("interruptor", "contacto"):
+                continue
+            feitas.add(lig.chave)
+            if lig.interruptor_fechado(fechados) if lig.tipo == "interruptor" else not lig.fecha_com:
+                out.append(Resistor(lig.chave, *self.passa[lig.chave]))
         return out
 
     def _bobinas(self, comps: dict[str, dict]) -> bool:
@@ -278,7 +432,7 @@ class PlacaDC:
             chave = (_congelar({g: str(v) for g, v in (niveis or {}).items()}), _congelar(tensoes or {}),
                      _congelar(fechados or {}), _congelar(externas or {}), _congelar(self.reles),
                      # As peças só mudam no `construir`; tirar uma à mão (testes) muda a contagem.
-                     len(self.elementos), len(self.contactos), len(self.interruptores), len(self.gpio_net))
+                     len(self.elementos), len(self.contactos), len(self.interruptores), len(self.comutados), len(self.gpio_net))
             sol = self._cache.get(chave)
             if sol is not None:
                 self.reles = dict(sol.reles)
@@ -383,11 +537,17 @@ class PlacaDC:
             if i_a is not None:
                 d["i_a"] = i_a
             d["p_w"] = p_w
-        # Fusíveis e bobines que passam a alimentação: a corrente é a do rail a jusante.
-        totais = getattr(energia, "totais", None) or {}
-        for ref, (a, b, r) in self.passa.items():
-            i = max(totais.get(a, 0.0), totais.get(b, 0.0)) if totais else 0.0
-            out.setdefault(ref, {"pinos": {}}).update(i_a=i, p_w=i * i * r)
+        # As peças em série na alimentação: a corrente é a que passa para o rail a jusante.
+        passagens = getattr(energia, "passagens", None) or {}
+        for chave, (a, b, r) in self.passa.items():
+            ref = chave.split(":")[0]
+            i, d = passagens.get(chave, 0.0), out.setdefault(ref, {"pinos": {}})
+            # Sem resistência na ficha (díodo, transístor), a queda é a que há entre os dois lados.
+            p = i * i * r if r else i * abs(c.v(a) - c.v(b))
+            campo = "i_contacto_a" if ref in self.contactos else "i_a"  # num relé, a bobina conta à parte
+            if i or campo not in d:  # um comutador tem dois lados: a corrente é a do que está fechado
+                d[campo] = i
+            d["p_w"] = d.get("p_w", 0.0) + p
         regs = getattr(energia, "reguladores", None) or {}
         for ref in self.reguladores:
             if ref in regs:
@@ -434,7 +594,7 @@ def avisos_pinos(placa: PlacaDC, amb: Ambiente) -> list[Aviso]:
     if amb.mcu is None or not v_max:
         return []
     estados: list[tuple[str, dict, dict]] = [("", {}, {})]
-    estados += [(f" com o {ref} fechado", {ref: True}, {}) for ref in placa.interruptores]
+    estados += [(f" com o {ref} fechado", {ref: True}, {}) for ref in placa.refs_interruptores()]
     for p in amb.perifericos:
         ref, _, num = (p.conector or "").partition(".")
         pino = placa.nl.components[ref].pins.get(num) if ref in placa.nl.components else None

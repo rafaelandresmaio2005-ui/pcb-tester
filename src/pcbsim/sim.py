@@ -23,9 +23,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import osciloscopio
+from . import eletrico, osciloscopio
 from .biblioteca import so_montadas
 from .board import Ambiente, Periferico
+from .energia import MAX_ITER
 from .qemu import GpioState, GpioTracker, QemuError, QemuRunner, adc_gpio
 
 # Entradas do MCU pelo circuito: o nível que o pino lê sai da tensão na net, com os limiares
@@ -60,6 +61,7 @@ TEXTOS = {
     "carga": ("COM–NO fechado", "COM–NC fechado"),
     "sinal": ("nível alto", "nível baixo"),
     "low-side": ("conduz (carga à massa)", "aberta"),
+    "high-side": ("dá tensão à carga", "aberta"),
 }
 
 
@@ -72,9 +74,10 @@ class OutputModel:
     transicoes: int = 0
 
     @property
-    def low_side(self) -> bool:
-        """Saída que puxa à massa uma carga de fora da placa (ex.: a bobina de um contactor)."""
-        return self.p.detalhes.get("saida") == "low-side"
+    def saida(self) -> str:
+        """Saída com transístor para uma carga de fora da placa (ex.: a bobina de um contactor): "low-side"
+        puxa-a à massa, "high-side" dá-lhe a alimentação; "" se não é uma."""
+        return self.p.detalhes.get("saida") or ""
 
     @property
     def solto(self) -> bool:
@@ -88,7 +91,7 @@ class OutputModel:
             return False
         if self.p.ativo in ("sempre", "nunca"):  # decidido pelo modelo elétrico
             on = self.p.ativo == "sempre"
-        elif self.p.tipo == "sinal" and not self.low_side:
+        elif self.p.tipo == "sinal" and not self.saida:
             on = driven and level == 1
         elif not driven:  # pino solto: o que o circuito faz sem o MCU (ex.: um pull-up na base)
             on = self.solto
@@ -101,11 +104,16 @@ class OutputModel:
         return False
 
     def circuito(self, sol) -> bool:
-        """Placa sem MCU: aceso/fechado pelo que o circuito dá (dc.Solucao); True se mudou."""
+        """Aceso/fechado pelo que o circuito dá (dc.Solucao); True se mudou. Uma saída para fora da placa
+        precisa da solução com a carga de teste no pino (`Simulacao._cargas_das_saidas`)."""
         if self.p.ativo != "circuito":
             return False
         c = sol.componentes.get(self.p.ref, {})
-        if self.p.tipo == "rele":
+        if self.p.tipo == "carga":
+            on = bool(sol.reles.get(self.p.detalhes.get("rele")))
+        elif self.saida:
+            on = eletrico.saida_liga(self.p, sol)
+        elif self.p.tipo == "rele":
             on = bool(sol.reles.get(self.p.ref))
             self.p.detalhes["eletrico"] = {"i_bobina_ma": round(abs(c.get("i_a") or 0.0) * 1000, 2)}
         else:
@@ -137,7 +145,7 @@ class OutputModel:
         return False
 
     def card(self) -> dict:
-        on_txt, off_txt = TEXTOS.get("low-side" if self.low_side else self.p.tipo, ("ligado", "desligado"))
+        on_txt, off_txt = TEXTOS.get(self.saida or self.p.tipo, ("ligado", "desligado"))
         avaria = self.p.detalhes.get("avaria", "")
         return {
             "tipo": self.p.tipo,
@@ -171,7 +179,9 @@ class SupplyModel:
     def card(self) -> dict:
         v = self.p.detalhes.get("tensao_v")
         e = self.energia
-        if e:
+        if not self.ligada:
+            texto = "desligada"
+        elif e:
             texto = f"{e['tensao']:.2f} V · {e['corrente_ma']:.0f} mA"
             if e.get("carga_pct") is not None:
                 texto += f" · {e['carga_pct']:.0f} %"
@@ -700,8 +710,8 @@ def make_model(p: Periferico):
     if p.detalhes.get("avaria"):  # existe no esquemático, mas o cobre da PCB não o liga
         return OutputModel(p)
     if p.tipo in ("fonte", "bateria"):
-        return SupplyModel(p)
-    if p.ativo == "circuito":  # placa sem MCU: o estado vem da solução DC
+        return SupplyModel(p, ligada=not p.detalhes.get("desligada"))
+    if p.ativo == "circuito":  # o estado vem da solução DC da placa
         return OutputModel(p)
     if p.gpio < 0:  # ex.: LED de alimentação, aceso enquanto a placa tem energia
         return OutputModel(p, ativo=p.ativo != "nunca")
@@ -752,8 +762,10 @@ class Simulacao:
         self._lock = threading.Lock()
         self.osc = osciloscopio.Registo()  # flancos de cada GPIO, para o osciloscópio
         self.energia = None  # último energia.Estado
-        self._brownout = False
+        self._brownout = False  # o chip está em reset por falta de tensão (ou com o EN à massa)
         self.houve_brownout = False
+        self._a_ligar = False  # no `start`, antes de o firmware correr: os avisos saem depois
+        self._motivo_reset = ""
         familia = self.ambiente.mcu.familia if self.ambiente.mcu else "esp32"
         self.runner = self._criar_runner(familia)
         if self.passo_s is not None or self.ambiente.mcu is not None:  # sem MCU: o passo do _SemFirmware
@@ -769,7 +781,7 @@ class Simulacao:
         self._iniciada = False
         self._parar = False
         self._circuito_sujo = True  # uma entrada do circuito mudou: resolver no fim do passo
-        self._i_circuito: dict[str, float] = {}  # sem MCU: corrente de cada rail pela solução DC
+        self._i_circuito: dict[str, float] | None = None  # corrente de cada rail pela solução DC (None: ainda não se sabe)
         self._nivel_circ: dict[int, int] = {}  # GPIO de entrada -> nível que o circuito impõe
         self._v_circ: dict[int, float] = {}  # GPIO com ADC -> tensão que o circuito põe no pino
         self._enviados: dict[int, int] | None = None  # últimos níveis mandados ao QEMU
@@ -802,6 +814,12 @@ class Simulacao:
         """Os modelos dos periféricos e, sem firmware, um `PinoModel` por GPIO ligado
         (com o estado que já tinha, ao reconfigurar)."""
         models = [make_model(p) for p in ambiente.perifericos]
+        # Os botões e interruptores da placa não estão no .pcb_sim: ficam como estavam na janela.
+        da_placa = {m.p.ref: m for m in (antes or []) if isinstance(m, InputModel) and m.p.local == "placa"}
+        for m in models:
+            if isinstance(m, InputModel) and m.p.local == "placa" and (a := da_placa.get(m.p.ref)) is not None and a.p.tipo == m.p.tipo:
+                m.set(a.tensao if a.analogico else a.ativo)
+                m.transicoes = a.transicoes
         if self.sem_firmware:
             estados = {m.p.gpio: m.estado for m in (antes or []) if isinstance(m, PinoModel)}
             for m in pinos_sem_firmware(ambiente):
@@ -864,7 +882,10 @@ class Simulacao:
             self._emit("sistema", {"estado": "sem alimentação", "motivo": self.ambiente.alimentacao})
             return
         self._tempo_spice = self._quer_tempo()
+        self._a_ligar = True
+        self._ligar_placa()
         self.passo_circuito()  # o que o circuito impõe às entradas já no arranque
+        self._a_ligar = False
         self.runner.niveis_iniciais = self._enviados = self._niveis()
         for g, n in self.runner.niveis_iniciais.items():
             self.osc.registar(osciloscopio.gpio(g), n, 0.0)
@@ -883,12 +904,8 @@ class Simulacao:
                                "sem_qemu": getattr(self.runner, "proc", None) is None})
         if (self.ambiente.mcu is None or self.sem_firmware) and not self._tempo_spice and self._tempo_erro:
             self._emit("sistema", {"estado": "circuito no tempo", "motivo": self._tempo_erro, "aviso": True})
-        en = getattr(self.ambiente, "energia", None)
-        if en is not None and en.fontes:
-            try:  # sem tensão logo no arranque: o chip fica em reset antes de o firmware andar
-                self.passo_energia(0)
-            except Exception:  # noqa: BLE001 — a energia é informativa: nunca para a simulação
-                pass
+        if self._brownout:  # sem tensão (ou com o EN à massa) logo no arranque: o firmware não anda
+            self._em_reset(self._motivo_reset)
         self.passo_circuito()
         if self._tempo_spice:
             self._iniciar_tempo(self.tempo())  # a placa a ligar: condensadores descarregados
@@ -908,6 +925,34 @@ class Simulacao:
                 threading.Thread(target=self._ver_ecra, daemon=True).start()
             if getattr(self.ambiente, "energia", None) is not None and self.ambiente.energia.fontes:
                 threading.Thread(target=self._ver_energia, daemon=True).start()
+
+    def _ligar_placa(self) -> None:
+        """A placa a receber energia: o que o circuito liga da alimentação (interruptores, MOSFET, o EN dos
+        reguladores) e as tensões com que o MCU arranca."""
+        en, placa = getattr(self.ambiente, "energia", None), getattr(self.ambiente, "dc", None)
+        if en is None or not en.fontes:
+            return
+        try:
+            if en.comandadas and placa is not None:
+                placa.reles = dict.fromkeys(placa.reles, False)
+                self._i_circuito = placa.consumo(en.arrancar(placa, self.niveis_todos(), self.fechados(), self.externas()))
+            self.passo_energia(0)
+        except Exception:  # noqa: BLE001 — a energia é informativa: nunca para a simulação
+            pass
+
+    def _em_reset(self, motivo: str) -> None:
+        """O chip fica parado: sem tensão, ou com o EN à massa."""
+        self._brownout = True
+        self._motivo_reset = motivo
+        sem_tensao = not self.ambiente.em_reset
+        self.houve_brownout |= sem_tensao
+        en = getattr(self.ambiente, "energia", None)
+        if en is not None:
+            en.em_reset = True
+        if self.runner.running():
+            self.runner.hold_reset()
+        if not self._a_ligar:
+            self._emit("sistema", {"estado": "brownout" if sem_tensao else "em reset", "motivo": motivo})
 
     def relogio(self) -> str:
         """Como anda o tempo nesta simulação, para mostrar."""
@@ -1243,8 +1288,9 @@ class Simulacao:
         gpios = set(placa.gpio_net) if placa is not None else set()
         return {g: (str(st.level(g)) if st.is_output(g) else "z") for g in gpios}
 
-    def solucao_dc(self):
-        """Tensões e correntes da placa inteira agora (dc.Solucao), ou None sem placa."""
+    def solucao_dc(self, cargas: dict[str, tuple[float, float]] | None = None):
+        """Tensões e correntes da placa inteira agora (dc.Solucao), ou None sem placa. Com `cargas` (net ->
+        (V, Ω)), com elas ligadas aos pinos dos conectores; o estado dos relés não muda."""
         placa = getattr(self.ambiente, "dc", None)
         if placa is None:
             return None
@@ -1253,7 +1299,13 @@ class Simulacao:
         if self.ambiente.alimentacao or (est is not None and est.brownout and not tensoes):
             tensoes = {n: 0.0 for n in placa.rails}
         niveis = {} if self._brownout else self.niveis_todos()
-        return placa.resolver(niveis, tensoes, est, self.fechados(), self.externas())
+        if not cargas:
+            return placa.resolver(niveis, tensoes, est, self.fechados(), self.externas())
+        reles = dict(placa.reles)
+        try:
+            return placa.resolver(niveis, tensoes, est, self.fechados(), {**cargas, **self.externas()})
+        finally:
+            placa.reles = reles
 
     def externas(self) -> dict[str, tuple[float, float]]:
         """O que os conectores impõem ao circuito: net -> (V, resistência da fonte)."""
@@ -1312,9 +1364,10 @@ class Simulacao:
             elif antes is not None:  # entre os limiares: fica como estava (histerese)
                 niveis[g] = antes
         # Botão da placa premido sem efeito no pino (o cobre não o liga): o cartão não manda.
+        da_placa = placa.refs_interruptores()
         sem_efeito = {m.p.gpio for m in self.models
                       if isinstance(m, InputModel) and m.p.local == "placa" and m.p.gpio >= 0 and m.ativo
-                      and m.p.ref in placa.interruptores and m.p.gpio in placa.gpio_net and m.p.gpio not in niveis}
+                      and m.p.ref in da_placa and m.p.gpio in placa.gpio_net and m.p.gpio not in niveis}
         mudou_n = niveis != self._nivel_circ or sem_efeito != self._sem_efeito
         self._sem_efeito = sem_efeito
         mudou_v = set(tensoes) != set(self._v_circ) or any(abs(tensoes[g] - self._v_circ[g]) > 1e-3 for g in tensoes)
@@ -1329,29 +1382,55 @@ class Simulacao:
         return {m.p.ref: m.ativo for m in self.models
                 if isinstance(m, InputModel) and m.p.local == "placa" and m.p.tipo in ("botao", "interruptor", "reset")}
 
+    def _cargas_das_saidas(self) -> dict[str, tuple[float, float]]:
+        """Carga de teste nos pinos das saídas para fora da placa que seguem o circuito: net -> (V, Ω)."""
+        return {m.p.detalhes["net_saida"]: (eletrico.SAIDAS[m.saida], eletrico.R_CARGA_EXT) for m in self.models
+                if isinstance(m, OutputModel) and m.p.ativo == "circuito" and m.p.detalhes.get("net_saida") and m.saida}
+
+    def _comandar_alimentacao(self, sol):
+        """Abre e fecha as passagens da alimentação pelo que a solução dá, até a placa estabilizar."""
+        en, placa = getattr(self.ambiente, "energia", None), self.ambiente.dc
+        if en is None or not en.fontes or not en.comandadas or self.ambiente.alimentacao:
+            return sol
+        for _ in range(MAX_ITER):
+            if not en.comandar(sol, self.fechados()):
+                break
+            self._i_circuito = placa.consumo(sol)
+            self.passo_energia(0)
+            sol = self.solucao_dc()
+        return sol
+
     def passo_circuito(self) -> None:
-        """Resolve a placa e põe nos LEDs e relés do circuito (`ativo = "circuito"`) o que ela dá."""
+        """Resolve a placa: põe a alimentação como o circuito a manda (interruptores, MOSFET, EN) e nos LEDs
+        e relés do circuito (`ativo = "circuito"`) o que ela dá."""
         self._circuito_sujo = False
         placa = getattr(self.ambiente, "dc", None)
         com_mcu = self.ambiente.mcu is not None and placa is not None and bool(placa.gpio_net)
-        if not com_mcu and not any(isinstance(m, OutputModel) and m.p.ativo == "circuito" for m in self.models):
+        en = getattr(self.ambiente, "energia", None)
+        if not com_mcu and not (en is not None and en.comandadas) and not any(
+                isinstance(m, OutputModel) and m.p.ativo == "circuito" for m in self.models):
             return
         try:
             sol = self.solucao_dc()
+            if sol is None:
+                return
+            sol = self._comandar_alimentacao(sol)
+            cargas = self._cargas_das_saidas()
+            com_cargas = self.solucao_dc(cargas) if cargas else sol
         except Exception:  # noqa: BLE001 — um circuito que não converge não para a simulação
-            return
-        if sol is None:
             return
         self._ultima_sol = sol
         for m in self.models:
-            if isinstance(m, OutputModel) and not self._do_ngspice(m) and m.circuito(sol):
+            if isinstance(m, OutputModel) and not self._do_ngspice(m) and m.circuito(com_cargas if m.saida else sol):
                 self._emit("periferico", m.card())
             elif isinstance(m, PinoModel) and not self._do_ngspice(m) and m.ler(sol):
                 self._emit("periferico", m.card())
         if com_mcu and not self.ambiente.alimentacao:
             self._aplicar_entradas(sol, self.cosim.ultimo if self.cosim is not None else None)
-        if self.ambiente.mcu is None:
-            self._corrente_circuito({**sol.i_rails, **self._i_tempo})
+        if self.ambiente.mcu is None:  # com o ngspice a correr, a corrente é a que ele dá
+            self._corrente_circuito(self._i_tempo or placa.consumo(sol) or {})
+        else:  # a energia usa-a no próximo passo dela (nas placas com MCU, a cada 0,25 s)
+            self._i_circuito = placa.consumo(sol)
 
     def _corrente_circuito(self, i_rails: dict[str, float]) -> None:
         """Placa sem MCU: a corrente que o circuito tira a cada rail (da solução DC, ou do
@@ -1442,8 +1521,12 @@ class Simulacao:
         niveis = {} if self._brownout else self.niveis_todos()
         for g in cs.ns.gpios:
             cs.pino(g, niveis.get(g, "z"), v_io)
-        for ref, fechado in self.fechados().items():
-            cs.interruptor(ref, fechado)
+        fechados = self.fechados()
+        for ref in cs.ns.controlos:
+            cs.interruptor(ref, fechados.get(ref, cs.ns.fechados.get(ref, False)))
+        tensoes = self.energia.tensoes if self.energia is not None else {}
+        for net in cs.ns.fontes:
+            cs.alimentacao(net, tensoes.get(net, placa.rails.get(net, 0.0)))
         ext = self.externas()
         for net in cs.ns.externas:
             cs.externa(net, ext[net][0] if net in ext else None)
@@ -1632,7 +1715,8 @@ class Simulacao:
         if not self._tempo_spice or self.cosim is None:
             return
         try:
-            igual = self._netlist_tempo().texto == self.cosim.ns.texto
+            nova, atual = self._netlist_tempo(), self.cosim.ns
+            igual = (nova.texto, nova.fontes) == (atual.texto, atual.fontes)
         except Exception:  # noqa: BLE001 — se não der para comparar, recomeça
             igual = False
         if igual:
@@ -1718,8 +1802,7 @@ class Simulacao:
                     self._emit("periferico", m.card())
         if i_rails:
             self._i_tempo = {n: round(i, 6) for n, i in i_rails.items()}  # ao µA: sem mudar por ruído numérico
-            dc = self._ultima_sol.i_rails if self._ultima_sol is not None else {}
-            self._corrente_circuito({**dc, **self._i_tempo})
+            self._corrente_circuito(self._i_tempo)
 
     def _parar_cosim(self) -> None:
         cs, self.cosim = self.cosim, None
@@ -1741,9 +1824,7 @@ class Simulacao:
         en = getattr(self.ambiente, "energia", None)
         if en is None:
             return
-        # Sem MCU as tabelas por GPIO estão vazias: o consumo é o que o circuito tira a cada rail.
-        extra = self._i_circuito if self.ambiente.mcu is None else None
-        est = en.passo(self.niveis_gpio(), dt, extra)
+        est = en.passo(self.niveis_gpio(), dt, self._i_circuito)
         self.energia = est
         regs = list(est.reguladores.items())
         for m in self.models:
@@ -1755,17 +1836,15 @@ class Simulacao:
                     self._emit("periferico", m.card())
             elif isinstance(m, OutputModel) and m.alimentado(est.tensoes):
                 self._emit("periferico", m.card())
-        if est.brownout and not self._brownout:
-            self._brownout = True
-            self.houve_brownout = True
-            en.em_reset = True
-            if self.runner.running():
-                self.runner.hold_reset()
-            self._emit("sistema", {"estado": "brownout", "motivo": est.avisos[-1] if est.avisos else ""})
-        elif self._brownout and en.passo(self.niveis_gpio()).mcu_v >= en.mcu_v_min:
+        if self.ambiente.em_reset:  # o EN à massa: o chip nunca sai do reset
+            if not self._brownout:
+                self._em_reset(self.ambiente.em_reset)
+        elif est.brownout and not self._brownout:
+            self._em_reset(est.avisos[-1] if est.avisos else "")
+        elif self._brownout and not est.brownout:
             # Em reset o chip gasta pouco e a tensão sobe: só volta a arrancar se aguentar a correr.
             en.em_reset = False
-            if en.passo(self.niveis_gpio()).brownout:
+            if en.passo(self.niveis_gpio(), circuito=self._i_circuito).brownout:
                 en.em_reset = True
                 return
             self._brownout = False
@@ -1833,6 +1912,7 @@ class Simulacao:
             "serie": serial,
             "tem_placa": self.placa is not None,
             "alimentacao": self.ambiente.alimentacao,
+            "em_reset": self.ambiente.em_reset,
             "origem": self.ambiente.origem,
             "entradas_firmware": self.runner.entradas,
             "sem_firmware": self.sem_firmware,
@@ -1858,9 +1938,11 @@ class Simulacao:
                 elif m.p.gpio >= 0 and m.p.ativo not in ("sempre", "nunca") and not self._do_ngspice(m):
                     m.update(state)
                     m.transicoes = 0
+        antes = self.ambiente
         with self._lock:
             self.ambiente = ambiente
             self.models = models
+        self._manter_estado(antes)
         en = getattr(ambiente, "energia", None)
         if en is not None and en.fontes:
             en.em_reset = self._brownout  # a energia nova começa como o chip está
@@ -1868,6 +1950,7 @@ class Simulacao:
                 self.passo_energia(0)
             except Exception:  # noqa: BLE001 — a energia é informativa: nunca para a simulação
                 pass
+        self._circuito_sujo = True
         self._marcar_entradas()
         if self.runner.running():
             self.runner.set_inputs(self._niveis())
@@ -1879,6 +1962,23 @@ class Simulacao:
         self._tempo_reconfigurado()
         self._apos_reconfigurar()
         self._emit("config", {"perifericos": [m.card() for m in self.models]})
+
+    def _manter_estado(self, antes: Ambiente) -> None:
+        """A placa continua ligada quando a janela muda um externo: as passagens da alimentação, os relés e a
+        carga das baterias (a não ser que seja ela que mudou) ficam como estavam no ambiente de `antes`."""
+        en, en_antes = getattr(self.ambiente, "energia", None), getattr(antes, "energia", None)
+        if en is not None and en_antes is not None:
+            en.manter(en_antes)
+            en.acelerar = en_antes.acelerar
+            carga = lambda amb: {p.ref: p.detalhes.get("carga_pct") for p in amb.perifericos if p.tipo == "bateria"}  # noqa: E731
+            pedida, pedida_antes = carga(self.ambiente), carga(antes)
+            velhas = {f.ref: f for f in en_antes.fontes if f.tipo == "bateria"}
+            for f in en.fontes:
+                if f.ref in velhas and pedida.get(f.ref) == pedida_antes.get(f.ref):
+                    f.carga_pct = velhas[f.ref].carga_pct
+        placa, placa_antes = getattr(self.ambiente, "dc", None), getattr(antes, "dc", None)
+        if placa is not None and placa_antes is not None:
+            placa.reles = {ref: placa_antes.reles.get(ref, on) for ref, on in placa.reles.items()}
 
     def _apos_reconfigurar(self) -> None:
         """Gancho para a Preparacao: repor o estado de arranque nos modelos novos."""
@@ -2105,10 +2205,7 @@ class Preparacao(Simulacao):
     def _estatico(self) -> None:
         """Sistema de tração e energia no instante 0 (com todos os GPIO soltos)."""
         self._passo_tracao(0.0, aplicar=False)
-        try:
-            self.passo_energia(0)
-        except Exception:  # noqa: BLE001 — a energia é informativa: nunca impede o Preparar
-            pass
+        self._ligar_placa()
         self.passo_circuito()
 
     def entrada(self, ref: str, valor) -> bool:

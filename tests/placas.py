@@ -76,5 +76,32 @@ def periferico(amb, ref):
     return next(p for p in amb.perifericos if p.ref == ref)
 
 
-def mensagens(amb, gravidade=None):
-    return [a.mensagem for a in amb.avisos if gravidade is None or a.gravidade == gravidade]
+def mensagens(amb, gravidade=None, texto=""):
+    return [a.mensagem for a in amb.avisos if (gravidade is None or a.gravidade == gravidade) and texto in a.mensagem]
+
+
+def LDO_EN(ref="U2", entrada="+5V", saida="+3V3", en="+5V", massa="GND", valor="AP2112K-3.3"):
+    return peca(ref, valor, "Regulator_Linear:AP2112K-3.3",
+                {"1": ("VIN", entrada), "2": ("GND", massa), "3": ("EN", en), "5": ("VOUT", saida)})
+
+
+def SW(ref, a, b, valor="SS12D00", lib="Switch:SW_Slide_SPST"):
+    return peca(ref, valor, lib, {"1": ("A", a), "2": ("B", b)})
+
+
+def BOTAO(ref, a, b):
+    return peca(ref, "SW_Push", "Switch:SW_Push", {"1": ("1", a), "2": ("2", b)})
+
+
+def simulacao(amb, **k):
+    """A simulação da placa sem firmware nem ngspice: os pinos do MCU ficam soltos ou como se puserem.
+    O relógio só anda com o `wait` (senão corria muito à frente do teste)."""
+    from pcbsim.sim import Simulacao
+
+    s = Simulacao(amb, Path("x.bin"), sem_firmware=amb.mcu is not None, circuito_spice=False, **k)
+    s.limitar(0.0)
+    return s
+
+
+def modelo(sim, ref):
+    return next(m for m in sim.models if m.p.ref == ref)

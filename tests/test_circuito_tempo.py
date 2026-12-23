@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from pcbsim import cli, cosim, kicad, netlist_spice, spice
+from pcbsim import cli, cosim, kicad, netlist_spice, projeto_sim, spice
 from pcbsim.netlist import Component, Netlist, Pin
 from pcbsim.sim import Simulacao
 
@@ -90,8 +90,11 @@ def _amb(tmp_path, cs):
     return amb
 
 
-def _amb_pisca():
+def _amb_pisca(tensao=None):
     cfg, sch, pcb, _, cobre = cli.carregar_projeto(PISCA)
+    if tensao is not None:
+        cfg.externos = projeto_sim.externos_atuais(_amb_pisca())
+        next(e for e in cfg.externos if e["tipo"] == "fonte").setdefault("parametros", {})["tensao_v"] = tensao
     amb, *_ = cli._build(kicad.load(sch, use_kicad_cli=False), sch, cobre, cfg=cfg, pcb=pcb)
     return amb
 
@@ -334,9 +337,7 @@ def test_placa_mudada_na_janela_recomeca_o_ngspice():
         sim.reconfigurar(amb)  # a mesma placa: o ngspice continua
         sim.wait(0.25)
         assert sim.cosim is cs
-        amb9 = _amb_pisca()
-        next(p for p in amb9.perifericos if p.tipo == "fonte").detalhes["tensao_v"] = 9.0
-        sim.reconfigurar(amb9)  # a fonte passou a 9 V: a netlist é outra
+        sim.reconfigurar(_amb_pisca(9.0))  # a fonte passou a 9 V: a placa é outra
         sim.wait(0.4)
         assert sim.cosim is not None and sim.cosim is not cs
         d1 = _cards(sim)["D1"]

@@ -15,10 +15,12 @@ Não precisa do QEMU nem da IA.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 
 from .dc import PlacaDC, Solucao
-from .eletrico import Resistor, Source, solve
+from .eletrico import Source, solve
+from .nomes import e_massa
 
 OL_OHM = 40e6  # acima disto o visor mostra OL (escala máxima de um multímetro comum)
 V_OHM = 0.5  # tensão em aberto da escala de Ω (não chega para acender díodos de silício)
@@ -74,10 +76,11 @@ def net_de(placa: PlacaDC, alvo: str) -> str:
 
 
 def massa(placa: PlacaDC) -> str:
-    for n, v in placa.rails.items():
-        if v == 0.0:
-            return n
-    raise ErroMedida("A placa não tem massa (GND) para a ponta preta.")
+    """A massa da placa; se houver mais do que uma (GND, GNDA), a que tem mais pinos."""
+    pinos = Counter(p.net for c in placa.nl.components.values() for p in c.pins.values() if p.net and e_massa(p.net))
+    if not pinos:
+        raise ErroMedida("A placa não tem massa (GND) para a ponta preta.")
+    return max(sorted(pinos), key=pinos.get)
 
 
 def _num(x: float, casas: int) -> str:
@@ -140,11 +143,9 @@ def corrente(sol: Solucao, ref: str) -> Medida:
 # --- Ω, continuidade e díodo (placa sem energia) ----------------------------------------
 
 
-def _sem_energia(placa: PlacaDC, nv: str, np_: str, fonte: Source):
+def _sem_energia(placa: PlacaDC, nv: str, np_: str, fonte: Source, fechados: dict[str, bool] | None):
     """Resolve a placa desligada com o aparelho entre as pontas. Devolve (V entre as pontas, I)."""
-    elementos = [el for els in placa.elementos.values() for el in els]
-    elementos += [Resistor(ref, a, b, r) for ref, (a, b, r) in placa.passa.items()]
-    elementos.append(fonte)
+    elementos = [*placa.sem_energia(fechados), fonte]
     fixos = {np_: 0.0}
     # Só o que está ligado à ponta vermelha conta (o resto não muda a medida).
     pai: dict[str, str] = {}
@@ -173,13 +174,14 @@ def _sem_energia(placa: PlacaDC, nv: str, np_: str, fonte: Source):
     return ctx.v(nv), fonte.corrente(ctx), ok
 
 
-def resistencia(placa: PlacaDC, vermelha: str, preta: str | None = None, modo: str = "ohm") -> Medida:
+def resistencia(placa: PlacaDC, vermelha: str, preta: str | None = None, modo: str = "ohm",
+                fechados: dict[str, bool] | None = None) -> Medida:
     nv = net_de(placa, vermelha)
     np_ = net_de(placa, preta) if preta else massa(placa)
     if nv == np_:
         r = 0.0
     else:
-        v, i, _ = _sem_energia(placa, nv, np_, Source("multimetro", nv, V_OHM, R_OHM_INT))
+        v, i, _ = _sem_energia(placa, nv, np_, Source("multimetro", nv, V_OHM, R_OHM_INT), fechados)
         r = v / i if i > 1e-15 else float("inf")
         if r > OL_OHM:
             r = None
@@ -190,20 +192,22 @@ def resistencia(placa: PlacaDC, vermelha: str, preta: str | None = None, modo: s
     return Medida("ohm", r, "Ω", formatar(r, "Ω"), nv, np_, bip=False, nota=nota)
 
 
-def diodo(placa: PlacaDC, vermelha: str, preta: str | None = None) -> Medida:
+def diodo(placa: PlacaDC, vermelha: str, preta: str | None = None, fechados: dict[str, bool] | None = None) -> Medida:
     nv = net_de(placa, vermelha)
     np_ = net_de(placa, preta) if preta else massa(placa)
     if nv == np_:
         return Medida("diodo", 0.0, "V", formatar(0.0, "V"), nv, np_, bip=True)
     # Fonte de corrente de ~1 mA (tensão alta com resistência grande), limitada no fim a 3 V.
-    v, _, _ = _sem_energia(placa, nv, np_, Source("multimetro", nv, 1000.0, 1000.0 / I_DIODO))
+    v, _, _ = _sem_energia(placa, nv, np_, Source("multimetro", nv, 1000.0, 1000.0 / I_DIODO), fechados)
     v = min(v, V_DIODO_MAX)
     if v >= V_DIODO_MAX - 1e-3:
         return Medida("diodo", None, "V", "OL", nv, np_, nota="Não conduz no sentido da ponta vermelha para a preta.")
     return Medida("diodo", v, "V", formatar(v, "V"), nv, np_, bip=v < 0.05, nota="Queda de tensão com 1 mA, placa sem energia.")
 
 
-def medir(placa: PlacaDC, sol: Solucao | None, modo: str, vermelha: str = "", preta: str | None = None, ref: str = "") -> Medida:
+def medir(placa: PlacaDC, sol: Solucao | None, modo: str, vermelha: str = "", preta: str | None = None, ref: str = "",
+          fechados: dict[str, bool] | None = None) -> Medida:
+    """`fechados`: botão/interruptor -> premido/ligado (em Ω, continuidade e díodo; em V e A já vêm na solução)."""
     modo = (modo or "v").lower()
     if modo not in MODOS:
         raise ErroMedida(f"Modo desconhecido: {modo} (usa {', '.join(MODOS)}).")
@@ -216,5 +220,5 @@ def medir(placa: PlacaDC, sol: Solucao | None, modo: str, vermelha: str = "", pr
             raise ErroMedida("Sem solução DC da placa.")
         return corrente(sol, ref or vermelha)
     if modo == "diodo":
-        return diodo(placa, vermelha, preta)
-    return resistencia(placa, vermelha, preta, modo)
+        return diodo(placa, vermelha, preta, fechados)
+    return resistencia(placa, vermelha, preta, modo, fechados)

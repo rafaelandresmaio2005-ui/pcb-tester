@@ -876,9 +876,10 @@ function renderExternal(card) {
   const gp = card.gpio >= 0 ? nomeGpio(card.gpio) : d.gpio_esquema >= 0 ? `${nomeGpio(d.gpio_esquema)} sem ligação` : "";
   if (card.tipo === "carga") sub = `${d.nome || ""} · relé ${d.rele} · ${gp}`;
   else if (card.tipo === "pino") sub = `sem firmware · net ${String(d.net || "").replace(/^\//, "") || "?"}`;
+  else if (card.modo === "circuito" && d.comandos) sub = "comandado " + d.comandos.replace(/\bo /g, "pelo ");
   else if (card.modo === "circuito") sub = card.local === "placa" && card.tipo === "rele" ? "pela bobina, no circuito" : "no circuito da placa";
   else if (card.tipo === "led" || card.tipo === "sinal" || ENTRADAS.has(card.tipo)) sub = `${d.nome || ""} · ${card.conector} · ${gp || "sem GPIO"}`;
-  else if (card.tipo === "fonte" || card.tipo === "bateria") sub = `${d.nome || ""} · net ${String(d.net || "").replace(/^\//, "")}`;
+  else if (card.tipo === "fonte" || card.tipo === "bateria") sub = `${d.nome || ""} · net ${String(d.net || "").replace(/^\//, "")}` + (d.desligada ? ` · ${d.desligada}` : "");
   el.querySelector(".s").textContent = sub;
   const ico = el.querySelector(".ico");
   const v = el.querySelector(".v");
@@ -2518,11 +2519,11 @@ async function init() {
       // Um aviso (circuito no tempo, osciloscópio analógico): a simulação continua a correr.
       if (ev.dados.aviso) addSerial("— " + ev.dados.estado + ": " + (ev.dados.motivo || "") + " —");
       else if (ev.dados.estado === "sem alimentação") setUnpowered(ev.dados.motivo || "");
-      else if (ev.dados.estado === "brownout") {
+      else if (ev.dados.estado === "brownout" || ev.dados.estado === "em reset") { // sem tensão, ou com o EN à massa
         // O texto de cima é de antes: a partir daqui o firmware está parado.
-        if (!emBrownout) addSerial("— brownout: " + (ev.dados.motivo || "o MCU ficou sem tensão") + " O firmware parou. —");
+        if (!emBrownout) addSerial("— " + ev.dados.estado + ": " + (ev.dados.motivo || "o MCU ficou sem tensão") + " O firmware parou. —");
         emBrownout = true;
-        setRunning(false, "brownout");
+        setRunning(false, ev.dados.estado);
       } else {
         if (emBrownout && ev.dados.estado === "a correr") addSerial("— tensão reposta: o MCU reinicia. —");
         emBrownout = false;

@@ -11,6 +11,15 @@ reconhecer.footprint = ["^Resistor_"]
 reconhecer.valor = ["^\\d+(\\.\\d+)?\\s*[RKkMm]?\\d*\\s*(Ω|ohm)?(/|$)"]
 pinos = { a = ["1"], b = ["2"] }
 
+# RS1, RSH1, RSENSE1...: o símbolo do KiCad diz que é uma resistência, qualquer que seja a referência.
+[[peca]]
+id = "resistencia-simbolo"
+tipo = "resistencia"
+descricao = "Resistência (pelo símbolo do KiCad)"
+prioridade = 9
+reconhecer.lib = ["^Device:R(_Small|_US|_Small_US)?$"]
+pinos = { a = ["1"], b = ["2"] }
+
 [[peca]]
 id = "rede-resistencias"
 tipo = "ci"

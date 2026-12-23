@@ -71,7 +71,9 @@ class CoSim:
         self._no_de: dict[str, str] = {}  # net -> nó SPICE (minúsculas, como o ngspice os dá)
         for net in sondas:
             self.sondar(net)
-        self.valores: dict[str, float] = {}  # fonte external (minúsculas) -> valor
+        # fonte external (minúsculas) -> valor. As de alimentação e os interruptores começam como na netlist.
+        self.valores: dict[str, float] = {f.lower(): v for f, v in ns.fontes.values()} if ns.externo else {}
+        self.valores.update({f.lower(): 1.0 if ns.fechados.get(ref) else 0.0 for ref, f in ns.controlos.items()})
         self._nome_fonte: dict[int, str] = {}  # endereço do nome no ngspice -> nome (spice.Ngspice._fonte)
         self._ultimo: dict[str, float] = {}  # net -> última tensão
         self._t = 0.0  # tempo do último ponto calculado (s)
@@ -118,6 +120,13 @@ class CoSim:
             return
         n = str(nivel)
         self.fonte(fonte, v_io if n == "1" else 0.0 if n == "0" else DESLIGADO_V)
+
+    def alimentacao(self, net: str, v: float) -> None:
+        """Tensão de uma fonte de alimentação (`NetlistSpice.fontes`). Uma diferença de menos de um por mil
+        (a bateria a descarregar) espera pela seguinte: cada mudança pede passos finos ao ngspice."""
+        fonte = self.ns.fontes.get(net)
+        if fonte is not None and abs(v - self.valores.get(fonte[0].lower(), 0.0)) > max(1e-3 * abs(v), 1e-3):
+            self.fonte(fonte[0], v)
 
     def interruptor(self, ref: str, fechado: bool) -> None:
         fonte = self.ns.controlos.get(ref)
