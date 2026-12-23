@@ -281,6 +281,8 @@ def _build(nl, sch: Path, usar_cobre: bool = True, cfg=None, pcb: Path | None = 
     from . import dc
 
     amb.dc = dc.construir(usada, bib, amb, res.rails)
+    if not amb.alimentacao:
+        res.avisos.extend(dc.avisos_pinos(amb.dc, amb))
     from . import termica
 
     pasta = getattr(cfg, "pasta", None) if cfg is not None and getattr(cfg, "caminho", None) else None

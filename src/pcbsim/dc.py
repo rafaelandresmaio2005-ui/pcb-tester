@@ -24,8 +24,9 @@ import threading
 from dataclasses import dataclass, field
 
 from .biblioteca import Biblioteca, nao_montado
-from .board import Ambiente
+from .board import Ambiente, Aviso
 from .eletrico import (
+    _DESTRUIDO,
     _SIMULA,
     BJT,
     Diode,
@@ -37,6 +38,7 @@ from .eletrico import (
     GMIN,
     _gauss,
     _gpio_drive,
+    _vg,
     correntes_rails,
     solve,
 )
@@ -404,3 +406,67 @@ class PlacaDC:
 
 def construir(nl: Netlist, bib: Biblioteca, amb: Ambiente, rails: dict[str, float]) -> PlacaDC:
     return PlacaDC.construir(nl, bib, amb, rails)
+
+
+# --- pinos do MCU acima do máximo --------------------------------------------------
+
+# Corrente que o circuito mete num pino acima do máximo: a partir de quanto é um erro ou só um
+# aviso. Menos do que isto é a fuga de um LED ou de uma junção (o pino solto nem chega lá).
+I_PINO_ERRO_A, I_PINO_AVISO_A = 100e-6, 10e-6
+R_PINO_OHM = 10.0  # do pino preso ao máximo, para medir a corrente que lá entra
+R_EXTERNA_OHM = 100.0  # sinal analógico num conector (sim.R_FONTE_EXTERNA_OHM)
+
+
+def _ma(i: float) -> str:
+    """0.0014 -> '1,4 mA', 14e-6 -> '14 µA'."""
+    return (f"{i * 1e3:.2g} mA" if i >= 0.95e-4 else f"{i * 1e6:.2g} µA").replace(".", ",")
+
+
+def avisos_pinos(placa: PlacaDC, amb: Ambiente) -> list[Aviso]:
+    """GPIOs que o circuito leva acima do máximo do pino (`v_max_pino_v` da ficha) com o pino em
+    entrada, como fica no arranque: pull-up a 5 V, divisor sem a resistência de baixo, botão ao +5V.
+
+    Acima desse máximo o díodo de proteção do pino conduz para a alimentação do chip: o que conta
+    é a corrente que o circuito lá mete com o pino preso ao máximo. Experimenta-se a placa em
+    repouso, com cada botão ou interruptor fechado e com cada entrada analógica no máximo dela.
+    Os pinos ligados diretamente a um rail são do `eletrico.sobretensoes`."""
+    v_max = placa.drive.get("v_max")
+    if amb.mcu is None or not v_max:
+        return []
+    estados: list[tuple[str, dict, dict]] = [("", {}, {})]
+    estados += [(f" com o {ref} fechado", {ref: True}, {}) for ref in placa.interruptores]
+    for p in amb.perifericos:
+        ref, _, num = (p.conector or "").partition(".")
+        pino = placa.nl.components[ref].pins.get(num) if ref in placa.nl.components else None
+        if p.tipo == "analogico" and pino is not None and pino.net:
+            v = float(p.detalhes.get("tensao_max_v", 0.0))
+            estados.append((f" com {_vg(v)} no {p.conector}", {}, {pino.net: (v, R_EXTERNA_OHM)}))
+    guardado = dict(placa.reles), dict(placa._palpite)
+    out: dict[int, Aviso] = {}
+    try:
+        for quando, fechados, externas in estados:
+            sol = placa.resolver({}, fechados=fechados, externas=externas)
+            for g, net in sorted(placa.gpio_net.items()):
+                v = sol.nets.get(net)
+                if net in placa.rails or v is None or v <= v_max + 1e-6 or (g in out and out[g].gravidade == "erro"):
+                    continue
+                if net in externas:
+                    i = (externas[net][0] - v_max) / R_EXTERNA_OHM
+                else:
+                    preso = placa.resolver({}, fechados=fechados, externas={**externas, net: (v_max, R_PINO_OHM)})
+                    i = ((preso.nets.get(net) or v_max) - v_max) / R_PINO_OHM
+                if i < I_PINO_AVISO_A or (g in out and i < I_PINO_ERRO_A):
+                    continue
+                pecas = sorted({c.ref for c, _ in placa.nl.members(net)} - {placa.mcu_ref})
+                destroi = i > placa.drive.get("i_max", 0.04)
+                quanto = "sem nada que limite a corrente no pino." + _DESTRUIDO if destroi else (
+                    f"entram {_ma(i)} pelo díodo de proteção do pino, que o chip não admite. "
+                    "Pode estragar o pino; a simulação continua como se aguentasse.")
+                out[g] = Aviso(
+                    "erro" if i >= I_PINO_ERRO_A else "aviso",
+                    f"Sobretensão: o GPIO{g} do {placa.mcu_ref} fica a {_vg(round(v, 2))} com o pino em entrada{quando} "
+                    f"(net {net.lstrip('/')}: {', '.join(pecas)}), acima do máximo de um pino ({_vg(v_max)}); {quanto}",
+                    [placa.mcu_ref, *pecas], "sobretensao")
+    finally:
+        placa.reles, placa._palpite = guardado
+    return [out[g] for g in sorted(out)]
