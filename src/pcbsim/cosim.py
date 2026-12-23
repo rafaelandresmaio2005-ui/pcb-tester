@@ -45,6 +45,7 @@ import ctypes
 import threading
 from collections import deque
 
+from . import pwm
 from .netlist_spice import DESLIGADO_V, NetlistSpice
 from .spice import ErroSpice, Ngspice
 
@@ -114,12 +115,13 @@ class CoSim:
             self._p.ponte_fonte(nome.encode(), valor)
 
     def pino(self, gpio: int, nivel: str | int | None, v_io: float = 3.3) -> None:
-        """Nível de um GPIO: "0"/"1" (saída) ou "z"/None (entrada: o pino solta-se)."""
+        """Nível de um GPIO: "0"/"1" (saída), "0.25" (PWM: a tensão média) ou "z"/None (entrada: o pino solta-se)."""
         fonte = self.ns.gpios.get(gpio)
         if fonte is None:
             return
         n = str(nivel)
-        self.fonte(fonte, v_io if n == "1" else 0.0 if n == "0" else DESLIGADO_V)
+        f = pwm.fracao(n)
+        self.fonte(fonte, v_io if n == "1" else 0.0 if n == "0" else DESLIGADO_V if f is None else f * v_io)
 
     def alimentacao(self, net: str, v: float) -> None:
         """Tensão de uma fonte de alimentação (`NetlistSpice.fontes`). Uma diferença de menos de um por mil

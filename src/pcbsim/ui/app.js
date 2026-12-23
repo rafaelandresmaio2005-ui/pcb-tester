@@ -531,7 +531,7 @@ function placeModel(entry, m, tmpl) {
   // As formas simples deixam de se ver; a luz e o halo do LED ficam.
   entry.body.children.forEach((c) => { if (c.isMesh) c.visible = false; });
   const st = states.get(entry.fp.ref);
-  if (st && entry.fp && st.tipo === "led") setLed(entry, st.aceso, st.cor);
+  if (st && entry.fp && st.tipo === "led") setLed(entry, st.aceso, st.cor, st.brilho);
 }
 
 async function loadModels(pcb) {
@@ -685,8 +685,9 @@ function focarComponente(ref) {
 
 const highlightMat = new THREE.MeshBasicMaterial({ color: 0x7fb2ff, wireframe: true, transparent: true, opacity: 0.7 });
 
-function setLed(entry, on, colorName) {
+function setLed(entry, on, colorName, brilho = 1) {
   if (!entry.lens) return;
+  const luz = on ? Math.pow(brilho, 0.45) : 0; // o olho vê um PWM de 25 % com mais de metade do brilho
   const col = LED_COLORS[colorName] ?? LED_COLORS.vermelho;
   if (!entry.light) {
     entry.light = new THREE.PointLight(col, 0, 30, 1.6);
@@ -698,16 +699,17 @@ function setLed(entry, on, colorName) {
     entry.halo.position.y = entry.fp.altura * 0.8;
     entry.lens.parent.add(entry.halo);
   }
-  entry.lens.material.color.setHex(on ? col : new THREE.Color(col).multiplyScalar(0.35).getHex());
+  entry.lens.material.color.setHex(new THREE.Color(col).multiplyScalar(0.35 + 0.65 * luz).getHex());
   entry.lens.material.emissive.setHex(on ? col : 0x000000);
-  entry.lens.material.emissiveIntensity = on ? 2.4 : 0;
-  entry.light.intensity = on ? 14 : 0;
+  entry.lens.material.emissiveIntensity = 2.4 * luz;
+  entry.light.intensity = 14 * luz;
   entry.halo.visible = on;
+  entry.halo.material.opacity = luz;
   if (entry.modelMats) {
     for (const m of entry.modelMats) {
       if (!m.emissive) continue;
       m.emissive.setHex(on ? col : 0x000000);
-      m.emissiveIntensity = on ? 0.9 : 0;
+      m.emissiveIntensity = 0.9 * luz;
     }
   }
 }
@@ -757,7 +759,7 @@ function applyCard(card) {
   if (card.local === "placa" && card.tipo !== "adc_isolado" && card.tipo !== "pino" && !semPlaca) {
     const e = byRef.get(card.ref);
     if (e) {
-      if (card.tipo === "led") setLed(e, card.aceso, card.cor);
+      if (card.tipo === "led") setLed(e, card.aceso, card.cor, card.brilho);
       if (card.tipo === "rele") setRelay(e, card.aceso);
       if (card.entrada) setButton(e, card.aceso);
     }
@@ -890,7 +892,7 @@ function renderExternal(card) {
     v.textContent = card.avaria ? "não funciona · ver verificação" : "nunca comuta · ver verificação";
     v.className = "v err";
   } else if (card.tipo === "led") {
-    ico.innerHTML = `<div class="lamp ${card.aceso ? "on" : ""}" style="--c:${CSS_COLORS[card.cor] || CSS_COLORS.verde}"></div>`;
+    ico.innerHTML = `<div class="lamp ${card.aceso ? "on" : ""}" style="--c:${CSS_COLORS[card.cor] || CSS_COLORS.verde}; opacity:${card.aceso ? 0.35 + 0.65 * Math.pow(card.brilho ?? 1, 0.45) : 1}"></div>`;
     v.textContent = card.texto;
     v.className = "v" + (card.aceso ? " on" : "");
   } else if (card.tipo === "rele") {

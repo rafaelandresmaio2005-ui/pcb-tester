@@ -94,7 +94,7 @@ def test_qemu_com_patch_le_o_nivel_no_gpio_in(tmp_path):
 def test_qemu_oficial_arranca_sem_entradas(tmp_path):
     """Com o QEMU oficial continua tudo a funcionar; só as entradas não chegam ao firmware."""
     exe = qemu.find_qemu()
-    if _qemu_com_entradas() == exe:
+    if _qemu_com_entradas() == exe or qemu.tem_relogio(exe):
         pytest.skip("o QEMU encontrado já tem o patch")
     flash = tmp_path / "vazia.bin"
     flash.write_bytes(b"\xff" * (4 * 1024 * 1024))

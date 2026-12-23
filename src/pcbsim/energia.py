@@ -25,6 +25,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
+from . import pwm
 from .biblioteca import Biblioteca
 from .board import Ambiente, Aviso, _is_rail
 from .netlist import Netlist
@@ -321,7 +322,13 @@ class Energia:
                 out[net] = out.get(net, 0.0) + max(i, 0.0)
             return out
         for g, por_nivel in self.consumo_gpio.items():
-            d = por_nivel.get(niveis.get(g, "z")) or por_nivel.get("z") or {}
+            n = niveis.get(g, "z")
+            f = pwm.fracao(n)
+            if f is None:
+                d = por_nivel.get(n) or por_nivel.get("z") or {}
+            else:  # PWM: a média no tempo
+                a, b = por_nivel.get("0") or {}, por_nivel.get("1") or {}
+                d = {k: (1 - f) * max(a.get(k, 0.0), 0.0) + f * max(b.get(k, 0.0), 0.0) for k in {**a, **b}}
             for rail, i in d.items():
                 if rail == "_gpio":
                     if i > 0 and self.mcu_rail:  # o pino a 1 dá corrente tirada da alimentação do MCU

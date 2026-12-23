@@ -25,6 +25,7 @@ from __future__ import annotations
 import threading
 from dataclasses import dataclass, field
 
+from . import pwm
 from .biblioteca import Biblioteca, _natural, nao_montado
 from .board import Ambiente, Aviso
 from .eletrico import (
@@ -129,6 +130,28 @@ class Comandos:
 
     lista: list[int | str]  # GPIO e botões ou interruptores, dos mais perto para os mais longe
     nets: set[str]  # nets por onde se passou
+
+
+def _media(partes: list[tuple[float, Solucao]]) -> Solucao:
+    """A média no tempo de várias soluções (peso, solução): tensões, correntes e potências."""
+    if len(partes) == 1:
+        return partes[0][1]
+    sols = [s for _, s in partes]
+
+    def media(xs: list):
+        """`xs`: um valor por parte. Uma net solta numa das situações conta só pelas outras."""
+        com = [(w, x) for (w, _), x in zip(partes, xs) if x is not None]
+        if not com:
+            return None
+        if all(isinstance(x, dict) for _, x in com):
+            return {k: media([x.get(k) if isinstance(x, dict) else None for x in xs]) for k in {k: 0 for _, x in com for k in x}}
+        if any(isinstance(x, bool) or not isinstance(x, (int, float)) for _, x in com):
+            return max(com, key=lambda p: p[0])[1]
+        return sum(w * x for w, x in com) / sum(w for w, _ in com)
+
+    return Solucao(media([s.nets for s in sols]), media([s.componentes for s in sols]), sols[0].rails, all(s.convergiu for s in sols),
+                   i_rails={n: sum(w * s.i_rails.get(n, 0.0) for w, s in partes) for n in {n for s in sols for n in s.i_rails}},
+                   rth={n: max(s.rth.get(n, float("inf")) for s in sols) for n in {n for s in sols for n in s.rth}})
 
 
 def _congelar(d: dict) -> tuple:
@@ -420,8 +443,12 @@ class PlacaDC:
         `externas`: o que está ligado aos conectores e impõe tensão (sinal, potenciómetro,
         botão externo premido): net -> (V, resistência da fonte em Ω).
 
+        Um GPIO com PWM tem a fração do tempo a 1 ("0.25"): a solução é a média das
+        situações de cada período (`pwm.situacoes`), que é o que um multímetro mostra.
+
         Os relés guardam o estado entre chamadas (histerese); quando um muda, a placa
         volta a resolver-se com os contactos novos."""
+        partes = pwm.situacoes({g: str(v) for g, v in (niveis or {}).items()})
         with self._lock:
             if energia is not self._cache_energia:  # outro estado da energia: as correntes mudam
                 self._cache.clear()
@@ -434,11 +461,12 @@ class PlacaDC:
             if sol is not None:
                 self.reles = dict(sol.reles)
                 return sol
-            sol = self._resolver(niveis, tensoes, energia, fechados or {}, externas or {})
+            um = lambda: _media([(w, self._resolver(n, tensoes, energia, fechados or {}, externas or {})) for w, n in partes])  # noqa: E731
+            sol = um()
             for _ in range(MAX_ITER_RELES):
                 if not self._bobinas(sol.componentes):
                     break
-                sol = self._resolver(niveis, tensoes, energia, fechados or {}, externas or {})
+                sol = um()
             sol.reles = dict(self.reles)
             if len(self._cache) >= CACHE_MAX:
                 self._cache.clear()

@@ -45,6 +45,9 @@ TEMPO_MAX_AMOSTRAS = 50_000
 # Avisos da comparação do cobre com o esquemático (cobre.verify e cobre.environment)
 TIPOS_COBRE = ("aberto", "curto", "falta", "solto", "diferente", "avaria", "zona")
 R_BOTAO_EXTERNO_OHM = 1.0  # botão externo premido: curto ao nível ativo
+# Relé com a bobina em PWM: liga e larga pela tensão média (com o díodo, a corrente não para), nas
+# frações da tensão nominal dos relés SRD (75 % e 10 %, como em biblioteca/reles.toml).
+PWM_LIGA, PWM_LARGA = 0.75, 0.10
 I_VISIVEL_A = 5e-4  # corrente a partir da qual um LED se vê aceso (como em eletrico.apply)
 
 def _media(pts: list[tuple[float, float]]) -> float | None:
@@ -74,6 +77,8 @@ class OutputModel:
     p: Periferico
     ativo: bool = False
     transicoes: int = 0
+    brilho: float = 1.0  # com PWM no pino: a fração do tempo em que conduz
+    onda: str = ""  # "PWM 25 % a 1 kHz"
 
     @property
     def saida(self) -> str:
@@ -86,9 +91,30 @@ class OutputModel:
         """Ligado com o pino do MCU solto: antes de o firmware o pôr como saída e em reset."""
         return bool((self.p.detalhes.get("eletrico") or {}).get("solto"))
 
+    def _pwm(self, onda) -> bool:
+        """O pino tem um PWM: um LED vê-se com menos brilho, um relé liga pela tensão média na bobina."""
+        alto = self.p.tipo == "sinal" and not self.saida or self.p.ativo == "alto"
+        f = onda.alto if alto else 1 - onda.alto
+        if self.p.tipo in ("rele", "carga"):
+            on = f >= (PWM_LARGA if self.ativo else PWM_LIGA)
+        else:
+            on = True
+        texto = onda.texto() if alto or self.p.tipo == "sinal" else onda._replace(alto=f).texto()
+        antes = (self.ativo, self.brilho, self.onda)
+        self.transicoes += on != self.ativo
+        self.ativo, self.brilho, self.onda = on, round(f, 4), texto
+        return antes != (self.ativo, self.brilho, self.onda)
+
     def update(self, gpio: GpioState) -> bool:
         level = gpio.level(self.p.gpio)
         driven = gpio.is_output(self.p.gpio)
+        onda = gpio.onda(self.p.gpio) if driven and self.p.ativo in ("alto", "baixo") else None
+        if onda is not None:
+            return self._pwm(onda)
+        tinha, self.onda, self.brilho = bool(self.onda), "", 1.0
+        return self._nivel(level, driven) or tinha
+
+    def _nivel(self, level: int, driven: bool) -> bool:
         if self.p.ativo == "circuito":  # decidido pela solução DC em cada passo (`circuito`)
             return False
         if self.p.ativo in ("sempre", "nunca"):  # decidido pelo modelo elétrico
@@ -159,7 +185,8 @@ class OutputModel:
             "cor": self.p.detalhes.get("cor", "vermelho"),
             "aceso": self.ativo,
             "transicoes": self.transicoes,
-            "texto": "não funciona" if avaria else (on_txt if self.ativo else off_txt),
+            "texto": "não funciona" if avaria else (on_txt if self.ativo else off_txt) + (f" · {self.onda}" if self.onda else ""),
+            "brilho": self.brilho if self.ativo else 0.0,
             "avaria": avaria,
             "modo": self.p.ativo,
             "eletrico": self.p.detalhes.get("eletrico"),
@@ -685,6 +712,17 @@ class _EstadoBancada:
     def level(self, gpio: int) -> int:
         return 1 if self.niveis.get(gpio) == "1" else 0
 
+    valor = level
+
+    def onda(self, gpio: int) -> None:
+        return None
+
+    def nivel(self, gpio: int) -> str:
+        return self.niveis.get(gpio, "z")
+
+    def sem_modelo(self, gpio: int) -> None:
+        return None
+
     def is_output(self, gpio: int) -> bool:
         return self.niveis.get(gpio, "z") != "z"
 
@@ -764,6 +802,7 @@ class Simulacao:
         self._lock = threading.Lock()
         self.osc = osciloscopio.Registo()  # flancos de cada GPIO, para o osciloscópio
         self.energia = None  # último energia.Estado
+        self._sem_modelo: set[int] = set()  # pinos de periféricos que não se simulam, já avisados
         self._brownout = False  # o chip está em reset por falta de tensão (ou com o EN à massa)
         self.houve_brownout = False
         self._a_ligar = False  # no `start`, antes de o firmware correr: os avisos saem depois
@@ -870,12 +909,23 @@ class Simulacao:
     def _on_gpio(self, state: GpioState, gpio: int, level: int) -> None:
         if self.ambiente.alimentacao:
             return
-        self.osc.registar(osciloscopio.gpio(gpio), level if state.is_output(gpio) else None, self.tempo())
+        self.osc.registar(osciloscopio.gpio(gpio), state.valor(gpio) if state.is_output(gpio) else None, self.tempo())
+        self._avisar_sem_modelo(state, gpio)
         if state.is_output(gpio):
             self._circuito_sujo = True  # uma saída mudou: as entradas que dela dependem também
         for m in self.models:
             if m.p.gpio == gpio and not self._do_ngspice(m) and m.update(state):
                 self._emit("periferico", m.card())
+
+    def _avisar_sem_modelo(self, state: GpioState, gpio: int) -> None:
+        """Um pino ligado a um periférico que não se simula fica parado: dizê-lo uma vez."""
+        nome = state.sem_modelo(gpio)
+        placa = getattr(self.ambiente, "dc", None)
+        if not nome or gpio in self._sem_modelo or not state.is_output(gpio) or (placa is not None and gpio not in placa.gpio_net):
+            return
+        self._sem_modelo.add(gpio)
+        self._emit("sistema", {"estado": "periférico sem modelo", "aviso": True,
+                               "motivo": f"o firmware usa o {nome} no GPIO{gpio}, que o pcbsim não simula: o pino fica parado"})
 
     # --- controlo --------------------------------------------------------
     def start(self) -> None:
@@ -1278,17 +1328,17 @@ class Simulacao:
         return versao
 
     def niveis_gpio(self) -> dict[int, str]:
-        """Nível de cada GPIO como o modelo de energia o quer: "0", "1" ou "z" (entrada)."""
+        """Nível de cada GPIO como o modelo de energia o quer: "0", "1", "z" (entrada) ou a fração do PWM ("0.25")."""
         st = self.runner.tracker.state
         en = self.ambiente.energia
-        return {g: (str(st.level(g)) if st.is_output(g) else "z") for g in (en.consumo_gpio if en else {})}
+        return {g: st.nivel(g) for g in (en.consumo_gpio if en else {})}
 
     def niveis_todos(self) -> dict[int, str]:
         """Nível de todos os GPIOs ligados na placa: "0", "1" ou "z" (entrada ou ainda não configurado)."""
         placa = getattr(self.ambiente, "dc", None)
         st = self.runner.tracker.state
         gpios = set(placa.gpio_net) if placa is not None else set()
-        return {g: (str(st.level(g)) if st.is_output(g) else "z") for g in gpios}
+        return {g: st.nivel(g) for g in gpios}
 
     def solucao_dc(self, cargas: dict[str, tuple[float, float]] | None = None):
         """Tensões e correntes da placa inteira agora (dc.Solucao), ou None sem placa. Com `cargas` (net ->
