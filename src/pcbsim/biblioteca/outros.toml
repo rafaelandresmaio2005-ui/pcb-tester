@@ -3,8 +3,9 @@ id = "botao"
 tipo = "botao"
 descricao = "Botão de pressão (aberto; fechado quando premido)"
 prioridade = 20
-reconhecer.lib = ["SW_Push", "SW_SPST", "Button", "SW_SKQG", "TACT"]
-reconhecer.valor = ["SKQG", "T1107", "TACT", "SW_Push", "B3F", "TS-"]
+# "TACT" só como palavra: "Contactor" é um conector ou uma carga, não um botão.
+reconhecer.lib = ["SW_Push", "SW_SPST", "Button", "SW_SKQG", "(?<![A-Z])TACT"]
+reconhecer.valor = ["SKQG", "T1107", "(?<![A-Z])TACT", "SW_Push", "^B3F", "^TS-"]
 
 [[peca]]
 id = "interruptor"
@@ -12,7 +13,7 @@ tipo = "interruptor"
 descricao = "Interruptor de duas posições (deslizante, alavanca, DIP, basculante): fica onde o puseram"
 prioridade = 21
 reconhecer.lib = ["SW_Slide", "SW_DIP", "SW_Toggle", "SW_Lever", "SW_Rocker", "Switch_Toggle"]
-reconhecer.valor = ["SS-?12", "MSS22", "Toggle", "Rocker"]
+reconhecer.valor = ["SS-?[1-4][1-4][DEFGL]\\d", "SS-?12", "MSS22", "Toggle", "Rocker"]
 
 [[peca]]
 id = "CH340"

@@ -55,7 +55,8 @@ id = "schottky"
 tipo = "diodo"
 descricao = "Díodo Schottky (1N5817-9, SS1x, SS3x, 1N582x, BAT54)"
 prioridade = 90
-reconhecer.valor = ["1N581[789]", "1N582[0-2]", "SS[1-3]\\d", "B5819", "BAT54", "\\bSB\\d"]
+# SS12, SS14, SS34A... mas não SS12D00 ou SS22F02, que são interruptores deslizantes.
+reconhecer.valor = ["1N581[789]", "1N582[0-2]", "SS[1-3]\\d(?![DEFGL]\\d)", "B5819", "BAT54", "\\bSB\\d"]
 reconhecer.lib = ["Schottky"]
 pinos = { anodo = ["A", "2"], catodo = ["K", "1"] }
 eletrico = { vf_v = 0.3, if_a = 0.1, if_max_a = 1.0, n = 1.5 }

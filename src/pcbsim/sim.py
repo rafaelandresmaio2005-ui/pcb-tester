@@ -58,6 +58,7 @@ TEXTOS = {
     "rele": ("ligado", "desligado"),
     "carga": ("COM–NO fechado", "COM–NC fechado"),
     "sinal": ("nível alto", "nível baixo"),
+    "low-side": ("conduz (carga à massa)", "aberta"),
 }
 
 
@@ -69,6 +70,16 @@ class OutputModel:
     ativo: bool = False
     transicoes: int = 0
 
+    @property
+    def low_side(self) -> bool:
+        """Saída que puxa à massa uma carga de fora da placa (ex.: a bobina de um contactor)."""
+        return self.p.detalhes.get("saida") == "low-side"
+
+    @property
+    def solto(self) -> bool:
+        """Ligado com o pino do MCU solto: antes de o firmware o pôr como saída e em reset."""
+        return bool((self.p.detalhes.get("eletrico") or {}).get("solto"))
+
     def update(self, gpio: GpioState) -> bool:
         level = gpio.level(self.p.gpio)
         driven = gpio.is_output(self.p.gpio)
@@ -76,10 +87,12 @@ class OutputModel:
             return False
         if self.p.ativo in ("sempre", "nunca"):  # decidido pelo modelo elétrico
             on = self.p.ativo == "sempre"
-        elif self.p.tipo == "sinal":
+        elif self.p.tipo == "sinal" and not self.low_side:
             on = driven and level == 1
+        elif not driven:  # pino solto: o que o circuito faz sem o MCU (ex.: um pull-up na base)
+            on = self.solto
         else:
-            on = driven and (level == 1 if self.p.ativo == "alto" else level == 0)
+            on = level == (1 if self.p.ativo == "alto" else 0)
         if on != self.ativo:
             self.ativo = on
             self.transicoes += 1
@@ -123,7 +136,7 @@ class OutputModel:
         return False
 
     def card(self) -> dict:
-        on_txt, off_txt = TEXTOS.get(self.p.tipo, ("ligado", "desligado"))
+        on_txt, off_txt = TEXTOS.get("low-side" if self.low_side else self.p.tipo, ("ligado", "desligado"))
         avaria = self.p.detalhes.get("avaria", "")
         return {
             "tipo": self.p.tipo,
@@ -691,7 +704,9 @@ def make_model(p: Periferico):
         return OutputModel(p)
     if p.gpio < 0:  # ex.: LED de alimentação, aceso enquanto a placa tem energia
         return OutputModel(p, ativo=p.ativo != "nunca")
-    return OutputModel(p, ativo=p.ativo == "sempre")
+    m = OutputModel(p)
+    m.ativo = p.ativo == "sempre" or (p.ativo in ("alto", "baixo") and m.solto)  # o pino ainda está solto
+    return m
 
 
 @dataclass

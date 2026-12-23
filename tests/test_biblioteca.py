@@ -136,3 +136,19 @@ def test_blink():
 @pytest.mark.parametrize("texto, valor", [("330k 1%", 330e3), ("3.32k 0.1%", 3320), ("2k 100W TO-247", 2000), ("100nF 50V X7R", 1e-7), ("60.4 1%", 60.4)])
 def test_valor_com_tolerancia_e_tensao(texto, valor):
     assert B.valor_si(texto) == pytest.approx(valor)
+
+
+@pytest.mark.parametrize("ref, valor, lib, tipo", [
+    ("J3", "Contactor", "Connector:Conn_01x02", "conector"),
+    ("J4", "CONTACTOS AUX", "Connector:Conn_01x04", "conector"),
+    ("SW1", "Tactile 6x6", "", "botao"),
+    ("SW2", "TACT_SWITCH", "", "botao"),
+    ("SW3", "SS12D00G4", "", "interruptor"),
+    ("SW4", "SS-12F44", "", "interruptor"),
+    ("D4", "SS14", "", "diodo"),
+    ("D5", "SS34A", "", "diodo"),
+    ("D6", "SS12", "", "diodo"),
+])
+def test_o_nome_nao_engana_o_tipo(ref, valor, lib, tipo):
+    """«ConTACTor» não é um botão nem um interruptor SS12D00 um díodo Schottky (SS12)."""
+    assert B.default().tipo(Component(ref, valor, lib)) == tipo

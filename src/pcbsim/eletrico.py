@@ -621,13 +621,16 @@ def _elements(comp, r: Reconhecido, pior: bool) -> list:
 
 # --- análise ---------------------------------------------------------------------
 
+# Carga de teste numa saída low-side: a bobina está fora da placa e a tensão dela não se sabe;
+# chega para ver se o transístor a puxa à massa.
+V_CARGA_EXT, R_CARGA_EXT = 12.0, 1000.0
 
 @dataclass
 class Resultado:
     rails: dict[str, float]
     avisos: list[Aviso]
-    # estado por GPIO e nível: {gpio: {0: {ref: {...}}, 1: {...}}}
-    estados: dict[int, dict[int, dict[str, dict]]] = field(default_factory=dict)
+    # estado por GPIO e nível: {gpio: {0: {ref: {...}}, 1: {...}, "z": {...}}} ("z" = pino solto)
+    estados: dict[int, dict[int | str, dict[str, dict]]] = field(default_factory=dict)
     sempre: dict[str, dict] = field(default_factory=dict)  # periféricos sem GPIO (LED de alimentação)
     # consumo por GPIO e nível ("0", "1", "z" = entrada/solto): {rail: A}, e "_gpio" = A que o pino dá
     consumo: dict[int, dict[str, dict[str, float]]] = field(default_factory=dict)
@@ -653,6 +656,20 @@ def _state_of(circ: Circuito, ctx: _Ctx) -> dict[str, dict]:
         ic, ib = q.correntes(ctx)
         vce = abs(ctx.v(q.c) - ctx.v(q.e))
         out[ref] = {"ic_a": abs(ic), "ib_a": abs(ib), "vce": vce}
+    return out
+
+
+def _saidas_low_side(nl: Netlist, amb: Ambiente, g: int, rails: dict[str, float]) -> dict[str, str]:
+    """Saídas do GPIO `g` que puxam à massa uma carga de fora da placa (ex.: a bobina de um
+    contactor): ref do periférico -> net do pino do conector."""
+    out = {}
+    for p in amb.perifericos:
+        if p.gpio != g or p.detalhes.get("saida") != "low-side" or p.detalhes.get("avaria"):
+            continue
+        ref, _, num = p.conector.partition(".")
+        pino = nl.components[ref].pins.get(num) if ref in nl.components else None
+        if pino is not None and pino.net and pino.net not in rails:
+            out[p.ref] = pino.net
     return out
 
 
@@ -684,22 +701,23 @@ def analyse(nl: Netlist, bib: Biblioteca, amb: Ambiente) -> Resultado:
         net = gpio_net.get(g)
         if not net:
             continue
-        est: dict[int, dict[str, dict]] = {}
+        est: dict[int | str, dict[str, dict]] = {}
+        saidas = _saidas_low_side(nl, amb, g, rails)
         for pior in (False, True):
-            circ = _build(nl, bib, [net], rails, mcu_ref, pior)
+            circ = _build(nl, bib, [net, *saidas.values()], rails, mcu_ref, pior)
             circ.gpio = g
+            cargas = [Source(f"carga:{ref}", n, V_CARGA_EXT, R_CARGA_EXT) for ref, n in saidas.items()]
             guess = None
-            for nivel in (0, 1):
-                src = Source(f"GPIO{g}", net, drive["v"] * nivel, drive["r"])
-                ctx, ok = solve(circ.elementos + [src], circ.nos, rails, guess)
+            for nivel in (0, 1, "z"):  # "z": o pino solto (entrada, ou o chip em reset)
+                src = Source(f"GPIO{g}", net, drive["v"] * nivel, drive["r"]) if nivel != "z" else None
+                ctx, ok = solve(circ.elementos + cargas + ([src] if src else []), circ.nos, rails, guess)
                 st = _state_of(circ, ctx)
-                st[f"GPIO{g}"] = {"i_a": src.corrente(ctx), "convergiu": ok}
+                for c in cargas:  # saída low-side: o transístor puxa a carga à massa?
+                    st[c.ref.removeprefix("carga:")] = {"conduz": ctx.v(c.net) < V_CARGA_EXT / 2, "v_saida": ctx.v(c.net)}
+                i_pino = src.corrente(ctx) if src else 0.0
+                st[f"GPIO{g}"] = {"i_a": i_pino, "convergiu": ok}
                 if not pior:
-                    res.consumo.setdefault(g, {})[str(nivel)] = {**correntes_rails(circ.elementos, ctx), "_gpio": src.corrente(ctx)}
-                    if nivel == 1:  # pino em entrada (sem fonte): só os rails
-                        cz, _ = solve(circ.elementos, circ.nos, rails, guess)
-                        res.consumo[g]["z"] = {**correntes_rails(circ.elementos, cz), "_gpio": 0.0}
-                if not pior:
+                    res.consumo.setdefault(g, {})[str(nivel)] = {**correntes_rails(circ.elementos, ctx), "_gpio": i_pino}
                     est[nivel] = st
                 else:
                     for ref, d in st.items():
@@ -803,14 +821,18 @@ def apply(amb: Ambiente, nl: Netlist, bib: Biblioteca, res: Resultado) -> None:
             continue
         est = res.estados[p.gpio]
         alvo = p.detalhes.get("rele") if p.tipo == "carga" else p.ref
+        low_side = p.detalhes.get("saida") == "low-side"
         comp = nl.components.get(alvo)
         r = bib.identificar(comp) if comp is not None else None
-        if r is None or alvo not in est[0]:
+        if alvo not in est[0] or (r is None and not low_side):
             continue
         on, on_pior, info = {}, {}, {}
-        for nivel in (0, 1):
+        for nivel in (0, 1, "z"):
             d = est[nivel][alvo]
-            if r.tipo == "rele":
+            if low_side:
+                on[nivel], on_pior[nivel] = d["conduz"], d.get("pior", d)["conduz"]
+                info[nivel] = {"v_saida": round(d["v_saida"], 2)}
+            elif r.tipo == "rele":
                 e = r.peca.eletrico
                 vnom = e.get("v_bobina_v", 5.0)
                 on[nivel] = d["v_bobina"] >= e.get("operar", 0.75) * vnom
@@ -825,13 +847,25 @@ def apply(amb: Ambiente, nl: Netlist, bib: Biblioteca, res: Resultado) -> None:
             novo = "sempre" if on[0] else "nunca"
         else:
             novo = "alto" if on[1] else "baixo"
-        p.detalhes["eletrico"] = {"0": info[0], "1": info[1]}
+        # "solto": ligado com o pino solto. É o que se vê até o firmware o pôr como saída.
+        p.detalhes["eletrico"] = {str(n): info[n] for n in info} | {"solto": on["z"]}
+        if low_side:
+            _avisos_low_side(p, novo, on["z"], avisos)
+            p.ativo = novo
+            continue
         if novo != p.ativo and p.tipo != "carga":
             if novo == "nunca":
                 msg = _never_msg(p, r, est, info)
                 avisos.append(Aviso("erro", msg, [p.ref], "eletrico"))
             elif novo == "sempre":
                 avisos.append(Aviso("erro", f"{p.ref} fica sempre ligado, qualquer que seja o nível do GPIO{p.gpio}.", [p.ref], "eletrico"))
+        if on["z"] and novo in ("alto", "baixo") and p.tipo != "carga":
+            rele = r.tipo == "rele"
+            avisos.append(Aviso("aviso" if rele else "info",
+                                f"{p.ref} {'fecha' if rele else 'acende'} com o GPIO{p.gpio} solto: está ligado desde que a placa "
+                                "arranca até o firmware pôr o pino como saída, e com o chip em reset."
+                                + (" Se não é de propósito, falta uma resistência que o mantenha desligado." if rele else ""),
+                                [p.ref], "eletrico"))
         p.ativo = novo
         # Pior caso (peças no limite da datasheet): continua a comutar?
         if novo in ("alto", "baixo") and p.tipo != "carga":
@@ -867,6 +901,21 @@ def apply(amb: Ambiente, nl: Netlist, bib: Biblioteca, res: Resultado) -> None:
                 if imax and d["ic_a"] > imax:
                     vistos.add(ref)
                     avisos.append(Aviso("erro", f"{ref}: corrente de coletor {_fmt_ma(d['ic_a'])}, acima do máximo ({_fmt_ma(imax)}).", [comp.ref], "eletrico"))
+
+
+def _avisos_low_side(p, novo: str, solto: bool, avisos: list[Aviso]) -> None:
+    """Saída para uma carga de fora (contactor, bobina): o transístor puxa-a mesmo à massa?"""
+    nome = f"{p.ref} ({p.detalhes.get('nome', '')}, {p.detalhes.get('driver', 'transístor')})"
+    if novo == "nunca":
+        avisos.append(Aviso("erro", f"{nome}: a saída nunca puxa a carga à massa, qualquer que seja o nível do GPIO{p.gpio}. "
+                            "Confirma a ligação do transístor à massa e à porta ou base.", [p.ref.split(".")[0]], "eletrico"))
+    elif novo == "sempre":
+        avisos.append(Aviso("erro", f"{nome}: a saída fica sempre a conduzir, qualquer que seja o nível do GPIO{p.gpio}.",
+                            [p.ref.split(".")[0]], "eletrico"))
+    elif solto:
+        avisos.append(Aviso("aviso", f"{nome}: a saída conduz com o GPIO{p.gpio} solto; a carga liga-se logo que a placa arranca, antes "
+                            "do firmware, e com o chip em reset. Se não é de propósito, falta uma resistência que mantenha o "
+                            "transístor cortado.", [p.ref.split(".")[0]], "eletrico"))
 
 
 def _never_msg(p, r, est, info) -> str:
