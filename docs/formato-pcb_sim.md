@@ -66,6 +66,14 @@ origem = "manual"
 premido = false
 ```
 
+Uma `pasta` ou uma `flash` que não existem são um **erro**: o pcbsim não corre outro
+firmware nem simula a placa sem firmware sem o dizer. Sem a tabela `[firmware]`, procura-o
+em `firmware/`, na pasta do projeto e nas pastas dentro dela.
+
+Com o projeto aberto no **Preparar**, o pcbsim volta a ler o `.pcb_sim`, o esquemático e a
+PCB quando mudam no disco (gravados no KiCad ou pela IA). A simular só avisa: a versão nova
+entra ao voltar ao Preparar ou ao **Reiniciar**.
+
 ## `[[externo]]`: o que está ligado aos conectores
 
 Sem nenhum `[[externo]]`, o pcbsim usa o que encontra sozinho na placa. Com eles:
@@ -102,7 +110,7 @@ Sem nenhum `[[externo]]`, o pcbsim usa o que encontra sozinho na placa. Com eles
 | `analogico` | `tensao_v` (tensão ao arrancar), `tensao_max_v` (máximo do cursor, 3,3 por omissão). |
 | `ecra` | `endereco` (0x3C por omissão); `sda`/`scl` (pinos, se o nome do pino ou da net não disser SDA/SCL). |
 | `sensor` | `endereco` (0x44), `temperatura_c`, `humidade` (%), `sda`/`scl`. |
-| `can` | `periodicos`: mensagens que o nó envia, `["100#01@50"]` (ID e dados em hexadecimal, período em ms). Só no ESP32-S3. |
+| `can` | `periodicos`: mensagens que o nó envia, `["100#01@50"]` (ID e dados em hexadecimal, período em ms; um ID de 29 bits leva um `x` antes: `x1ABCDEF0#01@100`). Uma mensagem mal escrita é um erro e não se envia. Só no ESP32-S3. |
 | `pre_carga` | Sistema de tração (ver abaixo). Só no ESP32-S3. |
 
 ### Fichas do catálogo (`predefinicao`)
@@ -246,7 +254,8 @@ eletrico = { v_bobina_v = 24.0, r_bobina_ohm = 1440, operar = 0.75 }
   firmware lê fica `entrada`, um `analogRead` fica `analogico`; os outros ficam
   `sinal` (saída). Ver o que o firmware faz com cada GPIO: ferramenta MCP
   `pinos_firmware`.
-* Com várias entradas de alimentação, só a de tensão mais alta fica ligada; as
+* Com várias entradas de alimentação, ficam ligadas a de tensão mais alta e as que
+  alimentam o que ela não alimenta (24 V para os relés e 5 V à parte para o MCU); as
   outras ficam com `ligado = false`, para se ligarem na janela.
 
 A validação pelo MCP (`validar_pcb_sim`, `escrever_pcb_sim`, `ler_pcb_sim`) junta

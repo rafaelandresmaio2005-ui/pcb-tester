@@ -9,7 +9,8 @@ A vista 3D usa, para cada componente, o primeiro modelo que encontrar por esta o
    1. na pasta do projeto (`${KIPRJMOD}`) ou na variável de ambiente com o mesmo nome;
    2. na instalação do KiCad (ou nas variáveis `KICADn_3DMODEL_DIR`);
    3. na cache `~/.pcbsim/modelos3d`;
-   4. na biblioteca oficial do KiCad (só STEP), descarregada uma vez para a cache.
+   4. na biblioteca oficial do KiCad (só STEP), descarregada uma vez para a cache. Se a
+      rede falhar, volta a tentar ao fim de 5 minutos.
 3. Sem modelo, a peça fica com uma **forma simples** gerada pelo tipo (resistência,
    condensador, CI, conector...), com o tamanho do footprint.
 

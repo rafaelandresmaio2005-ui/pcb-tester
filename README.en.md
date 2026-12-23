@@ -45,6 +45,7 @@ simulation runs without it.
 | GPIO outputs | yes | yes |
 | GPIO inputs (buttons, switches, reset) | yes¹ | yes¹ |
 | GPIO interrupts (`attachInterrupt`) | yes¹ | yes¹ |
+| PWM (LEDC: `ledcWrite`, `analogWrite`) | yes¹ | yes¹ |
 | ADC (`analogRead`, RTC mode) | yes¹ | yes¹, with eFuse calibration |
 | I2C: SSD1306 display and SHT3x sensor | yes¹ | yes¹ (I2C0) |
 | SPI: isolated AMC131M03 ADC on GP-SPI2 | no | yes¹ |
