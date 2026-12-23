@@ -104,7 +104,16 @@ class CoSim:
         self.sondas.append(chave)
         self._indices = None  # refazer o mapa na próxima chamada
         if self._p is not None:
-            self._k_sonda[chave] = self._p.ponte_sonda(no.encode())
+            self._ponte_sonda(chave)
+
+    def _ponte_sonda(self, chave: str) -> None:
+        k = self._k_sonda[chave] = self._p.ponte_sonda(self._no_de[chave].encode())
+        if k < 0:
+            raise ErroSpice(f"sinais a mais para o circuito no tempo ({len(self.sondas)})")
+
+    def _ponte_fonte(self, nome: str, valor: float) -> None:
+        if self._p.ponte_fonte(nome.encode(), valor) < 0:
+            raise ErroSpice(f"fontes a mais para o circuito no tempo ({len(self.valores)})")
 
     def fonte(self, nome: str, valor: float) -> None:
         nome, valor = nome.lower(), float(valor)
@@ -112,7 +121,7 @@ class CoSim:
             self._fino_ate = max(self._fino_ate, self._limite + JANELA_FINA_S)
         self.valores[nome] = valor
         if self._p is not None:
-            self._p.ponte_fonte(nome.encode(), valor)
+            self._ponte_fonte(nome, valor)
 
     def pino(self, gpio: int, nivel: str | int | None, v_io: float = 3.3) -> None:
         """Nível de um GPIO: "0"/"1" (saída), "0.25" (PWM: a tensão média) ou "z"/None (entrada: o pino solta-se)."""
@@ -176,9 +185,9 @@ class CoSim:
                 p.ponte_iniciar(self.passo_max_s, JANELA_FINA_S, DESLIGADO_V, self.max_amostras)
                 self._p = p
                 for nome, v in self.valores.items():
-                    p.ponte_fonte(nome.encode(), v)
+                    self._ponte_fonte(nome, v)
                 for net in self.sondas:
-                    self._k_sonda[net] = p.ponte_sonda(self._no_de[net].encode())
+                    self._ponte_sonda(net)
             sp._cmd("bg_run")
             if not self._esperar_chegada(timeout):
                 raise ErroSpice("o ngspice não calculou o ponto de funcionamento a tempo")

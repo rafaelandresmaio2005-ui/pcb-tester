@@ -21,8 +21,8 @@
 #include <sys/time.h>
 #include <time.h>
 
-#define MAX_FONTES 256
-#define MAX_SONDAS 32
+#define MAX_FONTES 2048
+#define MAX_SONDAS 1024
 #define MAX_NOME 128
 
 /* Estruturas da libngspice (sharedspice.h). */
@@ -113,7 +113,7 @@ static int achar_fonte(const char *nome) {
     return -1;
 }
 
-/* Muda o valor de uma fonte (cria-a se for nova). Devolve 1 se mudou. */
+/* Muda o valor de uma fonte (cria-a se for nova). Devolve 1 se mudou, -1 se já não cabe. */
 int ponte_fonte(const char *nome, double valor) {
     pthread_mutex_lock(&P.m);
     int k = achar_fonte(nome), mudou = 0;
@@ -130,7 +130,7 @@ int ponte_fonte(const char *nome, double valor) {
         if (mudou && P.fino_ate < P.limite + P.janela_fina) P.fino_ate = P.limite + P.janela_fina;
     }
     pthread_mutex_unlock(&P.m);
-    return mudou;
+    return k < 0 ? -1 : mudou;
 }
 
 int ponte_sonda(const char *no) {

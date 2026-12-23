@@ -37,10 +37,10 @@ R_IMPOE_OHM = 100e3
 CIRCUITO_MIN_S = 0.005  # com as saídas a mudar, o circuito resolve-se no máximo a cada 5 ms (virtuais)
 R_FONTE_EXTERNA_OHM = 100.0  # sinal, potenciómetro ou fonte num conector
 COSIM_SEM_PEDIDO_S = 3.0  # a co-simulação com o ngspice para se a janela deixar de pedir canais analógicos
-# Placa sem MCU com o circuito no tempo (ngspice sempre a correr): sondas dos LEDs e das bobinas
-# dos relés (a ponte em C tem 32; ficam algumas para as pontas do osciloscópio) e amostras
-# guardadas por sonda entre duas leituras (lê-se em cada passo).
-TEMPO_MAX_SONDAS = 24
+# Placa sem MCU com o circuito no tempo (ngspice sempre a correr): sondas dos LEDs, das bobinas dos relés e
+# dos pinos (a ponte em C tem 1024; ficam algumas para as pontas do osciloscópio) e amostras guardadas por
+# sonda entre duas leituras (lê-se em cada passo). O que não couber segue a solução DC, com um aviso.
+TEMPO_MAX_SONDAS = 960
 TEMPO_MAX_AMOSTRAS = 50_000
 # Avisos da comparação do cobre com o esquemático (cobre.verify e cobre.environment)
 TIPOS_COBRE = ("aberto", "curto", "falta", "solto", "diferente", "avaria", "zona")
@@ -833,6 +833,9 @@ class Simulacao:
         self._cosim_quer: set[str] = set()  # nets pedidas
         self._cosim_pedido = 0.0  # quando foi o último pedido (relógio do Mac)
         self._cosim_erro = ""
+        self._cosim_erro_nets: set[str] = set()  # as pontas que se pediam quando o ngspice falhou
+        self._dc_sem_solucao = False  # a solução DC deste estado não convergiu (já se disse)
+        self._falhas: set[str] = set()  # partes da simulação que já falharam (dizem-se uma vez)
         # Com True, o ngspice calcula o passo k no fio dele enquanto o QEMU corre o passo k+1
         # (dois núcleos): mais rápido, mas as tensões do circuito chegam ao firmware um passo
         # do relógio mais tarde. Desligado por omissão para não perder precisão (`--spice-paralelo`).
@@ -989,8 +992,16 @@ class Simulacao:
                 placa.reles = dict.fromkeys(placa.reles, False)
                 self._i_circuito = placa.consumo(en.arrancar(placa, self.niveis_todos(), self.fechados(), self.externas()))
             self.passo_energia(0)
-        except Exception:  # noqa: BLE001 — a energia é informativa: nunca para a simulação
-            pass
+        except Exception as e:  # noqa: BLE001 — a energia é informativa: nunca para a simulação
+            self._falhou("a energia", e)
+
+    def _falhou(self, parte: str, erro: Exception) -> None:
+        """Uma parte da simulação falhou e o resto continua: dizê-lo uma vez (menos com o QEMU a fechar)."""
+        if self._parar or parte in self._falhas or self._iniciada and not self.runner.running():
+            return
+        self._falhas.add(parte)
+        self._emit("sistema", {"estado": "erro na simulação", "aviso": True,
+                               "motivo": f"{parte} falhou e pode estar errada daqui para a frente ({type(erro).__name__}: {erro})"})
 
     def _em_reset(self, motivo: str) -> None:
         """O chip fica parado: sem tensão, ou com o EN à massa."""
@@ -1106,9 +1117,10 @@ class Simulacao:
                     t_c = time.perf_counter()
                     self._passo_cosim(agora)
                     t_cosim = time.perf_counter() - t_c
-            except Exception:  # noqa: BLE001 — o QEMU a fechar; um modelo não pode parar a simulação
+            except Exception as e:  # noqa: BLE001 — o QEMU a fechar; um modelo não pode parar a simulação
                 if not r.running():
                     break
+                self._falhou("um passo dos modelos da placa", e)
             pf["modelos"] += time.perf_counter() - t_qemu - t_cosim
             pf["cosim"] += t_cosim
             pf["passos"] += 1
@@ -1242,8 +1254,8 @@ class Simulacao:
             agora = time.monotonic()
             try:
                 self._passo_tracao(agora - antes)
-            except Exception:  # noqa: BLE001 — o QEMU a fechar
-                pass
+            except Exception as e:  # noqa: BLE001 — pode ser só o QEMU a fechar
+                self._falhou("o sistema de tração", e)
             antes = agora
 
     def _ver_can(self) -> None:
@@ -1469,8 +1481,16 @@ class Simulacao:
             sol = self._comandar_alimentacao(sol)
             cargas = self._cargas_das_saidas()
             com_cargas = self.solucao_dc(cargas) if cargas else sol
-        except Exception:  # noqa: BLE001 — um circuito que não converge não para a simulação
+        except Exception as e:  # noqa: BLE001 — o circuito não para a simulação
+            self._falhou("a solução DC do circuito", e)
             return
+        if not sol.convergiu:  # não se sabe o que a placa faz neste estado: fica tudo como estava
+            if not self._dc_sem_solucao:
+                self._dc_sem_solucao = True
+                self._emit("sistema", {"estado": "circuito", "aviso": True, "motivo":
+                                       "a solução DC não convergiu neste estado da placa: os LEDs, relés e tensões do circuito ficam como estavam"})
+            return
+        self._dc_sem_solucao = False
         self._ultima_sol = sol
         for m in self.models:
             if isinstance(m, OutputModel) and not self._do_ngspice(m) and m.circuito(com_cargas if m.saida else sol):
@@ -1491,8 +1511,8 @@ class Simulacao:
             self._i_circuito = dict(i_rails)
             try:  # a fonte mostra logo a corrente nova (e as baterias gastam por ela)
                 self.passo_energia(0)
-            except Exception:  # noqa: BLE001 — a energia é informativa
-                pass
+            except Exception as e:  # noqa: BLE001 — a energia é informativa
+                self._falhou("a energia", e)
 
     def _aplicar_entradas(self, sol, tensoes_cosim=None) -> None:
         mudou_n, mudou_v = self._entradas_do_circuito(sol, tensoes_cosim)
@@ -1550,6 +1570,8 @@ class Simulacao:
         conhecidas = {n.lstrip("/"): n for n in self.nets_analogicas()}
         quer = {conhecidas[n.lstrip("/")] for n in nets if n.lstrip("/") in conhecidas}
         with self._lock:
+            if self.cosim is None and time.monotonic() - self._cosim_pedido > COSIM_SEM_PEDIDO_S:
+                self._cosim_erro = ""  # o osciloscópio esteve fechado: tentar outra vez
             self._cosim_quer = quer
             self._cosim_pedido = time.monotonic()
         return self.estado_analogico()
@@ -1596,6 +1618,9 @@ class Simulacao:
         if not self._tempo_spice and self.cosim is not None and self.cosim.ns.recorte is not None and not self._cosim_quer <= self.cosim.ns.recorte:
             self._parar_cosim()  # uma ponta nova fora do pedaço que se está a simular: recortar outra vez
         if self.cosim is None:
+            # Depois de uma falha, volta a tentar-se quando se pedem outras pontas ou se volta a abrir o osciloscópio.
+            if self._cosim_erro and self._cosim_quer != self._cosim_erro_nets:
+                self._cosim_erro = ""
             if not self._cosim_quer or self._cosim_erro or self.estado_analogico()["motivo"]:
                 return
             from . import cosim, netlist_spice
@@ -1616,7 +1641,7 @@ class Simulacao:
                 self._cosim_entradas(cs)
                 cs.iniciar()
             except Exception as e:  # noqa: BLE001 — sem ngspice ou netlist recusada: o resto continua
-                self._cosim_erro = str(e)
+                self._cosim_erro, self._cosim_erro_nets = str(e), set(self._cosim_quer)
                 self._emit("sistema", {"estado": "osciloscópio analógico", "motivo": self._cosim_erro, "aviso": True})
                 return
             self.cosim, self._cosim_t0 = cs, agora
@@ -1654,7 +1679,9 @@ class Simulacao:
         return True
 
     def _cosim_falhou(self, cs) -> None:
-        self._cosim_erro = cs.erro or "o ngspice parou"
+        if self._parar:  # foi o `stop` que o mandou parar
+            return
+        self._cosim_erro, self._cosim_erro_nets = cs.erro or "o ngspice parou", set(self._cosim_quer)
         self._parar_cosim()
         if self._tempo_spice:
             self._sem_tempo(self._cosim_erro)
@@ -1724,8 +1751,12 @@ class Simulacao:
             ns = self._netlist_tempo()
             cs = cosim.CoSim(ns, uic=True, max_amostras=TEMPO_MAX_AMOSTRAS)
             internas: dict[str, tuple] = {}
+            de_fora: list[str] = []
             for m in self.models:  # os pinos estão no fim: os LEDs e os relés têm as sondas primeiro
-                if not self._segue_ngspice(m) or len(internas) >= TEMPO_MAX_SONDAS:
+                if not self._segue_ngspice(m):
+                    continue
+                if len(internas) >= TEMPO_MAX_SONDAS:
+                    de_fora.append(m.p.ref)
                     continue
                 ref = m.p.ref
                 if isinstance(m, PinoModel):
@@ -1755,6 +1786,9 @@ class Simulacao:
             return False
         self._internas, self._tempo_ant = internas, {}
         self.cosim, self._cosim_t0 = cs, agora
+        if de_fora:
+            self._emit("sistema", {"estado": "circuito no tempo", "aviso": True,
+                                   "motivo": f"sinais a mais para o ngspice: {', '.join(de_fora)} seguem só a solução DC"})
         fora = sorted(r for r in ns.omitidos if placa.nl.components.get(r) is not None)
         if fora:
             self._emit("sistema", {"estado": "circuito no tempo", "aviso": True,
@@ -1912,8 +1946,8 @@ class Simulacao:
             try:
                 self.passo_energia(agora - antes)
                 self.passo_circuito()
-            except Exception:  # noqa: BLE001 — a energia é informativa: nunca para a simulação
-                pass
+            except Exception as e:  # noqa: BLE001 — a energia é informativa: nunca para a simulação
+                self._falhou("a energia", e)
             antes = agora
 
     def _marcar_entradas(self) -> None:
@@ -2002,8 +2036,8 @@ class Simulacao:
             en.em_reset = self._brownout  # a energia nova começa como o chip está
             try:  # já com a tensão nova: LED de alimentação, brownout
                 self.passo_energia(0)
-            except Exception:  # noqa: BLE001 — a energia é informativa: nunca para a simulação
-                pass
+            except Exception as e:  # noqa: BLE001 — a energia é informativa: nunca para a simulação
+                self._falhou("a energia", e)
         self._circuito_sujo = True
         self._marcar_entradas()
         if self.runner.running():

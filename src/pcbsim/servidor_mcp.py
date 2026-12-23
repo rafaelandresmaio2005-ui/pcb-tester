@@ -551,7 +551,7 @@ def t_guardar_ficha(a: dict) -> str:
             bib = biblioteca.Biblioteca.carregar(_pastas_biblioteca(cfg, sch), extras=cfg.pecas)
             usam = [c.ref for c in nl.components.values() if (r := bib.identificar(c)) and r.peca.id == f.id]
             if f.spice and usam:
-                linhas.append(_estado_spice(a["projeto"], usam))
+                linhas.append(_estado_spice(_caminho(a["projeto"]), usam))
             if any(p.get("id") == f.id for p in cfg.pecas):
                 linhas.append(f"O .pcb_sim tem uma [[peca]] com o id {f.id!r}, que ganha a esta: tira-a de lá com escrever_pcb_sim.")
         else:
@@ -618,7 +618,7 @@ def t_modelos_spice_em_falta(a: dict) -> str:
     """Peças que ficam fora da netlist SPICE (osciloscópio analógico) e o que é preciso para entrarem."""
     from .cli import spice_e_placa
 
-    ns, nl, bib = spice_e_placa(a["projeto"])
+    ns, nl, bib = spice_e_placa(_caminho(a["projeto"]))
     if not ns.omitidos:
         return "Todas as peças entram na netlist SPICE (com campos Sim.*, modelo do fabricante ou modelo pelo tipo)."
     blocos = []
@@ -831,7 +831,7 @@ def t_netlist_spice(a: dict) -> str:
     """Netlist SPICE da placa pelo cobre; com `analise`, o resultado do ngspice."""
     from .cli import spice_do_projeto
 
-    ns = spice_do_projeto(a["projeto"], _niveis(a), _interruptores(a))
+    ns = spice_do_projeto(_caminho(a["projeto"]), _niveis(a), _interruptores(a))
     partes = [ns.texto]
     if ns.omitidos:
         partes.append("Fora da simulação (precisam de modelo SPICE na ficha [peca.spice] ou de campos Sim.* no esquemático): "

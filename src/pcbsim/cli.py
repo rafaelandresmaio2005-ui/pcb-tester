@@ -99,8 +99,8 @@ def _print_ambiente(nl, amb, ver=None) -> None:
             try:
                 base, maxi = _consumo_do_circuito(amb)
                 resumo = amb.energia.resumo(base, maxi, "com os botões e interruptores fechados")
-            except Exception:  # noqa: BLE001 — a estimativa é informativa
-                pass
+            except Exception as e:  # noqa: BLE001 — a estimativa é informativa
+                print(f"  Energia: não consegui estimar o consumo com tudo ligado ({type(e).__name__}: {e})")
         for linha in resumo.splitlines():
             print(f"  Energia: {linha}")
     for a in amb.avisos:
@@ -343,6 +343,8 @@ def _montar(amb, usada, bib, sch: Path, pcb: Path | None, usar_cobre: bool, cfg)
     amb.energia = energia.construir(usada, bib, amb, res)
     amb.dc = dc.construir(usada, bib, amb, res.rails)
     eletrico.apply(amb, usada, bib, res)
+    if not amb.dc.resolver({}).convergiu:
+        amb.avisos.append(board.Aviso("aviso", "A solução DC da placa não convergiu: as tensões e as correntes do circuito podem estar erradas.", [], "eletrico"))
     if amb.mcu is not None:
         energia.juntar_circuito(amb.energia, amb.dc)
     if not amb.alimentacao:
@@ -360,8 +362,8 @@ def _montar(amb, usada, bib, sch: Path, pcb: Path | None, usar_cobre: bool, cfg)
     if not amb.alimentacao:
         try:
             res.avisos.extend(termica.avisos(_temperaturas_pior(amb), " (com todas as saídas ligadas)"))
-        except Exception:  # noqa: BLE001 — a térmica é informativa: nunca impede a simulação
-            pass
+        except Exception as e:  # noqa: BLE001 — a térmica é informativa: nunca impede a simulação
+            res.avisos.append(board.Aviso("aviso", f"Não consegui calcular as temperaturas ({type(e).__name__}: {e}).", [], "termica"))
     if not amb.alimentacao:
         res.avisos.extend(energia.avisos_estaticos(amb.energia))
     vistos = {a.mensagem for a in amb.avisos}

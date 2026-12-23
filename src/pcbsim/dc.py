@@ -510,7 +510,8 @@ class PlacaDC:
         for n, v in fixos.items():
             nets[n] = v
         rth.update({n: 0.0 for n in gpio_nets if n in fixos})
-        self._palpite.update({n: v for n, v in nets.items() if v is not None})
+        if ok_total:  # um palpite de uma solução que não convergiu estragava as seguintes
+            self._palpite.update({n: v for n, v in nets.items() if v is not None})
         ctx_global = _Ctx({}, {**{n: (v or 0.0) for n, v in nets.items()}}, [])
         comps = self._componentes(nets, ctx_global, fontes, energia)
         for el in contactos:  # corrente no botão/interruptor/contacto fechado

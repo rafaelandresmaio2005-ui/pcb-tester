@@ -327,8 +327,9 @@ pull request, em Linux, com Python 3.11 e 3.14.
   tempos com pouca margem podem variar entre corridas.
 - Com `--deterministico`, quando os dois núcleos do ESP32 estão ocupados cada um
   corre a cerca de metade da velocidade de um núcleo real de 240 MHz.
-- O modelo elétrico é só DC (correntes e tensões em regime estável), sem
-  transitórios nem sinais analógicos.
+- As correntes, a energia e a térmica usam a solução DC (regime estável). Os
+  transitórios e os sinais analógicos vêm do ngspice (osciloscópio analógico, e o
+  circuito das placas sem MCU ou sem firmware), só para as peças com modelo SPICE.
 - Só macOS (Apple Silicon); a app é assinada ad hoc (ver [docs/app-mac.md](docs/app-mac.md)).
 
 ## Energia: consumos, reguladores e baterias

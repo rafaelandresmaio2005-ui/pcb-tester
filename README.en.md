@@ -326,8 +326,9 @@ pull request on Linux with Python 3.11 and 3.14.
   clock: timing with little margin can vary between runs.
 - With `--deterministico`, when both ESP32 cores are busy, each runs at roughly
   half the speed of a real 240 MHz core.
-- The electrical model is DC only (steady-state current and voltage), without
-  transients or analog signals.
+- Currents, power and temperatures use the DC solution (steady state). Transients and
+  analog signals come from ngspice (analog oscilloscope, and the circuit of boards
+  without an MCU or without firmware), only for parts with a SPICE model.
 - macOS only (Apple Silicon); the app is ad hoc signed (see
   [docs/app-mac.md](docs/app-mac.md)).
 

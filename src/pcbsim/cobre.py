@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import sexpr as sx
-from .biblioteca import so_montadas
+from .biblioteca import e_conector, nao_montado, so_montadas
 from .kicad_pcb import _arc_points, _f, _layer, _net_name, _rot, _shape_polylines, _xy
 from .netlist import Component, Netlist, Pin
 from .nomes import e_massa
@@ -183,10 +183,10 @@ def _width(node) -> float:
     return _f(w)
 
 
-def _filled(node) -> bool:
+def _filled(node, omissao: bool = False) -> bool:
     fill = sx.child(node, "fill")
     if fill is None:
-        return False
+        return omissao
     v = fill[1] if len(fill) > 1 and isinstance(fill[1], str) else sx.value(fill, "type", "")
     return v in ("yes", "solid")
 
@@ -198,7 +198,7 @@ def _drawing_shapes(node, kind, tf) -> list:
     polys = [[tf(*p) for p in poly] for poly in _shape_polylines(node, kind)]
     out: list = []
     for poly in polys:
-        if len(poly) > 2 and (k in ("poly", "polygon") or _filled(node)):
+        if len(poly) > 2 and _filled(node, k in ("poly", "polygon")):
             out.append(Poly(poly))
         if w > 0 or not out:
             r = max(w / 2, 1e-3)
@@ -220,11 +220,62 @@ class Item:
     x: float = 0.0
     y: float = 0.0
     so_net: str | None = None  # zona por preencher: só liga ao que é da mesma net
+    so_placa: bool = False  # pad de uma peça que se pôs só na PCB ("not in schematic")
+    # Pads e vias com "remove unused layers": nestas camadas o anel só existe se algo da mesma net lá tocar;
+    # para o resto só lá está o furo.
+    sem_anel: frozenset = frozenset()
+    furo: object = None
     bbox: tuple = (0, 0, 0, 0)
 
     def __post_init__(self):
         bs = [f.bbox for f in self.formas]
         self.bbox = (min(b[0] for b in bs), min(b[1] for b in bs), max(b[2] for b in bs), max(b[3] for b in bs))
+
+
+def _contacto(a: Item, b: Item) -> bool:
+    """As formas de dois itens tocam-se nalguma camada em comum?"""
+    comuns = a.camadas & b.camadas
+    if not comuns:
+        return False
+    fa = [a.furo] if a.furo is not None and comuns <= a.sem_anel and a.net_ficheiro != b.net_ficheiro else a.formas
+    fb = [b.furo] if b.furo is not None and comuns <= b.sem_anel and a.net_ficheiro != b.net_ficheiro else b.formas
+    return any(_touch(s, t) for s in fa for t in fb)
+
+
+def _anel(node, camadas: frozenset, order, x, y, rot=0.0) -> dict:
+    """`sem_anel` e `furo` de um pad ou via com as camadas não usadas removidas."""
+    broca = sx.child(node, "drill")
+    if broca is None or not (sx.has_flag(node, "remove_unused_layers") or sx.has_flag(node, "remove_unused_layer")):
+        return {}
+    medidas = [_f(v) for v in broca[1:] if isinstance(v, str) and re.fullmatch(r"[\d.]+", v)]
+    if not medidas:
+        return {}
+    pontas = sorted((order.index(c) for c in camadas)) if sx.has_flag(node, "keep_end_layers") else []
+    fora = {order[pontas[0]], order[pontas[-1]]} if pontas else set()
+    return {"sem_anel": camadas - fora, "furo": _oval(x, y, medidas[0], medidas[-1], rot)}
+
+
+def _caixa_texto(t, tf) -> Poly | None:
+    """A caixa que um texto ocupa, aproximada pelo tamanho da letra (None se está escondido ou vazio)."""
+    texto = next((v for v in t[1:] if isinstance(v, str) and v not in ("reference", "value", "user", "locked")), "")
+    efeitos, at = sx.child(t, "effects"), sx.child(t, "at")
+    if not texto.strip() or at is None or sx.has_flag(t, "hide") or sx.value(t, "hide") == "yes" or efeitos is not None and (
+            sx.has_flag(efeitos, "hide") or sx.value(efeitos, "hide") == "yes"):
+        return None
+    fonte = sx.child(efeitos, "font") if efeitos is not None else None
+    tam = sx.child(fonte, "size") if fonte is not None else None
+    alt, larg = (_f(tam[1]), _f(tam[2])) if tam is not None and len(tam) > 2 else (1.0, 1.0)
+    just = sx.child(efeitos, "justify") if efeitos is not None else None
+    linhas = texto.replace("\\n", "\n").split("\n")
+    w, h = 0.9 * larg * max(map(len, linhas)), alt * (1.6 * len(linhas) - 0.6)
+    x, y = _xy(at)
+    lado = 1 if just is not None and "left" in just else -1 if just is not None and "right" in just else 0
+    if just is not None and "mirror" in just:
+        lado = -lado
+    rot = _f(at[3]) if len(at) > 3 else 0.0
+    cantos = ((lado * w / 2 + dx * w / 2, dy * h / 2) for dx, dy in ((-1, -1), (1, -1), (1, 1), (-1, 1)))
+    cx, cy = tf(x, y)
+    return Poly([(cx + rx, cy + ry) for rx, ry in (_rot(a, b, rot) for a, b in cantos)])
 
 
 def _copper_order(root) -> list[str]:
@@ -285,12 +336,14 @@ def read_copper(path: str | Path) -> tuple[list[Item], list[str]]:
     nets = {n[1]: n[2] for n in sx.children(root, "net") if len(n) > 2}
     items: list[Item] = []
     notas: list[str] = []
+    textos: list[tuple[str, str, Poly]] = []  # texto em cobre: camada, texto e caixa
 
     for fp in sx.children(root, "footprint") + sx.children(root, "module"):
         at = sx.child(fp, "at")
         fx, fy = _xy(at)
         frot = _f(at[3]) if len(at) > 3 else 0.0
         ref = sx.properties(fp).get("Reference", "")
+        so_placa = sx.has_flag(sx.child(fp, "attr") or [], "board_only")
         for t in sx.children(fp, "fp_text"):
             if len(t) > 2 and t[1] == "reference":
                 ref = t[2]
@@ -311,7 +364,12 @@ def read_copper(path: str | Path) -> tuple[list[Item], list[str]]:
             px, py = _xy(pat)
             prot = _f(pat[3]) if len(pat) > 3 else 0.0  # já inclui a rotação do componente
             ax, ay = to_abs(px, py)
-            items.append(Item("pad", cams, _pad_shapes(p, ax, ay, prot), _net_name(p, nets), ref, p[1] if len(p) > 1 else "", ax, ay))
+            items.append(Item("pad", cams, _pad_shapes(p, ax, ay, prot), _net_name(p, nets), ref, p[1] if len(p) > 1 else "", ax, ay,
+                              so_placa=so_placa, **_anel(p, cams, order, ax, ay, prot)))
+
+        for t in sx.children(fp, "fp_text") + sx.children(fp, "property"):
+            if _layer(t) in cu and (caixa := _caixa_texto(t if t[0] != "property" else [t[0], *t[2:]], to_abs)):
+                textos.append((_layer(t), str(t[2]), caixa))
 
         for kind in ("fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly", "fp_curve"):
             for g in sx.children(fp, kind):
@@ -330,6 +388,10 @@ def read_copper(path: str | Path) -> tuple[list[Item], list[str]]:
                 if shapes:
                     b = shapes[0].bbox
                     items.append(Item("desenho", frozenset([lay]), shapes, "", "", "", (b[0] + b[2]) / 2, (b[1] + b[3]) / 2))
+
+    for t in sx.children(root, "gr_text"):
+        if _layer(t) in cu and (caixa := _caixa_texto(t, lambda x, y: (x, y))):
+            textos.append((_layer(t), str(t[1]), caixa))
 
     for s in sx.children(root, "segment"):
         lay = _layer(s)
@@ -354,7 +416,8 @@ def read_copper(path: str | Path) -> tuple[list[Item], list[str]]:
         layers = sx.child(v, "layers")
         ends = [n for n in (layers[1:] if layers else []) if n in cu] or ["F.Cu", "B.Cu"]
         i1, i2 = sorted(order.index(n) for n in (ends[0], ends[-1]))
-        items.append(Item("via", frozenset(order[i1 : i2 + 1]), [Cap(x, y, x, y, d / 2)], _net_name(v, nets), x=x, y=y))
+        cams = frozenset(order[i1 : i2 + 1])
+        items.append(Item("via", cams, [Cap(x, y, x, y, d / 2)], _net_name(v, nets), x=x, y=y, **_anel(v, cams, order, x, y)))
 
     for z in sx.children(root, "zone"):
         if sx.child(z, "keepout") is not None:
@@ -372,6 +435,9 @@ def read_copper(path: str | Path) -> tuple[list[Item], list[str]]:
             continue
         if not net:
             continue
+        if sx.value(z, "fill") == "yes":  # preenchida, mas o KiCad não lá pôs cobre nenhum
+            notas.append(f"A zona da net {net} está preenchida mas não tem cobre nenhum: não liga nada.")
+            continue
         # Zona guardada sem preenchimento: usa o contorno, mas só liga ao que é da mesma net.
         outline = sx.child(z, "polygon")
         pts = sx.child(outline, "pts") if outline is not None else None
@@ -381,7 +447,14 @@ def read_copper(path: str | Path) -> tuple[list[Item], list[str]]:
         if len(poly) > 2 and cams:
             P = Poly(poly)
             items.append(Item("zona", cams, [P], net, x=P.pts[0][0], y=P.pts[0][1], so_net=net))
-            notas.append(f"A zona da net {net} não está preenchida no ficheiro; preenche as zonas no KiCad (tecla B) e guarda.")
+            notas.append(f"A zona da net {net} não está preenchida no ficheiro: a simulação supõe que ela liga tudo o que é da "
+                         "net dentro do contorno, e um corte no cobre não se vê. Preenche as zonas no KiCad (tecla B) e guarda.")
+    for lay, texto, caixa in textos:
+        tocados = [i for i in items if lay in i.camadas and _bbox_hit(caixa.bbox, i.bbox) and i.so_net is None and any(_touch(caixa, f) for f in i.formas)]
+        nomes = sorted({i.net_ficheiro for i in tocados})
+        if len(nomes) > 1:
+            notas.append(f"O texto \"{texto}\" está em cobre ({lay}) por cima de cobre de {' e '.join(_short_name(n) or 'sem net' for n in nomes)}: "
+                         "pode fazer um curto, e a simulação não o tem em conta.")
     return items, sorted(set(notas))
 
 
@@ -445,7 +518,7 @@ def connect(items: list[Item], notas: list[str] | None = None, cell: float = 2.5
                         continue
                     if b.so_net is not None and a.net_ficheiro != b.so_net:
                         continue
-                    if any(_touch(s, t) for s in a.formas for t in b.formas):
+                    if _contacto(a, b):
                         uf.union(i, j)
                         adj[i].append(j)
                         adj[j].append(i)
@@ -511,7 +584,11 @@ def verify(nl: Netlist, cobre: Cobre) -> Verificacao:
         on_nets = [p for p in comp.pins.values() if not _nc(p.net)]
         if comp.ref not in pcb_refs:
             if on_nets:
-                erros.append(Erro("falta", "erro", f"{comp.ref} está no esquemático mas não na PCB.", [comp.ref]))
+                # Sem a peça por não se montar ou por não ir para a placa, é de propósito.
+                de_proposito = nao_montado(comp) or comp.fields.get("exclude_from_board") == "yes"
+                motivo = " (no esquemático está marcada para não ir para a placa)" if comp.fields.get("exclude_from_board") == "yes" else (
+                    " (não se monta)" if de_proposito else "")
+                erros.append(Erro("falta", "aviso" if de_proposito else "erro", f"{comp.ref} está no esquemático mas não na PCB{motivo}.", [comp.ref]))
             continue
         for p in comp.pins.values():
             idx = pads.get((comp.ref, p.number), [])
@@ -523,6 +600,17 @@ def verify(nl: Netlist, cobre: Cobre) -> Verificacao:
             for i in idx[1:]:
                 uf.union(cobre.ilha[idx[0]], cobre.ilha[i])
     group = lambda i: uf.find(cobre.ilha[i])  # noqa: E731
+
+    # Peças que só existem na PCB: o cobre delas conta, mas a peça não entra na simulação.
+    a_mais: dict[str, dict[str, Item]] = defaultdict(dict)
+    for it in items:
+        if it.tipo == "pad" and it.ref and it.ref not in nl.components and not it.so_placa and not _nc(it.net_ficheiro):
+            a_mais[it.ref].setdefault(it.net_ficheiro, it)
+    for ref, nets_ref in sorted(a_mais.items()):
+        if len(nets_ref) > 1:  # com uma net só é um furo ou um ponto de teste
+            um = next(iter(nets_ref.values()))
+            erros.append(Erro("falta", "aviso", f"{ref} está na PCB mas não no esquemático (liga a {', '.join(map(_short_name, sorted(nets_ref)))}): "
+                              "a peça não entra na simulação.", [ref], sorted(nets_ref), [[um.x, um.y]]))
 
     pin_group = {k: group(v[0]) for k, v in pin_items.items()}
     nets_in_group: dict[int, Counter] = defaultdict(Counter)
@@ -570,8 +658,9 @@ def verify(nl: Netlist, cobre: Cobre) -> Verificacao:
         # Um pino solto que tem um gémeo (mesmo nome, mesmo componente) já ligado à net
         # funciona na mesma, porque a peça liga-os por dentro (ex.: os GND de um módulo).
         main_pins = set(parts[0])
+        # Num conector não: cada contacto só chega ao outro lado pela sua pista (menos no USB, que os junta).
         gemeo = all(
-            any(
+            (not _contactos_separados(nl.components[r])) and any(
                 (r, q.number) in main_pins and q.name and q.name == nl.components[r].pins[n].name
                 for q in nl.components[r].pins.values()
             )
@@ -648,18 +737,37 @@ def verify(nl: Netlist, cobre: Cobre) -> Verificacao:
     return Verificacao(fis, erros, len({group(i) for i in range(len(items))}), list(cobre.notas))
 
 
-def _bridge(a: Item, b: Item) -> bool:
-    """Contacto entre pads diferentes do mesmo componente (ou cobre desenhado dentro dele)."""
+def _contactos_separados(comp: Component) -> bool:
+    return e_conector(comp) and not re.search("usb", f"{comp.lib_id} {comp.footprint} {comp.value}", re.I)
+
+
+_JUMPER = re.compile(r"jumper|net_?-?tie|solder_?bridge|\b0R\b|shunt|antenna|antena", re.I)
+
+
+def _ponte_de_proposito(comp: Component | None, desenho: bool) -> bool:
+    """Uma peça cujos pads se podem tocar: um jumper de solda ou um net tie; e, com cobre desenhado no footprint,
+    também uma peça de dois pads (resistência de 0 Ω ou bobina feita em cobre). Noutra, é um curto."""
+    if comp is None:
+        return False
+    if re.match(r"(JP|SJ|NT|SB)\d", comp.ref) or _JUMPER.search(f"{comp.lib_id} {comp.footprint} {comp.value}"):
+        return True
+    return desenho and len(comp.pins) <= 2
+
+
+def _bridge(a: Item, b: Item, nl: Netlist) -> bool:
+    """Contacto de propósito entre pads diferentes do mesmo componente (ou cobre desenhado dentro dele)."""
     if not a.ref or a.ref != b.ref or a.tipo not in ("pad", "desenho") or b.tipo not in ("pad", "desenho"):
+        return False
+    if not _ponte_de_proposito(nl.components.get(a.ref), "desenho" in (a.tipo, b.tipo)):
         return False
     return not (a.tipo == b.tipo == "pad" and a.pad == b.pad)
 
 
-def _bridge_copper(cobre: Cobre) -> set[int]:
+def _bridge_copper(cobre: Cobre, nl: Netlist) -> set[int]:
     """Cobre desenhado num componente que toca em pads com números diferentes desse componente."""
     out = set()
     for i, it in enumerate(cobre.itens):
-        if it.tipo == "desenho" and it.ref:
+        if it.tipo == "desenho" and it.ref and _ponte_de_proposito(nl.components.get(it.ref), True):
             nums = {cobre.itens[j].pad for j in cobre.contactos.get(i, ()) if cobre.itens[j].tipo == "pad" and cobre.itens[j].ref == it.ref}
             if len(nums) > 1:
                 out.add(i)
@@ -668,7 +776,7 @@ def _bridge_copper(cobre: Cobre) -> set[int]:
 
 def _meets(cobre: Cobre, uf: _UF, g: int, pin_items, nl: Netlist, skip_bridges: bool) -> dict[frozenset, tuple[int, int]]:
     """Onde é que duas nets se tocam: espalha as nets a partir dos pads e vê onde se encontram."""
-    skip = _bridge_copper(cobre) if skip_bridges else set()
+    skip = _bridge_copper(cobre, nl) if skip_bridges else set()
     label: dict[int, str] = {}
     dq: deque[int] = deque()
     for (ref, num), idx in pin_items.items():
@@ -683,7 +791,7 @@ def _meets(cobre: Cobre, uf: _UF, g: int, pin_items, nl: Netlist, skip_bridges: 
     while dq:
         i = dq.popleft()
         for j in cobre.contactos.get(i, ()):
-            if skip_bridges and (j in skip or _bridge(cobre.itens[i], cobre.itens[j])):
+            if skip_bridges and (j in skip or _bridge(cobre.itens[i], cobre.itens[j], nl)):
                 continue
             if j not in label:
                 label[j] = label[i]
@@ -759,7 +867,7 @@ def environment(nl: Netlist, pcb: str | Path, bib=None):
         Aviso(e.gravidade, e.mensagem, e.refs, e.tipo, e.pontos, e.linhas)
         for e in ver.erros
     ]
-    avisos += [Aviso("info", n, tipo="zona") for n in ver.notas]
+    avisos += [Aviso("aviso", n, tipo="zona") for n in ver.notas]
 
     por_chave = {(p.tipo, p.ref): p for p in real.perifericos}
     perifericos = []
