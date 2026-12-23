@@ -24,7 +24,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 from .biblioteca import Biblioteca, Reconhecido, _natural, nao_montado, so_montadas, valor_si, textos_valor
-from .board import Ambiente, Aviso, Periferico, _led_colour, _supply_voltage
+from .board import Ambiente, Aviso, Periferico, _led_colour, _supply_voltage, nome_familia, nome_gpio
 from .netlist import Netlist
 from .nomes import e_massa
 
@@ -758,7 +758,7 @@ def analyse(nl: Netlist, bib: Biblioteca, amb: Ambiente) -> Resultado:
                         est[nivel].setdefault(ref, {})["pior"] = d
                 guess = {n: ctx.v(n) for n in circ.nos}
         res.estados[g] = est
-        _check_gpio(g, est, drive, avisos)
+        _check_gpio(g, est, drive, avisos, amb.mcu.familia)
 
     # LEDs sem GPIO (alimentação): circuito só com os rails.
     for p in amb.perifericos:
@@ -821,15 +821,16 @@ def _fmt_ma(i: float) -> str:
     return f"{i * 1000:.1f} mA".replace(".", ",")
 
 
-def _check_gpio(g: int, est, drive, avisos: list[Aviso]):
+def _check_gpio(g: int, est, drive, avisos: list[Aviso], familia: str = "esp32"):
+    nome, chip = nome_gpio(familia, g), nome_familia(familia)
     for nivel in (0, 1):
         i_s = est[nivel].get(f"GPIO{g}", {}).get("i_a", 0.0)
         i = abs(i_s)
         verbo = "fornece" if i_s > 0 else "absorve"
         if i > drive["i_max"]:
-            avisos.append(Aviso("erro", f"GPIO{g} a {nivel}: o pino {verbo} {_fmt_ma(i)}, acima do máximo do ESP32 ({_fmt_ma(drive['i_max'])}).", [], "eletrico"))
+            avisos.append(Aviso("erro", f"{nome} a {nivel}: o pino {verbo} {_fmt_ma(i)}, acima do máximo do {chip} ({_fmt_ma(drive['i_max'])}).", [], "eletrico"))
         elif i > drive["i_rec"]:
-            avisos.append(Aviso("aviso", f"GPIO{g} a {nivel}: o pino {verbo} {_fmt_ma(i)}, acima do recomendado ({_fmt_ma(drive['i_rec'])}).", [], "eletrico"))
+            avisos.append(Aviso("aviso", f"{nome} a {nivel}: o pino {verbo} {_fmt_ma(i)}, acima do recomendado ({_fmt_ma(drive['i_rec'])}).", [], "eletrico"))
 
 
 def apply(amb: Ambiente, nl: Netlist, bib: Biblioteca, res: Resultado) -> None:

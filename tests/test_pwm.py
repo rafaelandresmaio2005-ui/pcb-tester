@@ -164,3 +164,17 @@ def test_periferico_sem_modelo_avisa_uma_vez(tmp_path):
         tr.write(FUNC_OUT_SEL["esp32"][0] + 16, 87)  # RMT
     avisos = [e.dados for e in eventos if e.tipo == "sistema" and e.dados.get("aviso")]
     assert len(avisos) == 1 and "RMT" in avisos[0]["motivo"] and "GPIO4" in avisos[0]["motivo"]
+
+
+def test_reset_do_chip_solta_os_pinos():
+    """Com o botão de reset, os pinos ficam em entrada e o PWM para, até o firmware os voltar a pôr."""
+    tr = _tracker("esp32s3")
+    _liga(tr)
+    tr.write(GPIO_ENABLE_W1TS, 1 << 5)
+    tr.write(GPIO_OUT_W1TS, 1 << 5)
+    tr.mudancas.clear()
+    tr.reiniciar()
+    assert not tr.state.is_output(4) and not tr.state.is_output(5) and tr.state.onda(4) is None
+    assert sorted(tr.mudancas) == [(4, 0), (5, 0)]
+    tr.write(GPIO_ENABLE_W1TS, 1 << 5)
+    assert tr.state.nivel(5) == "0"  # o nível antigo não volta

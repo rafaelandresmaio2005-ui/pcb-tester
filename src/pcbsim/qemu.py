@@ -27,6 +27,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -429,6 +430,19 @@ class GpioTracker:
             self._mexeu_pwm(self._pinos_pwm())
         return True
 
+    def reiniciar(self) -> None:
+        """Reset do chip inteiro (EN): os pinos ficam em entrada, com os registos do GPIO e do PWM a zero."""
+        s = self.state
+        eram = [g for g in range(54) if s.is_output(g)]
+        s.enable = s.enable1 = s.out = s.out1 = 0
+        s.sinal.clear()
+        s.invertidos.clear()
+        if s.ledc is not None:
+            s.ledc = pwm.Ledc(s.familia)
+        self._pwm_por_ver.clear()
+        for g in eram:
+            self._avisar(g)
+
     def tempo(self, t: float) -> None:
         """Fim de um passo do relógio: o que o PWM mudou nele (e os fades, que seguem o tempo)."""
         s = self.state
@@ -666,6 +680,8 @@ class QemuRunner:
         self.usb = familia == "esp32s3" and tem_usbjtag(self.qemu)
         self.usb_socket = os.path.join(self._tmp, "usb.sock")
         self._usb_sock: socket.socket | None = None
+        self._lock_linhas = threading.Lock()
+        self._linhas = {False: deque(maxlen=40), True: deque(maxlen=40)}  # à espera da cópia na outra porta (USB ou não)
         self._sock: socket.socket | None = None
         self.qmp_socket = os.path.join(self._tmp, "qmp.sock")
         self._qmp: Qmp | None = None
@@ -921,6 +937,7 @@ class QemuRunner:
         if self._qmp is not None:
             self.em_reset = False
             self._qmp.cmd("system_reset")
+            self.tracker.reiniciar()
             if not self.passos:  # no modo por passos é o próximo avancar() que o põe a correr
                 self._qmp.cmd("cont")
 
@@ -954,6 +971,12 @@ class QemuRunner:
         with self._cond_passo:
             self._cond_passo.wait_for(lambda: self.paragens >= alvo or not self.running(), timeout)
             ok = self.paragens >= alvo
+        if "RESET" in self._qmp.eventos:
+            self._qmp.esquecer_evento("RESET")
+            # O firmware reiniciou o chip: no modelo do S3 os registos voltam a zero; no do ESP32 clássico
+            # ficam (como no chip, em que o esp_restart só reinicia os núcleos).
+            if self.tracker.state.familia == "esp32s3":
+                self.tracker.reiniciar()
         self.tracker.tempo(self.t_virtual)
         t3 = time.perf_counter()
         # Onde vai o tempo de cada passo (`pcbsim simular --perfil`).
@@ -995,9 +1018,22 @@ class QemuRunner:
             buf += chunk
             while b"\n" in buf:
                 line, buf = buf.split(b"\n", 1)
-                self.on_serial(line.decode("utf-8", "replace").rstrip("\r"))
+                self._linha(sock is self._usb_sock, line)
         if buf:
-            self.on_serial(buf.decode("utf-8", "replace").rstrip("\r"))
+            self._linha(sock is self._usb_sock, buf)
+
+    def _linha(self, usb: bool, dados: bytes) -> None:
+        """Uma linha da porta série. No S3 a ROM e o `abort` escrevem na UART0 e no USB: a segunda cópia não se mostra."""
+        texto = dados.decode("utf-8", "replace").rstrip("\r")
+        if self.usb and texto.strip():
+            with self._lock_linhas:
+                outra, minha = self._linhas[not usb], self._linhas[usb]
+                if texto in outra:
+                    while outra.popleft() != texto:  # as anteriores já não vão aparecer deste lado
+                        pass
+                    return
+                minha.append(texto)
+        self.on_serial(texto)
 
     def send_serial(self, data: bytes) -> None:
         if self._sock:
