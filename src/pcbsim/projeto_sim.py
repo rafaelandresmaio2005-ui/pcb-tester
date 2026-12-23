@@ -723,7 +723,7 @@ def _periferico(e: dict, base: Periferico | None, nl: Netlist, amb: Ambiente, ca
     if tipo == "can":
         from . import precarga
 
-        return precarga.periferico_can(eid, conector, par, det)
+        return precarga.periferico_can(eid, conector, par, det, amb)
     if tipo == "pre_carga":
         from . import precarga
 

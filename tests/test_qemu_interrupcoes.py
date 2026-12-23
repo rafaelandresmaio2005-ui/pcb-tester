@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from pcbsim import qemu
 from test_entradas import _qemu_com_entradas
 
 G, S = 0x3ff44000, 0x3ff48800  # GPIO e SENS (ADC)
@@ -138,3 +139,18 @@ def test_adc2(qt):
     qt.w(S + 0x94, (1 << 19) | (1 << 17))
     v = qt.r(S + 0x94)
     assert v & (1 << 16) and abs((v & 0xFFFF) - 3465) <= 2
+
+
+def test_i2c_sem_nada_ligado_nao_responde(qt):
+    """Só responde o que a placa tem: o QEMU da Espressif punha sempre um TMP105 no 0x48."""
+    if qemu.aviso_patch(_qemu_com_entradas()):
+        pytest.skip("este QEMU tem outro patch (instalar-qemu --compilar)")
+    i2c, ack_err = 0x3FF53000, 1 << 10
+    for endereco in (0x48, 0x3C, 0x44):
+        qt.w(i2c + 0x24, 0x3FFF)  # INT_CLR
+        qt.w(i2c + 0x1C, endereco << 1)
+        qt.w(i2c + 0x58, 0)  # RSTART
+        qt.w(i2c + 0x5C, (1 << 11) | (1 << 8) | 1)  # WRITE de 1 byte, com ACK verificado
+        qt.w(i2c + 0x60, 3 << 11)  # STOP
+        qt.w(i2c + 0x04, (1 << 4) | (1 << 5))  # mestre + TRANS_START
+        assert qt.r(i2c + 0x20) & ack_err, hex(endereco)

@@ -27,6 +27,7 @@ from . import eletrico, osciloscopio
 from .biblioteca import so_montadas
 from .board import Ambiente, Periferico
 from .energia import MAX_ITER
+from .precarga import valida_frame
 from .qemu import GpioState, GpioTracker, QemuError, QemuRunner, adc_gpio
 
 # Entradas do MCU pelo circuito: o nível que o pino lê sai da tensão na net, com os limiares
@@ -34,6 +35,7 @@ from .qemu import GpioState, GpioTracker, QemuError, QemuRunner, adc_gpio
 # circuito impõe a tensão (Thévenin abaixo de R_IMPOE): acima disso ganha o pull interno.
 VIL_FRACAO, VIH_FRACAO = 0.25, 0.75
 R_IMPOE_OHM = 100e3
+CAN_MAX_PERIODICAS = 64  # as que o nó CAN do QEMU guarda (MAX_PER em pcbsim_can.c)
 CIRCUITO_MIN_S = 0.005  # com as saídas a mudar, o circuito resolve-se no máximo a cada 5 ms (virtuais)
 R_FONTE_EXTERNA_OHM = 100.0  # sinal, potenciómetro ou fonte num conector
 COSIM_SEM_PEDIDO_S = 3.0  # a co-simulação com o ngspice para se a janela deixar de pedir canais analógicos
@@ -488,6 +490,8 @@ class CanModel:
                     novos.append(v)
             if not achou:
                 novos.append(f"{ident}#{dados}@{per or 100}")
+        if len(novos) > CAN_MAX_PERIODICAS or not all(valida_frame(v, True) for v in novos):
+            raise ValueError("esperava ID#dados@ms (ex.: 100#01@50)")
         if novos == self.periodicos:
             return False
         self.p.detalhes["periodicos"] = novos
@@ -2122,7 +2126,12 @@ class Simulacao:
                         self.runner.set_can(ativo=not m.p.detalhes["desligado"])
                     self._emit("periferico", m.card())
                     return True
-                if m.set(valor):
+                try:
+                    mudou = m.set(valor)
+                except ValueError:  # mal escrita: fica tudo como estava
+                    self._emit("periferico", m.card())
+                    return False
+                if mudou:
                     if self.runner.running():
                         self.runner.set_can(periodicos=m.periodicos)
                         m.programar(self._t_qemu())

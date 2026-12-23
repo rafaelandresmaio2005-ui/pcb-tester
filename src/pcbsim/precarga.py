@@ -307,11 +307,17 @@ def periferico_pre_carga(eid: str, conector: str, par: dict, det: dict, nl: Netl
     return Periferico("pre_carga", eid, -1, "", "", det, local="externo", conector=conector)
 
 
-def periferico_can(eid: str, conector: str, par: dict, det: dict) -> Periferico:
+def periferico_can(eid: str, conector: str, par: dict, det: dict, amb) -> Periferico:
     per = par.get("periodicos", det.get("periodicos", []))
     if isinstance(per, str):
         per = [x for x in per.split(";") if x]
-    det["periodicos"] = [str(x) for x in per]
+    per = [str(x).strip() for x in per] if isinstance(per, list) else [str(per)]
+    mal = [x for x in per if not valida_frame(x, True)]
+    if mal:  # o QEMU recusava-as e a simulação não arrancava
+        amb.avisos.append(Aviso("erro", f"{eid}: mensagens CAN mal escritas, que não se enviam: {', '.join(mal)}. Esperava "
+                                "ID#dados@ms em hexadecimal, com o período em ms (ex.: \"100#01@50\"; um ID de 29 bits leva um x antes).",
+                                [], "config"))
+    det["periodicos"] = [x for x in per if x not in mal]
     if par.get("descodificar"):
         det["descodificar"] = dict(par["descodificar"])
     return Periferico("can", eid, -1, "", "", det, local="externo", conector=conector)
@@ -321,5 +327,12 @@ _FRAME = re.compile(r"^(x?[0-9A-Fa-f]{1,8})#([0-9A-Fa-f]{0,16})(?:@(\d+))?$")
 
 
 def valida_frame(txt: str, periodo: bool) -> bool:
+    """`ID#dados` (com "@ms" se `periodo`): o que o nó do QEMU (pcbsim_can.c) aceita. O ID é de 11 bits,
+    ou de 29 com um "x" antes."""
     m = _FRAME.match(txt.strip())
-    return bool(m) and len(m.group(2)) % 2 == 0 and (bool(m.group(3)) == periodo)
+    if not m or len(m.group(2)) % 2 or bool(m.group(3)) != periodo:
+        return False
+    ident = m.group(1)
+    if int(ident.lstrip("x"), 16) > (0x1FFFFFFF if ident.startswith("x") else 0x7FF):
+        return False
+    return not periodo or 0 < int(m.group(3)) <= 3_600_000

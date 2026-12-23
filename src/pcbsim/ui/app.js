@@ -110,6 +110,8 @@ function halo() {
 
 // Nome do pino de um GPIO: "GPIO5" num ESP32, "PC13" num STM32 (o servidor manda os nomes).
 let nomesGpio = {};
+// Texto da placa (valores, nets) dentro de HTML: um valor como "<10k" não pode virar uma etiqueta.
+const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 function nomeGpio(g) { return nomesGpio[g] || `GPIO${g}`; }
 
 // ---------------------------------------------------------------------------
@@ -839,8 +841,13 @@ function desenharEcra(cv, card) {
   ctx.putImageData(img, 0, 0);
 }
 
-async function enviarEntrada(ref, valor) {
-  await fetch("/entrada", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref, valor }) });
+// Uma de cada vez, pela ordem em que se carregou: dois pedidos ao mesmo tempo podiam chegar trocados
+// (largar antes de premir) e o botão ficava premido.
+let filaEntradas = Promise.resolve();
+function enviarEntrada(ref, valor) {
+  filaEntradas = filaEntradas.then(() =>
+    fetch("/entrada", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref, valor }) })).catch(() => {});
+  return filaEntradas;
 }
 
 function renderExternal(card) {
@@ -858,12 +865,14 @@ function renderExternal(card) {
     el.addEventListener("pointerdown", () => {
       const c = states.get(el.dataset.ref);
       if (!c || !ENTRADAS.has(c.tipo) || c.tipo === "analogico") return;
-      if (c.tipo === "botao") enviarEntrada(c.ref, true);
+      if (c.tipo === "botao") { el.dataset.premido = "1"; enviarEntrada(c.ref, true); }
       else enviarEntrada(c.ref, !c.aceso);
     });
     const solta = () => {
-      const c = states.get(el.dataset.ref);
-      if (c && c.tipo === "botao" && c.aceso) enviarEntrada(c.ref, false);
+      // Um clique rápido larga antes de o servidor dizer que o botão ficou premido: conta o que se fez aqui.
+      if (!el.dataset.premido) return;
+      delete el.dataset.premido;
+      enviarEntrada(el.dataset.ref, false);
     };
     el.addEventListener("pointerup", solta);
     el.addEventListener("pointerleave", solta);
@@ -904,7 +913,7 @@ function renderExternal(card) {
     ico.innerHTML = icone("carga");
     const t = d.terminais || {};
     const no = Object.keys(t).find((k) => /^NO/.test(k)), nc = Object.keys(t).find((k) => /^NC/.test(k));
-    v.innerHTML = `<div class="sw"><span class="${card.aceso ? "on" : ""}">COM–NO ${t[no] || ""}</span><span class="${card.aceso ? "" : "on"}">COM–NC ${t[nc] || ""}</span></div>`;
+    v.innerHTML = `<div class="sw"><span class="${card.aceso ? "on" : ""}">COM–NO ${esc(t[no])}</span><span class="${card.aceso ? "" : "on"}">COM–NC ${esc(t[nc])}</span></div>`;
     v.className = "v";
   } else if (card.tipo === "ecra") {
     ico.innerHTML = icone("ecra");
@@ -1027,7 +1036,7 @@ function renderExternal(card) {
     const n = (x, c = 2) => Number(x).toFixed(c).replace(".", ",");
     const lim = d.corrente_max_a ? ` · limite ${n(d.corrente_max_a * 1000, 0)} mA` : "";
     v.className = "v on" + (e.excesso ? " err" : "");
-    let html = `<div>${card.texto}${lim}</div>`;
+    let html = `<div>${esc(card.texto)}${lim}</div>`;
     if (card.tipo === "bateria" && e.carga_pct != null) {
       const aut = e.autonomia_h == null ? "" : e.autonomia_h >= 1 ? ` · ${n(e.autonomia_h, 1)} h` : ` · ${Math.round(e.autonomia_h * 60)} min`;
       html += `<div class="bat"><div class="nivel" style="width:${Math.max(0, Math.min(100, e.carga_pct))}%"></div></div>` +
@@ -1757,12 +1766,12 @@ renderer.domElement.addEventListener("pointermove", (ev) => {
   const e = byRef.get(ref);
   const st = states.get(ref);
   const extra = [...states.values()].filter((c) => c.local === "externo" && (c.conector || "").split(".")[0] === ref);
-  tip.innerHTML = `<b>${ref}</b> ${e ? e.fp.valor : ""}` +
-    (st ? `<div class="st">${st.tipo} · ${st.texto}${st.gpio >= 0 ? " · " + nomeGpio(st.gpio) : ""}</div>` : "") +
-    (st && st.avaria ? `<div class="st" style="color:var(--err)">${st.avaria}</div>` : "") +
+  tip.innerHTML = `<b>${esc(ref)}</b> ${e ? esc(e.fp.valor) : ""}` +
+    (st ? `<div class="st">${st.tipo} · ${esc(st.texto)}${st.gpio >= 0 ? " · " + nomeGpio(st.gpio) : ""}</div>` : "") +
+    (st && st.avaria ? `<div class="st" style="color:var(--err)">${esc(st.avaria)}</div>` : "") +
     (st && st.eletrico ? `<div class="st" style="color:var(--muted)">${eletricoTexto(st.eletrico)}</div>` : "") +
     (st && st.entrada ? `<div class="st" style="color:var(--muted)">carrega para premir${st.firmware ? "" : " (o firmware não vê: falta o QEMU com entradas)"}</div>` : "") +
-    extra.map((c) => `<div class="st">ligado: ${TITULOS[c.tipo] || c.tipo} · ${c.texto}</div>`).join("") +
+    extra.map((c) => `<div class="st">ligado: ${TITULOS[c.tipo] || c.tipo} · ${esc(c.texto)}</div>`).join("") +
     (ter.aberto && ter.pecas[ref] && ter.pecas[ref].t_c != null
       ? `<div class="st">${ter.pecas[ref].t_c.toFixed(1).replace(".", ",")} °C · ${(ter.pecas[ref].p_w * 1000).toFixed(1).replace(".", ",")} mW</div>` : "") +
     (e && (window.__pcbsimModelos || {}).feito && !(e.pecas3d || []).length ? '<div class="st" style="color:var(--muted)">sem modelo 3D (forma simples)</div>' : "");
@@ -1808,7 +1817,7 @@ function mmPads(pcb) {
     for (const p of fp.pads || []) {
       if (p.tipo === "np_thru_hole" || !p.n) continue;
       const cams = (p.camadas || []).join(" ");
-      mm.pads.push({ ref: fp.ref, n: p.n, x: p.x, y: p.y, r: Math.max(p.w, p.h) / 2, net: p.net, topo: /\*\.Cu|F\.Cu/.test(cams) });
+      mm.pads.push({ ref: fp.ref, n: p.n, x: p.x, y: p.y, r: Math.max(p.w, p.h) / 2, net: p.net, topo: /\*\.Cu|F\.Cu/.test(cams), baixo: /\*\.Cu|B\.Cu/.test(cams) });
     }
   }
 }
@@ -1845,7 +1854,9 @@ function padMaisPerto(ev, porPeca) {
   if (!hit) return null;
   const p = root.worldToLocal(hit.point.clone());
   const ref = (() => { for (let o = hit.object; o; o = o.parent) if (o.userData && o.userData.ref) return o.userData.ref; return null; })();
-  const lista = ref && porPeca ? mm.pads.filter((q) => q.ref === ref) : mm.pads;
+  // Fora de uma peça, só os pads da face em que se carregou: um pad do outro lado da placa não se vê.
+  const face = p.y > -T / 2 ? "topo" : "baixo";
+  const lista = ref && porPeca ? mm.pads.filter((q) => q.ref === ref) : mm.pads.filter((q) => q[face]);
   let melhor = null, dmin = Infinity;
   for (const q of lista) {
     const d = Math.hypot(q.x - p.x, q.y - p.z) - q.r;
@@ -2189,7 +2200,7 @@ async function oscLer() {
     const r = await fetch("/osciloscopio", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corpo) });
     if (!r.ok) return;
     const d = await r.json();
-    if (osc.single && d.disparo == null) return; // à espera do trigger
+    if (osc.single && corpo.trigger && d.disparo == null) return; // à espera do trigger
     osc.dados = d;
     if (osc.single) { osc.run = false; osc.single = false; oscEstado(); }
     const notas = [d.passo_s ? `Lógicos: resolução do passo do relógio (${oscTempo(d.passo_s)}).` : "Tempo real (sem relógio por passos)."];

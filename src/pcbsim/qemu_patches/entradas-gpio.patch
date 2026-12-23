@@ -656,7 +656,7 @@ index 5e25782..8ad31ae 100644
  
  static Property esp32_gpio_properties[] = {
 diff --git a/hw/xtensa/esp32.c b/hw/xtensa/esp32.c
-index c3cf32e..86d714b 100644
+index c3cf32e..cd1fd06 100644
 --- a/hw/xtensa/esp32.c
 +++ b/hw/xtensa/esp32.c
 @@ -423,6 +423,21 @@ static void esp32_soc_realize(DeviceState *dev, Error **errp)
@@ -698,12 +698,15 @@ index c3cf32e..86d714b 100644
  
      object_initialize_child(obj, "dport", &s->dport, TYPE_ESP32_DPORT);
  
-@@ -767,6 +792,14 @@ static void esp32_machine_init_i2c(Esp32SocState *s)
+@@ -765,8 +790,15 @@ static void esp32_machine_init_i2c(Esp32SocState *s)
+      */
+     DeviceState *i2c_master = DEVICE(&s->i2c[0]);
      I2CBus* i2c_bus = I2C_BUS(qdev_get_child_bus(i2c_master, "i2c"));
-     I2CSlave* tmp105 = i2c_slave_create_simple(i2c_bus, "tmp105", 0x48);
-     object_property_set_int(OBJECT(tmp105), "temperature", 25 * 1000, &error_fatal);
+-    I2CSlave* tmp105 = i2c_slave_create_simple(i2c_bus, "tmp105", 0x48);
+-    object_property_set_int(OBJECT(tmp105), "temperature", 25 * 1000, &error_fatal);
 +
-+    /* pcbsim: ecrã e sensor no I2C0, desligados até o pcbsim os ativar por QMP. */
++    /* pcbsim: ecrã e sensor no I2C0, desligados até o pcbsim os ativar por QMP. O TMP105 (0x48)
++     * que a Espressif punha aqui saiu: respondia por um sensor que a placa não tem. */
 +    I2CSlave *oled = i2c_slave_new("pcbsim-ssd1306", 0x3c);
 +    object_property_add_child(OBJECT(s), "pcbsim-ecra", OBJECT(oled));
 +    i2c_slave_realize_and_unref(oled, i2c_bus, &error_fatal);
@@ -713,7 +716,7 @@ index c3cf32e..86d714b 100644
  }
  
  static void esp32_machine_init_openeth(Esp32SocState *ss)
-@@ -806,6 +839,9 @@ static void esp32_machine_init_sd(Esp32SocState *ss)
+@@ -806,6 +838,9 @@ static void esp32_machine_init_sd(Esp32SocState *ss)
      }
  }
  
@@ -723,7 +726,7 @@ index c3cf32e..86d714b 100644
  static void esp32_machine_init(MachineState *machine)
  {
      BlockBackend* blk = NULL;
-@@ -847,6 +883,9 @@ static void esp32_machine_init(MachineState *machine)
+@@ -847,6 +882,9 @@ static void esp32_machine_init(MachineState *machine)
  
      esp32_machine_init_sd(ss);
  
@@ -913,10 +916,10 @@ index c1deccb..0c7d6f3 100644
  hw_arch += {'xtensa': xtensa_ss}
 diff --git a/hw/xtensa/pcbsim_can.c b/hw/xtensa/pcbsim_can.c
 new file mode 100644
-index 0000000..b37a2ea
+index 0000000..e236d45
 --- /dev/null
 +++ b/hw/xtensa/pcbsim_can.c
-@@ -0,0 +1,261 @@
+@@ -0,0 +1,264 @@
 +/*
 + * pcbsim: outro nó no barramento CAN do ESP32-S3 (TWAI), comandado por QMP.
 + *
@@ -944,7 +947,7 @@ index 0000000..b37a2ea
 +#define TYPE_PCBSIM_CAN "pcbsim-can-no"
 +OBJECT_DECLARE_SIMPLE_TYPE(PcbsimCan, PCBSIM_CAN)
 +
-+#define MAX_PER 8
++#define MAX_PER 64
 +#define MAX_RX 256
 +
 +typedef struct {
@@ -1058,7 +1061,10 @@ index 0000000..b37a2ea
 +        Periodico *p = &s->per[i];
 +        if (p->proximo_ns <= agora) {
 +            no_envia(s, &p->f);
-+            p->proximo_ns = agora + p->periodo_ns;
++            p->proximo_ns += p->periodo_ns; /* a partir do prazo: sem se atrasar aos poucos */
++            if (p->proximo_ns <= agora) {
++                p->proximo_ns = agora + p->periodo_ns;
++            }
 +        }
 +    }
 +    no_rearma(s);
