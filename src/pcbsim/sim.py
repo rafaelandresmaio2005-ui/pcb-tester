@@ -42,6 +42,8 @@ COSIM_SEM_PEDIDO_S = 3.0  # a co-simulação com o ngspice para se a janela deix
 # guardadas por sonda entre duas leituras (lê-se em cada passo).
 TEMPO_MAX_SONDAS = 24
 TEMPO_MAX_AMOSTRAS = 50_000
+# Avisos da comparação do cobre com o esquemático (cobre.verify e cobre.environment)
+TIPOS_COBRE = ("aberto", "curto", "falta", "solto", "diferente", "avaria", "zona")
 R_BOTAO_EXTERNO_OHM = 1.0  # botão externo premido: curto ao nível ativo
 I_VISIVEL_A = 5e-4  # corrente a partir da qual um LED se vê aceso (como em eletrico.apply)
 
@@ -1913,7 +1915,9 @@ class Simulacao:
             "tem_placa": self.placa is not None,
             "alimentacao": self.ambiente.alimentacao,
             "em_reset": self.ambiente.em_reset,
+            "brownout": self._brownout,
             "origem": self.ambiente.origem,
+            "avisos_cobre": sum(a.gravidade in ("erro", "aviso") and a.tipo in TIPOS_COBRE for a in self.ambiente.avisos),
             "entradas_firmware": self.runner.entradas,
             "sem_firmware": self.sem_firmware,
             "circuito_tempo": self._tempo_spice,

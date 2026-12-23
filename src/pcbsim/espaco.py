@@ -168,15 +168,18 @@ class Espaco:
         resumo = {**(_analisar(cfg) if analisar else {}), **resumo_rapido(cfg)}
         return self._novo(cfg.nome or f.stem, f, resumo, origem={"tipo": "pcb_sim"})
 
-    def importar_kicad(self, pasta: str | Path, firmware: str | Path | None = None, nome: str | None = None, analisar: bool = True) -> dict:
+    def importar_kicad(self, pasta: str | Path, firmware: str | Path | None = None, nome: str | None = None, analisar: bool = True,
+                       notas: list[str] | None = None) -> dict:
         """Cria o projeto a partir de uma pasta do KiCad (ou do .kicad_pro / .kicad_sch).
 
         O .pcb_sim é escrito em <raiz>/<id>/<id>.pcb_sim; a pasta do KiCad e a do
         firmware só são lidas. Com `analisar`, os periféricos externos encontrados
-        ficam já no ficheiro (como no `pcbsim criar`).
+        ficam já no ficheiro (como no `pcbsim criar`). `notas` recebe o que se escolheu
+        entre vários (firmwares, esquemáticos); fica também nas notas do .pcb_sim.
         """
         from . import cli, kicad
 
+        notas = notas if notas is not None else []
         alvo = Path(pasta).expanduser().resolve()
         if alvo.is_file():
             if alvo.suffix not in (".kicad_pro", ".kicad_sch"):
@@ -186,12 +189,13 @@ class Espaco:
                 raise ErroEspaco(f"não encontrei {sch.name} ao lado de {alvo.name}")
             pasta_kicad = alvo.parent
             try:  # o firmware procura-se na pasta, como quando se escolhe a pasta
-                _, fw = cli.find_project(pasta_kicad, exigir_firmware=False)
+                _, fw = cli.find_project(pasta_kicad, exigir_firmware=False, notas=notas)
+                notas[:] = [n for n in notas if "esquemáticos" not in n]  # o esquemático foi escolhido
             except SystemExit:
                 fw = None
         elif alvo.is_dir():
             try:
-                sch, fw = cli.find_project(alvo, exigir_firmware=False)
+                sch, fw = cli.find_project(alvo, exigir_firmware=False, notas=notas)
             except SystemExit as e:
                 raise ErroEspaco(str(e))
             pasta_kicad = alvo
@@ -203,6 +207,7 @@ class Espaco:
 
             if not fw.is_dir() or not ((fw / "platformio.ini").exists() or fwmod.e_sketch(fw)):
                 raise ErroEspaco(f"{fw} não tem platformio.ini nem é um sketch do Arduino (pasta X com X.ino)")
+            notas[:] = [n for n in notas if "firmwares" not in n]  # o firmware foi escolhido
         pcb = cli.find_pcb(sch)
         nome = (nome or "").strip() or (sch.stem if sch.stem else pasta_kicad.name)
         pid = self._id_livre(slug(nome))
@@ -211,6 +216,7 @@ class Espaco:
             raise ErroEspaco("o espaço de trabalho não pode ficar dentro da pasta do KiCad nem da do firmware")
         cfg = projeto_sim.novo(destino, sch, pcb, fw, pid)
         cfg.nome = nome
+        cfg.notas = "\n".join([cfg.notas, *notas]).strip()
         resumo = {}
         if analisar:
             try:

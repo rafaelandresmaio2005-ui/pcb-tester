@@ -6,6 +6,7 @@ o que os servidores dizem à janela."""
 
 import copy
 import json
+import re
 import shutil
 import sys
 import threading
@@ -17,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from pcbsim import cli, espaco, firmware, inicio, janela, qemu, server, sim
+from pcbsim import cli, espaco, firmware, inicio, janela, projeto_sim, qemu, server, sim
 from pcbsim.sim import Preparacao, Simulacao
 
 EX = Path(__file__).resolve().parent.parent / "examples"
@@ -223,6 +224,134 @@ def test_entrada_do_terminal_so_na_primeira_simulacao(estacao, falsos):
     app.simular()
     assert _esperar(lambda: app.fase == "simular" and len(SimFalsa.iniciadas) == 2)
     assert not app.sim._agenda
+
+
+# ---------------------------------------------------------------------------
+# O projeto aberto acompanha o disco
+
+
+@pytest.fixture
+def app(estacao, falsos):
+    a = janela.Aplicacao(janela.Opcoes(sem_kicad_cli=True))
+    a.espera_s = 0.05
+    a.eventos = []
+    a.ouvir(a.eventos.append)
+    yield a
+    a.fechar()
+
+
+def _sem_pistas(pasta):
+    """Como se no KiCad se apagassem as pistas todas."""
+    f = pasta / "estacao.kicad_pcb"
+    texto = f.read_text(encoding="utf-8")
+    novo = re.sub(r"\n\s*\(segment\b(?:[^()]|\([^()]*\))*\)", "", texto)
+    assert novo != texto and "(segment" not in novo
+    f.write_text(novo, encoding="utf-8")
+
+
+def _erros(s):
+    return [a for a in s.ambiente.avisos if a.gravidade == "erro"]
+
+
+def _da(app, tipo):
+    return [e.dados for e in app.eventos if e.tipo == tipo]
+
+
+def test_simular_le_a_placa_como_esta_no_disco(estacao, app):
+    app.espera_s = 60  # sem a vigia: é o próprio Simular que vê
+    app.abrir(estacao)
+    assert not _erros(app.sim)
+    assert app.sim.entrada("J3.1", 2.5)
+    _sem_pistas(estacao.parent)
+    app.simular()
+    assert _esperar(lambda: app.fase == "simular")
+    assert _erros(app.sim) and any("estacao.kicad_pcb" in linha for linha in app.registo)
+    assert _modelo(app.sim, "J3.1").tensao == 2.5
+
+
+def test_preparar_volta_a_ler_quando_a_placa_muda(estacao, app):
+    app.abrir(estacao)
+    assert app.sim.entrada("J3.1", 2.5)
+    time.sleep(0.3)
+    assert not _da(app, "placa")  # nada mudou
+    _sem_pistas(estacao.parent)
+    assert _esperar(lambda: _da(app, "placa"))
+    assert _da(app, "placa") == [{"vista": True, "erro": ""}]
+    assert app.fase == "preparar" and _erros(app.sim) and _modelo(app.sim, "J3.1").tensao == 2.5
+
+
+def test_a_simular_so_avisa_e_o_preparar_usa_a_nova(estacao, app):
+    app.abrir(estacao)
+    app.simular()
+    assert _esperar(lambda: app.fase == "simular")
+    s = app.sim
+    _sem_pistas(estacao.parent)
+    avisos = lambda: [d for d in _da(app, "sistema") if d.get("aviso")]  # noqa: E731
+    assert _esperar(avisos)
+    time.sleep(0.3)
+    assert len(avisos()) == 1 and "estacao.kicad_pcb" in avisos()[0]["motivo"]
+    assert app.sim is s and not _erros(s) and not _da(app, "placa")
+    app.preparar()
+    assert _esperar(lambda: _erros(app.sim))
+
+
+def test_ficheiro_estragado_fica_com_a_versao_anterior(estacao, app):
+    app.abrir(estacao)
+    bom = estacao.read_text(encoding="utf-8")
+    estacao.write_text("[[externo\n", encoding="utf-8")
+    assert _esperar(lambda: _da(app, "placa"))
+    assert "não deu para ler" in _da(app, "placa")[0]["erro"] and app.sim.models
+    app.simular()
+    assert _esperar(lambda: app.erro)
+    assert app.fase == "preparar" and not SimFalsa.iniciadas
+    estacao.write_text(bom, encoding="utf-8")
+    app.simular()
+    assert _esperar(lambda: app.fase == "simular")
+
+
+def test_guardar_nao_apaga_o_que_mudou_no_disco(estacao, app):
+    app.espera_s = 60
+    app.abrir(estacao)
+    ed = app.projeto.editor
+    externos = ed.estado()["externos"]
+    app.reconfigurar(ed.aplicar(externos))  # gravado pela própria janela: não conta como mudança
+    assert not app.projeto.mudou()
+    app.reconfigurar(ed.aplicar(externos))
+    de_fora = estacao.read_text(encoding="utf-8") + "\n# escrito por outro programa\n"
+    estacao.write_text(de_fora, encoding="utf-8")
+    with pytest.raises(projeto_sim.ErroPcbSim, match="mudou no disco"):
+        ed.aplicar(externos)
+    assert estacao.read_text(encoding="utf-8") == de_fora
+    ed.aplicar(externos, str(estacao.with_name("outro.pcb_sim")))  # com outro nome, sim
+    assert estacao.read_text(encoding="utf-8") == de_fora
+
+
+def test_firmware_que_nao_existe_e_um_erro(estacao, app):
+    texto = estacao.read_text(encoding="utf-8")
+    estacao.write_text(re.sub(r'(\[firmware\]\n)pasta = "[^"]*"', r'\1pasta = "nao-ha"', texto), encoding="utf-8")
+    app.abrir(estacao)
+    assert any("nao-ha" in a.mensagem for a in _erros(app.sim))
+    app.simular()
+    assert _esperar(lambda: app.erro)
+    assert "nao-ha" in app.erro and not SimFalsa.iniciadas
+    app.projeto.flash = str(estacao.with_name("nao-ha.bin"))
+    app.simular()
+    assert _esperar(lambda: "nao-ha.bin" in app.erro)
+
+
+def test_stm32_na_janela_nao_pede_o_qemu(estacao, app, falsos, monkeypatch):
+    app.espera_s = 60
+    app.abrir(estacao)
+    app.projeto.editor.amb.mcu.familia = "stm32f4"
+    monkeypatch.setattr(qemu, "find_qemu", lambda: None)
+    monkeypatch.setattr(janela.renode, "encontrar", lambda: None)
+    app.simular()
+    assert _esperar(lambda: app.erro)
+    assert "Renode" in app.erro and "QEMU" not in app.erro
+    monkeypatch.setattr(janela.renode, "encontrar", lambda: "/bin/true")
+    app.simular()
+    assert _esperar(lambda: app.fase == "simular")
+    assert falsos["chamadas"] == 1
 
 
 # ---------------------------------------------------------------------------

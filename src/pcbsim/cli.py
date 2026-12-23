@@ -122,12 +122,14 @@ def _consumo_do_circuito(amb) -> tuple[dict[str, float], dict[str, float]]:
     return base, maxi
 
 
-def find_project(path: Path, exigir_firmware: bool = True) -> tuple[Path, Path | None]:
+def find_project(path: Path, exigir_firmware: bool = True, notas: list[str] | None = None) -> tuple[Path, Path | None]:
     """Numa pasta de projeto, encontra o esquemático e a pasta do firmware.
 
     Sem `exigir_firmware`, uma placa sem firmware dá `None` (serve para verificar
-    o cobre e o circuito; só o `simular` precisa do firmware).
+    o cobre e o circuito; só o `simular` precisa do firmware). `notas` recebe o que
+    se escolheu entre vários.
     """
+    notas = notas if notas is not None else []
     if not path.exists():
         raise SystemExit(f"{path} não existe")
     if not path.is_dir():
@@ -139,15 +141,49 @@ def find_project(path: Path, exigir_firmware: bool = True) -> tuple[Path, Path |
         # Com várias folhas, o esquemático principal tem o nome do .kicad_pro.
         pro = sorted(path.glob("*.kicad_pro"))
         main = [s for s in sch if pro and s.stem == pro[0].stem]
-        sch = main or sch
-    fw = next((d for d in [path / "firmware", path] if (d / "platformio.ini").exists()), None)
-    if fw is None:
-        fw = next((p.parent for p in path.rglob("platformio.ini")), None)
-    if fw is None:  # sketch do Arduino (pasta X com X.ino)
-        fw = next((p.parent for p in sorted(path.rglob("*.ino")) if p.stem == p.parent.name and ".pcbsim" not in p.parts), None)
-    if fw is None and exigir_firmware:
+        folhas = {f.resolve() for s in sch for f in kicad.folhas(s)[1:]}
+        sch = main or [s for s in sch if s.resolve() not in folhas] or sch
+        if len(sch) > 1:
+            notas.append(f"Há vários esquemáticos em {path.name} ({', '.join(s.name for s in sch)}) e nenhum tem o nome do .kicad_pro: "
+                         f"usei o {sch[0].name}. Se não é esse, abre o .kicad_pro ou o .kicad_sch certo, ou indica-o em [placa] no .pcb_sim.")
+    fws = firmware.procurar(path)
+    if not fws and exigir_firmware:
         raise SystemExit(f"Não encontrei o firmware (platformio.ini ou sketch do Arduino) em {path}")
-    return sch[0], fw
+    if len(fws) > 1 and fws[0] not in (path, path / "firmware"):
+        outros = ", ".join(p.relative_to(path).as_posix() for p in fws)
+        notas.append(f"Há vários firmwares em {path.name} ({outros}): usei o {fws[0].relative_to(path).as_posix()}. "
+                     "Se não é esse, indica a pasta certa em [firmware] no .pcb_sim.")
+    return sch[0], fws[0] if fws else None
+
+
+def escolher_firmware(cfg, fw: Path | None, flash: str | Path | None = None) -> tuple[Path | None, Path | None]:
+    """De onde vem o firmware: (imagem já feita, None), (None, pasta a compilar) ou (None, None) se o projeto não
+    tem nenhum. O que o --flash ou o .pcb_sim indicam tem de existir: senão a placa simulava-se sem firmware, ou
+    com outro, sem o dizer."""
+    if flash:
+        if not Path(flash).is_file():
+            raise firmware.FirmwareError(f"a imagem de flash {flash} não existe")
+        return Path(flash), None
+    if falta := _falta_firmware(cfg):
+        raise firmware.FirmwareError(falta)
+    if cfg.flash:
+        return cfg.flash_path, None
+    return None, fw if firmware.e_projeto(fw) else None
+
+
+def _falta_firmware(cfg) -> str:
+    """O que o [firmware] do .pcb_sim indica e não existe ('' se está tudo lá)."""
+    if cfg is None or not getattr(cfg, "caminho", None):
+        return ""
+    nome = Path(cfg.caminho).name
+    if cfg.flash:
+        return "" if cfg.flash_path.is_file() else (
+            f"a imagem de flash do {nome} não existe: {cfg.flash_path}. Corrige flash em [firmware], ou apaga-o para compilar o firmware")
+    if not cfg.firmware or firmware.e_projeto(cfg.firmware_path):
+        return ""
+    porque = "não tem um platformio.ini nem um sketch do Arduino (pasta X com X.ino)" if cfg.firmware_path.is_dir() else "não existe"
+    return (f"a pasta do firmware do {nome} {porque}: {cfg.firmware_path}. Corrige pasta em [firmware], ou apaga-a para simular a placa "
+            "sem firmware")
 
 
 def _positivo(texto: str) -> float:
@@ -266,6 +302,9 @@ def _montar(amb, usada, bib, sch: Path, pcb: Path | None, usar_cobre: bool, cfg)
     from . import biblioteca, eletrico, projeto_sim
 
     amb.avisos[:0] = _avisos_cobre(cfg, sch, pcb, usar_cobre)
+    if falta := _falta_firmware(cfg):
+        amb.avisos.append(board.Aviso("erro", falta[0].upper() + falta[1:] + ".", [], "firmware"))
+    amb.avisos += [board.Aviso("aviso", x, [], "config") for x in getattr(cfg, "leitura", None) or []]
     amb.pecas, amb.nao_reconhecidas = bib.relatorio(usada)
     from . import precarga
 
@@ -366,6 +405,7 @@ class Editor:
         self.cfg, self.nl, self.sch, self.pcb, self.usar_cobre = cfg, nl, sch, pcb, usar_cobre
         self.usada, self.amb = usada, amb
         self.lock = threading.Lock()
+        self.lido = versao(cfg.caminho)  # o .pcb_sim no disco quando se leu (ou gravou) aqui
 
     def estado(self) -> dict:
         from . import perifericos, projeto_sim
@@ -373,6 +413,7 @@ class Editor:
         return {
             "ficheiro": str(self.cfg.caminho) if self.cfg.caminho else "",
             "existe": bool(self.cfg.caminho and self.cfg.caminho.exists()),
+            "versao": self.lido,
             "externos": self._externos(),
             "conectores": projeto_sim.conectores(self.usada, self.amb.mcu),
             "tipos": projeto_sim.TIPOS,
@@ -391,18 +432,37 @@ class Editor:
         ids = {e["id"] for e in atuais}
         return atuais + [e for e in retirados if e.get("id") not in ids]
 
-    def aplicar(self, externos: list[dict], caminho: str | None = None, guardar: bool = True):
-        """Valida, refaz o ambiente e guarda o ficheiro. Devolve o novo ambiente."""
+    def aplicar(self, externos: list[dict], caminho: str | None = None, guardar: bool = True, visto: str | None = None):
+        """Valida, refaz o ambiente e guarda o ficheiro. Devolve o novo ambiente.
+
+        `visto`: a versão do ficheiro de onde vêm os `externos` (`estado()["versao"]`). Se o ficheiro mudou no
+        disco desde então (gravado pela IA ou à mão), não se grava por cima: perdia-se o que lá está."""
         from . import projeto_sim
 
         with self.lock:
+            atual = self.cfg.caminho
+            mesmo = atual is not None and (not caminho or Path(caminho).resolve().with_suffix(projeto_sim.EXTENSAO) == Path(atual).resolve())
+            if guardar and mesmo and versao(atual) != (self.lido if visto is None else visto):
+                raise projeto_sim.ErroPcbSim(
+                    f"o {Path(atual).name} mudou no disco depois de o abrires aqui (gravado por outro programa). Para não perder essas "
+                    "mudanças, fecha esta lista e volta a abri-la no Preparar, ou guarda com outro nome (Guardar como…)")
             novo = projeto_sim.de_dict({**projeto_sim.para_dict(self.cfg), "externo": externos}, self.cfg.caminho)
             amb, _, _, usada = _build(self.nl, self.sch, self.usar_cobre, novo, self.pcb)
             self.cfg.externos = novo.externos
             if guardar:
                 projeto_sim.guardar(self.cfg, caminho)
+                self.lido = versao(self.cfg.caminho)
             self.amb, self.usada = amb, usada
             return amb
+
+
+def versao(ficheiro: Path | None) -> str:
+    """O estado de um ficheiro no disco (data e tamanho), para ver se mudou; '' se não existe."""
+    try:
+        st = Path(ficheiro).stat() if ficheiro else None
+    except OSError:
+        st = None
+    return f"{st.st_mtime_ns}-{st.st_size}" if st else ""
 
 
 def cmd_importar(args) -> int:
@@ -514,9 +574,11 @@ def carregar_projeto(alvo: str | Path, so_esquema: bool = False):
         pcb = pcb_do_ficheiro(cfg, sch, pcb)
         fw = cfg.firmware_path
         return cfg, sch, pcb, fw, cfg.ligacoes == "cobre" and not so_esquema
-    sch, fw = find_project(alvo, exigir_firmware=False)
+    notas: list[str] = []
+    sch, fw = find_project(alvo, exigir_firmware=False, notas=notas)
     pcb = find_pcb(sch)
     cfg = projeto_sim.novo(alvo, sch, pcb, fw)
+    cfg.leitura = notas
     return cfg, sch, pcb, fw, pcb is not None and not so_esquema
 
 
@@ -535,7 +597,10 @@ def cmd_criar(args) -> int:
     from . import projeto_sim
 
     pasta = Path(args.projeto).resolve()
-    sch, fw = find_project(pasta, exigir_firmware=False)
+    notas: list[str] = []
+    sch, fw = find_project(pasta, exigir_firmware=False, notas=notas)
+    for n in notas:
+        print(f"Aviso: {n}")
     if fw is None:
         print(f"Aviso: não encontrei o firmware (platformio.ini) em {pasta}; o .pcb_sim fica sem firmware.")
     pcb = find_pcb(sch)
@@ -801,13 +866,12 @@ def cmd_simular(args) -> int:
         sim = Simulacao(amb, flash, placa=placa, nome=cfg.nome or proj.name, passo_s=passo_s, ritmo_real=not args.duracao,
                         circuito_spice=not getattr(args, "circuito_dc", False))
         return _correr(sim, args, amb)
-    if not args.flash and cfg.flash and cfg.flash_path and cfg.flash_path.exists():
-        args.flash = str(cfg.flash_path)
     args.env = args.env or cfg.env or None
-    if getattr(args, "sem_firmware", False) or (
-            not args.flash and (fw is None or not ((fw / "platformio.ini").exists() or firmware.e_sketch(fw)))):
+    sem_firmware = getattr(args, "sem_firmware", False)
+    imagem, a_compilar = (None, None) if sem_firmware else escolher_firmware(cfg, fw, args.flash)
+    if imagem is None and a_compilar is None:
         # MCU sem firmware: o MCU fica parado e os pinos põem-se à mão (--entrada U1.GPIO5=1@2).
-        if not getattr(args, "sem_firmware", False):
+        if not sem_firmware:
             print(f"Sem firmware (platformio.ini ou sketch do Arduino) em {fw or proj}: "
                   "o MCU não corre; os pinos dele põem-se à mão (0, 1 ou solto).")
         passo_s = (args.passo_ms or PASSO_SEM_MCU_MS) / 1000
@@ -815,15 +879,15 @@ def cmd_simular(args) -> int:
                         ritmo_real=not args.duracao, sem_firmware=True,
                         circuito_spice=not getattr(args, "circuito_dc", False))
         return _correr(sim, args, amb)
-    flash = Path(args.flash) if args.flash else _build_flash(fw, args.env, work, amb.mcu.familia if amb.mcu else "esp32")
-    aviso_qemu = qemu.aviso_patch(qemu.find_qemu())
+    flash = imagem or _build_flash(a_compilar, args.env, work, amb.mcu.familia)
+    no_renode = amb.mcu.familia.startswith("stm32")
+    aviso_qemu = None if no_renode else qemu.aviso_patch(qemu.find_qemu())
     if aviso_qemu:
         print(f"Aviso: {aviso_qemu}")
         amb.avisos.insert(0, board.Aviso("aviso", aviso_qemu[0].upper() + aviso_qemu[1:], [], "qemu"))
     passo_s = None
-    if not args.tempo_real:
-        if qemu.tem_relogio(qemu.find_qemu()):
-            passo_s = (args.passo_ms or passo_automatico_ms(amb)) / 1000
+    if no_renode or not args.tempo_real and qemu.tem_relogio(qemu.find_qemu()):  # o Renode anda sempre por passos
+        passo_s = (args.passo_ms or passo_automatico_ms(amb)) / 1000
     if args.deterministico and passo_s is None:
         print("Aviso: --deterministico precisa do relógio do pcbsim no QEMU; a simulação corre em tempo real.")
     sim = Simulacao(amb, flash, placa=placa, nome=cfg.nome or proj.name, passo_s=passo_s,
@@ -854,7 +918,7 @@ def _correr(sim, args, amb) -> int:
     if pontas:
         _manter_pontas(sim, pontas)
     try:
-        if args.duracao:
+        if args.duracao and not amb.alimentacao:
             sim.wait(args.duracao)
         else:
             while sim.runner.running():
@@ -865,15 +929,20 @@ def _correr(sim, args, amb) -> int:
         t_real = time.monotonic() - t_real0
         t_sim = sim.tempo()
         sim.stop()
+    if sim.ambiente.alimentacao and not t_sim:  # a placa não arrancou: não há mais nada a mostrar
+        print(f"A placa não arranca: {sim.ambiente.alimentacao}", file=sys.stderr)
+        return 1
     if t_sim > 0 and t_real > 0:  # quanto tempo real custou cada segundo simulado
         print(f"Ritmo: {t_sim:.2f} s simulados em {t_real:.2f} s reais = {t_real / t_sim:.2f} s reais por s simulado".replace(".", ","))
     if getattr(args, "perfil", False) or getattr(args, "perfil_python", False):
         mostrar_perfil(sim, t_real)
     if pontas and getattr(sim, "_cosim_erro", ""):
         print(f"Osciloscópio analógico: {sim._cosim_erro}", file=sys.stderr)
+    falhou = bool(sim.erro)
     if sim.erro:
         print(f"Erro: {sim.erro}", file=sys.stderr)
     if not sim.runner.running() and sim.runner.proc and sim.runner.proc.returncode not in (0, -15, None):
+        falhou = True
         print("O QEMU terminou com erro:\n" + "\n".join(sim.runner.stderr_tail), file=sys.stderr)
     resumo = {m.p.ref: m.transicoes for m in sim.models if hasattr(m, "transicoes")}
     print("Resumo (mudanças de estado): " + (", ".join(f"{ref} {n}" for ref, n in resumo.items()) or "nenhum periférico"))
@@ -890,8 +959,9 @@ def _correr(sim, args, amb) -> int:
     # Periféricos que deviam mudar: os comandados por GPIO e os que o cobre deixou sem ligação.
     mudam = [m for m in sim.models if (m.p.gpio >= 0 or m.p.detalhes.get("avaria") or m.p.ativo == "circuito")
              and m.p.tipo not in ("ecra", "sensor", "botao", "interruptor")]
-    if amb.alimentacao:
-        print(f"A placa não arranca: {amb.alimentacao}")
+    if sim.ambiente.em_reset:
+        print(f"O firmware nunca correu: {sim.ambiente.em_reset}", file=sys.stderr)
+        return 1
     if sim.houve_brownout:
         print("A placa teve brownout: o MCU ficou abaixo da tensão mínima.")
         if args.falhar_com_brownout:
@@ -904,7 +974,7 @@ def _correr(sim, args, amb) -> int:
                 porque = f" (não funciona: {m.p.detalhes['avaria']})" if m.p.detalhes.get("avaria") else ""
                 print(f"  {m.p.ref}: {m.transicoes} mudança(s){porque}")
             return 2
-    return 0
+    return 1 if falhou else 0
 
 
 def mostrar_perfil(sim, t_real: float) -> None:

@@ -307,6 +307,7 @@ function PcbsimImportarKicad(duplicar) {
     PcbsimFechar("DlgKicad");
     ["KPasta", "KFirmware", "KNome"].forEach((i) => (document.getElementById(i).value = ""));
     PcbsimMostrarLista();
+    if (j && (j.notas || []).length) PcbsimAviso("Projeto importado", j.notas.join("\n\n"));
   });
 }
 

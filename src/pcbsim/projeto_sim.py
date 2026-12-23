@@ -75,6 +75,7 @@ class ConfigSim:
     externos: list[dict] | None = None  # None = usar os encontrados automaticamente
     pecas: list[dict] = field(default_factory=list)
     notas: str = ""
+    leitura: list[str] = field(default_factory=list)  # o que se escolheu ao ler uma pasta sem .pcb_sim (não vai para o ficheiro)
 
     @property
     def pasta(self) -> Path:

@@ -164,8 +164,9 @@ def servir(estado: Estado, host: str = "127.0.0.1", port: int = 0) -> ThreadingH
                 ja = esp.importados_de(texto("pasta")) if texto("pasta") and not body.get("duplicar") else []
                 if ja:  # a janela pergunta antes de criar uma cópia
                     return {"duplicado": [{"id": p["id"], "nome": p["nome"]} for p in ja]}
-                p = esp.importar_kicad(texto("pasta"), texto("firmware") or None, texto("nome") or None)
-                return {"projeto": p["id"]}
+                notas: list[str] = []
+                p = esp.importar_kicad(texto("pasta"), texto("firmware") or None, texto("nome") or None, notas=notas)
+                return {"projeto": p["id"], "notas": notas}
             if path == "/importar-pcb_sim":
                 p = esp.registar(texto("ficheiro"))
                 return {"projeto": p["id"]}

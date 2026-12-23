@@ -1492,6 +1492,11 @@ function paraEnviar() {
   });
 }
 
+function fecharEditor() {
+  $("editor").hidden = true;
+  if (porRecarregar) aoMudarPlaca(porRecarregar);
+}
+
 async function guardarEditor(caminho) {
   const b = $("ed-guardar");
   b.disabled = true;
@@ -1500,13 +1505,13 @@ async function guardarEditor(caminho) {
     const r = await fetch("/config", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ externos: paraEnviar(), caminho: caminho || null, guardar: true }),
+      body: JSON.stringify({ externos: paraEnviar(), caminho: caminho || null, guardar: true, versao: edCfg.versao }),
     });
     const j = await r.json();
     if (!r.ok) { $("ed-erro").textContent = j.erro || "Não foi possível guardar."; return; }
     edCfg = j;
     mostrarFicheiro(j);
-    $("editor").hidden = true;
+    fecharEditor();
   } catch (err) {
     $("ed-erro").textContent = String(err);
   } finally {
@@ -1514,16 +1519,46 @@ async function guardarEditor(caminho) {
   }
 }
 
+function cabecalho(s) {
+  $("nome").textContent = s.nome || "pcbsim";
+  $("mcu").textContent = s.mcu ? `${s.mcu_ref} · ${s.mcu}` : "sem MCU";
+  nomesGpio = s.nomes_gpio || {};
+  document.title = s.nome ? `${s.nome} — pcbsim` : "pcbsim";
+}
+
 async function recarregarEstado() {
   const s = await fetch("/estado").then((r) => r.json());
+  cabecalho(s);
+  limparAvarias();
   for (const [ref, c] of [...states]) if (c.local === "externo" || semPlaca) states.delete(ref);
   $("externos").innerHTML = "";
   if (!s.perifericos.some((p) => p.local === "externo" || semPlaca)) $("externos").innerHTML = '<div class="empty">Nenhum periférico ligado aos conectores.</div>';
   s.perifericos.forEach(applyCard);
   renderAvisos(s);
-  markers.clear();
-  buildMarkers(s.avisos);
+  if (!semPlaca) buildMarkers(s.avisos);
+  mostrarEstado(s);
   return s;
+}
+
+// Os ficheiros do projeto mudaram no disco (gravados no KiCad, pela IA ou à mão) e o pcbsim já os leu outra vez.
+let porRecarregar = null; // a espera de fechar o editor (não perder o que lá está) ou de acabar o Reiniciar
+let aReiniciar = false;
+function aoMudarPlaca(d) {
+  if (!$("editor").hidden || aReiniciar) {
+    porRecarregar = { ...d, vista: d.vista || !!(porRecarregar && porRecarregar.vista) };
+    if (!aReiniciar) $("ed-erro").textContent = "O projeto mudou no disco. A vista atualiza-se ao fechar esta lista.";
+    return;
+  }
+  porRecarregar = null;
+  faixa("disco", d.erro ? "O projeto " + primeiraLinha(d.erro) : "");
+  if (d.erro) return;
+  if (d.vista) { // a placa em 3D é outra: a página toda, com a mesma câmara
+    guardarVista();
+    location.reload();
+  } else {
+    recarregarEstado();
+    carregarConfig().catch(() => {});
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1539,17 +1574,19 @@ let urlInicio = "";
 
 const primeiraLinha = (t) => String(t).split("\n")[0];
 
-function mostrarErro(texto) {
+// A faixa por cima da placa, com um motivo de cada vez: "erro" (não deu para simular), "energia" ou "disco".
+function faixa(tipo, texto) {
   const b = $("banner");
   if (texto) {
-    b.textContent = "Não deu para simular: " + primeiraLinha(texto);
-    b.dataset.tipo = "erro";
+    b.textContent = texto;
+    b.dataset.tipo = tipo;
     b.style.display = "block";
-  } else if (b.dataset.tipo === "erro") {
+  } else if (b.dataset.tipo === tipo) {
     b.style.display = "none";
     b.dataset.tipo = "";
   }
 }
+function mostrarErro(texto) { faixa("erro", texto ? "Não deu para simular: " + primeiraLinha(texto) : ""); }
 window.pcbsimErro = (texto) => { mostrarErro(texto); addSerial("Erro: " + texto); };
 
 function mostrarFase(f, erro) {
@@ -1588,11 +1625,7 @@ async function aoMudarFase(d) {
   if (d.fase === "a compilar" || (d.fase === antes && !d.erro)) return;
   // Preparar novo ou simulação nova: outros cartões, outros avisos.
   const s = await recarregarEstado();
-  if (fase === "simular") {
-    addSerial(s.mcu ? "── firmware a correr ──" : "── placa sem MCU: o circuito a correr ──");
-    setRunning(s.a_correr);
-    if (s.alimentacao) setUnpowered(s.alimentacao);
-  }
+  if (fase === "simular" && !s.alimentacao) addSerial(s.mcu ? "── firmware a correr ──" : "── placa sem MCU: o circuito a correr ──");
 }
 
 async function pedirFase(f) {
@@ -1609,8 +1642,14 @@ $("sep-preparar").addEventListener("click", () => { if (comFases && fase !== "pr
 $("sep-simular").addEventListener("click", () => { if (comFases && fase === "preparar") pedirFase("simular"); });
 $("acao-simular").addEventListener("click", async () => {
   if (!comFases || fase === "a compilar") return;
-  if (fase === "simular") await pedirFase("preparar"); // reiniciar: volta ao Preparar e compila de novo
-  pedirFase("simular");
+  aReiniciar = true; // a página não se recarrega entre os dois pedidos
+  try {
+    if (fase === "simular") await pedirFase("preparar"); // reiniciar: volta ao Preparar e compila de novo
+    await pedirFase("simular");
+  } finally {
+    aReiniciar = false;
+  }
+  if (porRecarregar) aoMudarPlaca(porRecarregar);
 });
 $("acao-parar").addEventListener("click", () => { if (comFases && fase !== "preparar") pedirFase("preparar"); });
 
@@ -1623,7 +1662,7 @@ document.querySelectorAll("aside .Seccao > h2").forEach((h) =>
 
 $("editar").addEventListener("click", abrirEditor);
 $("sm-fechar").addEventListener("click", () => ($("sem-modelo").hidden = true));
-$("ed-cancelar").addEventListener("click", () => ($("editor").hidden = true));
+$("ed-cancelar").addEventListener("click", fecharEditor);
 $("ed-add").addEventListener("click", adicionarExterno);
 $("ed-catalogo").addEventListener("change", (ev) => {
   const id = ev.target.value;
@@ -1685,6 +1724,20 @@ function frame(kind) {
   document.querySelectorAll("#vistas button").forEach((b) => b.classList.toggle("sel", b.dataset.v === kind));
 }
 document.querySelectorAll("#vistas button").forEach((b) => b.addEventListener("click", () => frame(b.dataset.v)));
+
+// A câmara passa por um recarregar da página (a placa mudou no disco).
+function guardarVista() {
+  sessionStorage.setItem("vista", JSON.stringify({ nome: document.title, p: camera.position.toArray(), t: controls.target.toArray(), u: camera.up.toArray() }));
+}
+function reporVista() {
+  const v = JSON.parse(sessionStorage.getItem("vista") || "null");
+  sessionStorage.removeItem("vista");
+  if (!v || v.nome !== document.title) return;
+  camera.up.fromArray(v.u);
+  camera.position.fromArray(v.p);
+  controls.target.fromArray(v.t);
+  controls.update();
+}
 
 // ---------------------------------------------------------------------------
 // Dica ao passar o rato
@@ -2349,10 +2402,16 @@ function setRunning(on, texto) {
 
 function setUnpowered(motivo) {
   if (fase === "simular") setRunning(false, "sem alimentação");
-  const b = $("banner");
-  b.textContent = "A placa não arranca: " + motivo;
-  b.dataset.tipo = "energia";
-  b.style.display = "block";
+  faixa("energia", "A placa não arranca: " + motivo);
+}
+
+let emBrownout = false; // o MCU parado, sem tensão ou com o EN à massa
+function mostrarEstado(s) {
+  if (s.alimentacao) { setUnpowered(s.alimentacao); return; }
+  faixa("energia", "");
+  if (fase !== "simular") return;
+  emBrownout = !!s.brownout;
+  setRunning(s.a_correr && !s.brownout, s.brownout ? (s.em_reset ? "em reset" : "brownout") : "");
 }
 
 // ---------------------------------------------------------------------------
@@ -2372,6 +2431,9 @@ function ringMesh(color, r) {
 }
 
 function buildMarkers(avisos) {
+  for (const o of markers.children) { o.geometry.dispose(); o.material.dispose(); }
+  markers.clear();
+  markerList.length = 0;
   root.add(markers);
   avisos.forEach((a, i) => {
     const pts = a.pontos || [], lines = a.linhas || [];
@@ -2404,16 +2466,20 @@ function buildMarkers(avisos) {
 }
 
 const brokenMat = new THREE.MeshBasicMaterial({ color: 0xf07a6e, wireframe: true, transparent: true, opacity: 0.8 });
-const broken = new Set();
+const broken = new Map(); // componente -> caixa vermelha
+function limparAvarias() {
+  for (const b of broken.values()) { b.removeFromParent(); b.geometry.dispose(); }
+  broken.clear();
+}
 function markBroken(ref) {
   const conn = ref.split(".")[0];
   const e = byRef.get(conn);
   if (!e || broken.has(conn)) return;
-  broken.add(conn);
   const [x1, y1, x2, y2] = e.fp.caixa;
   const b = new THREE.Mesh(new THREE.BoxGeometry(x2 - x1 + 0.8, e.fp.altura + 0.8, y2 - y1 + 0.8), brokenMat);
   b.position.set((x1 + x2) / 2, e.fp.altura / 2, (y1 + y2) / 2);
   e.group.add(b);
+  broken.set(conn, b);
 }
 
 let focusAnim = null;
@@ -2432,14 +2498,13 @@ function focusOn(i) {
 function renderAvisos(s) {
   const av = $("avisos");
   av.innerHTML = "";
-  const erros = s.avisos.filter((a) => a.gravidade === "erro").length;
+  const erros = s.avisos.filter((a) => a.gravidade === "erro").length, noCobre = s.avisos_cobre || 0;
   const cobre = s.origem === "cobre da PCB";
   $("navisos").textContent = s.avisos.length || "";
-  $("resumo").innerHTML = cobre
-    ? (erros
-        ? `<b class="mau">${erros} erro${erros > 1 ? "s" : ""}</b> · a simulação usa as ligações reais do cobre`
-        : `<b class="bom">Cobre igual ao esquemático</b> · a simulação usa as ligações reais do cobre`)
-    : "Sem .kicad_pcb: ligações só do esquemático";
+  $("resumo").innerHTML = (erros ? `<b class="mau">${erros} erro${erros > 1 ? "s" : ""}</b> · `
+      : cobre && noCobre ? `<b class="medio">Cobre com ${noCobre} aviso${noCobre > 1 ? "s" : ""}</b> · `
+      : cobre ? '<b class="bom">Cobre igual ao esquemático</b> · ' : "")
+    + (cobre ? "a simulação usa as ligações reais do cobre" : "sem .kicad_pcb: ligações só do esquemático");
   if (!s.avisos.length) av.innerHTML = "<li>Sem avisos.</li>";
   s.avisos.forEach((a, i) => {
     const li = document.createElement("li");
@@ -2461,18 +2526,19 @@ function renderAvisos(s) {
 async function init() {
   const pedido = new URLSearchParams(location.search).get("fase"); // vindo do Início: ?fase=simular
   if (pedido) history.replaceState(null, "", location.pathname);
+  // Primeiro a ligação dos eventos: o que mudar enquanto se lê o estado e a placa fica na fila.
+  const es = new EventSource("/eventos"), fila = [];
+  es.onmessage = (m) => fila.push(JSON.parse(m.data));
+  await new Promise((ok) => { es.onopen = ok; setTimeout(ok, 2000); });
   const [pcb, s] = await Promise.all([fetch("/placa").then((r) => r.json()), fetch("/estado").then((r) => r.json()), carregarIcones()]);
   comFases = !!s.fase;
   urlInicio = s.inicio || "";
   if (s.fase === "inicio" && urlInicio) { location.href = urlInicio; return; } // nenhum projeto aberto
-  $("nome").textContent = s.nome || "pcbsim";
-  $("mcu").textContent = s.mcu ? `${s.mcu_ref} · ${s.mcu}` : "sem MCU";
-  nomesGpio = s.nomes_gpio || {};
-  document.title = s.nome ? `${s.nome} — pcbsim` : "pcbsim";
+  cabecalho(s);
   $("sep-preparar").hidden = !comFases;
   $("inicio").hidden = !urlInicio;
   if (comFases) mostrarFase(s.fase, s.erro);
-  else setRunning(s.a_correr);
+  mostrarEstado(s);
   mostrarAcoes();
 
   if (pcb && pcb.contorno) {
@@ -2489,6 +2555,7 @@ async function init() {
     controls.maxDistance = size * 6;
     controls.minDistance = 5;
     frame("iso");
+    reporVista();
   }
   $("loading").remove();
 
@@ -2498,18 +2565,15 @@ async function init() {
   renderAvisos(s);
   if (pcb && pcb.contorno) buildMarkers(s.avisos);
   if (pcb && pcb.componentes) loadModels(pcb);
-  if (s.alimentacao) setUnpowered(s.alimentacao);
   if (comFases && s.fase !== "simular") (s.registo || []).forEach(addSerial); // a compilação (ou a última, se falhou)
   if (s.erro) addSerial("Erro: " + s.erro);
   s.serie.forEach(addSerial);
   carregarConfig().catch(() => {});
   ligarApi();
 
-  let emBrownout = false;
-  const es = new EventSource("/eventos");
-  es.onmessage = (m) => {
-    const ev = JSON.parse(m.data);
+  const tratar = (ev) => {
     if (ev.tipo === "fase") { aoMudarFase(ev.dados); return; }
+    if (ev.tipo === "placa") { aoMudarPlaca(ev.dados); return; }
     if (ev.tipo === "compilacao") { addSerial(ev.dados.linha); return; }
     if (fase === "simular") $("tempo").textContent = ev.t.toFixed(1).replace(".", ",") + " s";
     if (ev.tipo === "periferico") applyCard(ev.dados);
@@ -2531,7 +2595,13 @@ async function init() {
       }
     }
   };
-  es.onerror = () => { if (!s.alimentacao && fase === "simular") setRunning(false); };
+  es.onmessage = (m) => tratar(JSON.parse(m.data));
+  fila.filter((ev) => ev.n > (s.n || 0)).forEach(tratar); // os outros já estão no estado que se leu
+  es.onerror = () => { if (fase === "simular") setRunning(false, "sem ligação"); };
+  es.onopen = async () => { // a ligação caiu e voltou (o Mac adormeceu): o que aconteceu entretanto não chegou
+    const e = await recarregarEstado();
+    if (comFases && e.fase !== fase) { mostrarFase(e.fase, e.erro); mostrarEstado(e); }
+  };
   if (comFases && pedido === "simular" && s.fase === "preparar") pedirFase("simular");
   else if (comFases && pedido === "preparar" && s.fase !== "preparar") pedirFase("preparar");
   window.__pcbsimReady = true;

@@ -50,27 +50,44 @@ def find_pio() -> str:
     )
 
 
-def default_env(project: Path) -> str:
+def _lista(valor: str) -> list[str]:
+    """Uma lista do platformio.ini: separada por vírgulas ou uma por linha, com comentários (`; ...`) no fim."""
+    return [x.strip() for linha in valor.splitlines() for x in re.sub(r"(^|\s);.*$", "", linha).split(",") if x.strip()]
+
+
+def _ler_ini(project: Path) -> configparser.ConfigParser:
+    """O platformio.ini do projeto, com os ficheiros do `extra_configs` dele."""
     ini = project / "platformio.ini"
     if not ini.exists():
         raise FirmwareError(f"{project} não tem platformio.ini")
-    cp = configparser.ConfigParser(interpolation=None)
-    cp.read(ini, encoding="utf-8")
-    if cp.has_option("platformio", "default_envs"):
-        return cp.get("platformio", "default_envs").split(",")[0].strip()
-    envs = [s[4:] for s in cp.sections() if s.startswith("env:")]
-    if not envs:
+    cp = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        cp.read(ini, encoding="utf-8")
+        for padrao in _lista(cp.get("platformio", "extra_configs", fallback="")):
+            cp.read(sorted(project.glob(padrao)) if not Path(padrao).is_absolute() else [padrao], encoding="utf-8")
+    except (configparser.Error, UnicodeDecodeError, ValueError) as e:
+        raise FirmwareError(f"não consigo ler o platformio.ini de {project}: {e}") from None
+    return cp
+
+
+def _envs(cp: configparser.ConfigParser) -> list[str]:
+    return [s[4:] for s in cp.sections() if s.startswith("env:")]
+
+
+def default_env(project: Path) -> str:
+    """O env que o PlatformIO compila por omissão: o primeiro do `default_envs` ou o primeiro do ficheiro."""
+    cp = _ler_ini(project)
+    escolhidos = _lista(cp.get("platformio", "default_envs", fallback=""))
+    if not escolhidos and not _envs(cp):
         raise FirmwareError("platformio.ini sem nenhuma secção [env:...]")
-    return envs[0]
+    return (escolhidos or _envs(cp))[0]
 
 
 def envs_por_nucleo(project: Path, env: str | None = None) -> tuple[str, str | None]:
     """Num projeto de dois núcleos (STM32H745/H747): (env do Cortex-M7, env do Cortex-M4).
     O do M4 é o [env:...] cujo nome acaba em cm4/m4 (cm4, nucleo_cm4, h745_CM4...); o do
     M7 é o `env` dado, o que acaba em cm7/m7 ou o primeiro dos outros. Sem env do M4: None."""
-    cp = configparser.ConfigParser(interpolation=None)
-    cp.read(project / "platformio.ini", encoding="utf-8")
-    envs = [s[4:] for s in cp.sections() if s.startswith("env:")]
+    envs = _envs(_ler_ini(project))
     m4 = [e for e in envs if re.search(r"(^|[_-])c?m4$", e, re.I)]
     resto = [e for e in envs if e not in m4]
     m7 = env or next((e for e in resto if re.search(r"(^|[_-])c?m7$", e, re.I)), None) or (resto[0] if resto else default_env(project))
@@ -190,6 +207,29 @@ def e_sketch(pasta: str | os.PathLike) -> bool:
     """Pasta de um sketch do Arduino: tem um .ino com o nome da pasta."""
     p = Path(pasta)
     return p.is_dir() and (p / f"{p.name}.ino").exists()
+
+
+def e_projeto(pasta: str | os.PathLike | None) -> bool:
+    """Pasta com um firmware que o pcbsim sabe compilar: um projeto do PlatformIO ou um sketch do Arduino."""
+    return pasta is not None and ((Path(pasta) / "platformio.ini").exists() or e_sketch(pasta))
+
+
+_NAO_SAO_PROJETOS = {".pio", ".pcbsim", "libdeps", "lib", "libraries", "managed_components", "node_modules", "examples", "exemplos"}
+
+
+def procurar(pasta: Path) -> list[Path]:
+    """Os firmwares de uma pasta de projeto, o mais provável primeiro: `firmware/`, a própria pasta e depois os
+    menos fundos (fora os das bibliotecas). Com um platformio.ini, os sketches do Arduino não contam."""
+    def fora(p: Path) -> bool:
+        return bool(_NAO_SAO_PROJETOS & set(p.relative_to(pasta).parts))
+
+    def ordem(p: Path) -> tuple:
+        return (p not in (pasta / "firmware", pasta), p == pasta, len(p.parts), str(p).lower())
+
+    pio = {f.parent for f in pasta.rglob("platformio.ini") if not fora(f.parent)}
+    if (pasta / "platformio.ini").exists():  # os outros são exemplos ou partes deste projeto
+        pio = {p for p in pio if p in (pasta, pasta / "firmware")}
+    return sorted(pio or {f.parent for f in pasta.rglob("*.ino") if f.stem == f.parent.name and not fora(f.parent)}, key=ordem)
 
 
 def find_arduino_cli() -> str:

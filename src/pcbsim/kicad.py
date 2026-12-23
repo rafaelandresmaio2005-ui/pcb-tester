@@ -60,6 +60,26 @@ def load(path: str | os.PathLike, use_kicad_cli: bool | None = None) -> Netlist:
     return parse_schematic_file(p)
 
 
+_FOLHA = re.compile(r'\(property\s+"Sheet ?file"\s+"([^"]+)"')
+
+
+def folhas(sch: str | os.PathLike) -> list[Path]:
+    """O esquemático e as folhas dele (o ficheiro de cada folha, e as folhas dessas), sem repetir."""
+    out: list[Path] = []
+    fila = [Path(sch)]
+    while fila:
+        p = Path(os.path.normpath(fila.pop(0)))
+        if p in out:
+            continue
+        out.append(p)
+        try:
+            texto = p.read_text(encoding="utf-8", errors="replace") if p.suffix == ".kicad_sch" else ""
+        except OSError:
+            continue
+        fila += [p.parent / nome for nome in _FOLHA.findall(texto)]
+    return out
+
+
 def find_kicad_cli() -> str | None:
     env = os.environ.get("PCBSIM_KICAD_CLI")
     if env and Path(env).exists():

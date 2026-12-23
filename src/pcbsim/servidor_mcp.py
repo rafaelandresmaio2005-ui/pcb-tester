@@ -367,10 +367,12 @@ def t_criar_pcb_sim(a: dict) -> str:
     pasta = _caminho(a.get("projeto", ""))
     if pasta.is_file():
         pasta = pasta.parent
+    notas: list[str] = []
     try:
-        sch, fw = find_project(pasta, exigir_firmware=False)
+        sch, fw = find_project(pasta, exigir_firmware=False, notas=notas)
     except SystemExit as e:
         raise ErroFerramenta(str(e.code))
+    escolhas = "".join(f"\nAtenção: {n}" for n in notas)
     pcb = find_pcb(sch)
     nome = a.get("nome") or None
     if not a.get("destino"):
@@ -390,7 +392,7 @@ def t_criar_pcb_sim(a: dict) -> str:
                 raise ErroFerramenta(str(e))
             esp.guardar()
             f = Path(proj["placas"][0]["pcb_sim"])
-            return f"Criado {f} (espaço de trabalho do pcbsim; aparece no Início).\n\n```toml\n{f.read_text(encoding='utf-8')}```"
+            return f"Criado {f} (espaço de trabalho do pcbsim; aparece no Início).{escolhas}\n\n```toml\n{f.read_text(encoding='utf-8')}```"
     destino = Path(os.path.expanduser(a["destino"])).resolve()
     if destino.suffix != projeto_sim.EXTENSAO:
         destino = destino / f"{nome or pasta.name}{projeto_sim.EXTENSAO}"
@@ -398,6 +400,7 @@ def t_criar_pcb_sim(a: dict) -> str:
         raise ErroFerramenta(f"a pasta {destino.parent} não existe")
     _fora_das_origens(destino, pasta, sch.parent, pcb.parent if pcb else None, fw)
     cfg = projeto_sim.novo(destino.parent, sch, pcb, fw, nome or destino.stem)
+    cfg.notas = "\n".join([cfg.notas, *notas]).strip()
     cfg.caminho = destino
     if destino.exists() and not a.get("substituir"):
         raise ErroFerramenta(f"{destino} já existe: lê-o com ler_pcb_sim, ou passa substituir=true")
@@ -406,7 +409,7 @@ def t_criar_pcb_sim(a: dict) -> str:
     cfg.externos = projeto_sim.externos_para_criar(amb, fw)
     f = projeto_sim.guardar(cfg)
     componentes.registar_seguro(nl, sch, amb.pecas)
-    return f"Criado {f}.\n\n```toml\n{f.read_text(encoding='utf-8')}```"
+    return f"Criado {f}.{escolhas}\n\n```toml\n{f.read_text(encoding='utf-8')}```"
 
 
 def t_ler_pcb_sim(a: dict) -> str:
