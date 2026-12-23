@@ -533,6 +533,8 @@ class PlacaDC:
         for ref, els in self.elementos.items():
             d = out.setdefault(ref, {"pinos": {}})
             p_w, i_a = 0.0, None
+            if diodos := [abs(el.corrente(c)) for el in els if isinstance(el, Diode)]:
+                d["i_diodo_a"] = max(diodos)
             for el in els:
                 if isinstance(el, Resistor):
                     i = el.corrente(c)
@@ -605,6 +607,105 @@ R_EXTERNA_OHM = 100.0  # sinal analógico num conector (sim.R_FONTE_EXTERNA_OHM)
 def _ma(i: float) -> str:
     """0.0014 -> '1,4 mA', 14e-6 -> '14 µA'."""
     return (f"{i * 1e3:.2g} mA" if i >= 0.95e-4 else f"{i * 1e6:.2g} µA").replace(".", ",")
+
+
+# Pinos de strapping no arranque: pull interno do chip (1 para cima, 0 para baixo), o nível que estraga o arranque,
+# a gravidade e o que acontece (datasheets do ESP32 e do ESP32-S3, "Strapping Pins"; R_PU/R_PD = 45 kΩ típ.).
+R_PULL_STRAP_OHM = 45e3
+_PROGRAMACAO = "o chip fica no modo de programação e o firmware não corre"
+_STRAPPING = {
+    "esp32": {0: (1, 0, "erro", _PROGRAMACAO),
+              12: (0, 1, "erro", "o chip dá 1,8 V à flash (MTDI) e um módulo com flash de 3,3 V, como o WROOM-32, não arranca (a não "
+                                 "ser que tenha a tensão gravada no eFuse)"),
+              15: (1, 0, "info", "o arranque da ROM não escreve na porta série")},
+    "esp32s3": {0: (1, 0, "erro", _PROGRAMACAO),
+                45: (0, 1, "aviso", "o chip dá 1,8 V à flash e, se o módulo não tiver a tensão gravada no eFuse, uma flash de 3,3 V não arranca")},
+}
+
+
+def avisos_strapping(placa: PlacaDC, amb: Ambiente) -> list[Aviso]:
+    """Pinos de strapping que o circuito da placa põe no nível errado quando o chip sai do reset (com o pull
+    interno do pino, os botões soltos e as saídas em entrada). O QEMU não lê estes pinos: arranca sempre."""
+    out = []
+    regras = _STRAPPING.get(amb.mcu.familia, {}) if amb.mcu is not None else {}
+    reles, palpite = dict(placa.reles), dict(placa._palpite)
+    try:
+        for g, (pull, mau, gravidade, efeito) in regras.items():
+            net, vio = placa.gpio_net.get(g), placa.drive.get("v", 3.3)
+            if not net:
+                continue
+            externas = {} if net in placa.rails else {net: (vio * pull, R_PULL_STRAP_OHM)}
+            v = placa.resolver({}, externas=externas).nets.get(net)
+            if v is None:
+                continue
+            nivel = 1 if v >= 0.75 * vio else 0 if v <= 0.25 * vio else None
+            if nivel == 1 - mau:
+                continue
+            pecas = sorted({c.ref for c, _ in placa.nl.members(net)} - {placa.mcu_ref}, key=_natural)
+            onde = f"o GPIO{g} do {placa.mcu_ref} fica a {_vg(round(v, 2))} no arranque ({', '.join(pecas[:5])})"
+            if nivel is None:
+                if gravidade != "info":
+                    out.append(Aviso("aviso", f"Pino de strapping: {onde}, entre o 0 e o 1: o modo de arranque fica ao acaso.", [placa.mcu_ref, *pecas], "strapping"))
+            else:
+                out.append(Aviso(gravidade, f"Pino de strapping: {onde}: {efeito}.", [placa.mcu_ref, *pecas], "strapping"))
+    finally:
+        placa.reles, placa._palpite = reles, palpite
+    return out
+
+
+# O que se compara com o máximo da ficha: (campo da solução, máximo no `eletrico`, como se diz).
+_MAXIMOS = (("i_diodo_a", "if_max_a", "no {}"), ("ic_a", "ic_max_a", "no coletor"), ("id_a", "id_max_a", "no dreno"))
+
+
+def avisos_correntes(placa: PlacaDC, amb: Ambiente, bib: Biblioteca, comandos: dict | None = None) -> list[Aviso]:
+    """LEDs, díodos e transístores com mais corrente do que o máximo da ficha: a placa em repouso, com cada saída
+    do MCU a 0 e a 1, com cada botão ou interruptor fechado e com todas as saídas ligadas. Uma ficha sem o máximo
+    (as genéricas) não se verifica."""
+    limites = {}
+    for ref in {k.split(":")[0] for k in (*placa.elementos, *placa.originais)}:
+        r = bib.identificar(placa.nl.components[ref])
+        for campo, chave, onde in _MAXIMOS:
+            if r is not None and (maximo := r.limite(chave)):
+                limites.setdefault(ref, []).append((campo, maximo, onde.format("LED" if r.tipo in ("led", "opto") else "díodo")))
+    if not limites:
+        return []
+    gpios = {p.gpio for p in amb.perifericos if p.gpio >= 0 and p.tipo in ("led", "rele", "carga", "sinal")}
+    gpios |= {c for cs in (comandos or {}).values() for c in cs if isinstance(c, int)}
+    gpios = sorted(gpios & set(placa.gpio_net))
+    estados = [("", {}, {})] + [(f" com o GPIO{g} a {n}", {g: str(n)}, {}) for g in gpios for n in (0, 1)]
+    estados += [(f" com o {ref} fechado", {}, {ref: True}) for ref in placa.refs_interruptores()]
+    piores: dict[tuple[str, str], tuple] = {}
+    reles, palpite = dict(placa.reles), dict(placa._palpite)
+
+    def ver(quando: str, niveis: dict, fechados: dict, est=None) -> None:
+        sol = placa.resolver(niveis, est.tensoes if est else None, est, fechados)
+        for ref, lista in limites.items():
+            d = sol.componentes.get(ref, {})
+            for campo, maximo, onde in lista:
+                valores = [(ref, d.get(campo))] + [(n, u.get(campo)) for n, u in (d.get("unidades") or {}).items()]
+                if campo != "ic_a" and ref in {k.split(":")[0] for k in placa.passa}:  # em série na alimentação
+                    valores.append((ref, d.get("i_a")))
+                for nome, i in valores:
+                    # Só conta outra situação se for claramente pior: a primeira diz-se sem mais nada.
+                    if i is not None and abs(i) > maximo * 1.001 and abs(i) > 1.05 * piores.get((nome.split(".")[0], campo), (0, 0))[1]:
+                        piores[nome.split(".")[0], campo] = (nome, abs(i), maximo, onde, quando)
+
+    try:
+        for quando, niveis, fechados in estados:
+            placa.reles, placa._palpite = dict(reles), dict(palpite)
+            ver(quando, niveis, fechados)
+        if amb.energia is not None:
+            with amb.energia.tudo_ligado():
+                est = amb.energia.passo({})
+            ver(" com a alimentação toda ligada", {}, {}, est)
+    finally:
+        placa.reles, placa._palpite = reles, palpite
+    return [Aviso("erro", f"{nome}: passam {_ma3(i)} {onde}{quando}, acima do máximo ({_ma3(maximo)}).", [nome.split(".")[0]], "eletrico")
+            for (_, _), (nome, i, maximo, onde, quando) in sorted(piores.items(), key=lambda x: _natural(x[0][0]))]
+
+
+def _ma3(i: float) -> str:
+    return (f"{i:.2f} A" if i >= 1 else f"{i * 1e3:.1f} mA").replace(".", ",")
 
 
 def avisos_pinos(placa: PlacaDC, amb: Ambiente) -> list[Aviso]:

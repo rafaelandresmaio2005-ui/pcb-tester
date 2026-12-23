@@ -124,9 +124,8 @@ def test_rele_de_12v_numa_placa_de_5v():
     assert any("precisa de 9,00 V" in a.mensagem for a in res.avisos)
 
 
-def test_corrente_a_mais_no_led_e_no_gpio():
+def test_corrente_a_mais_no_gpio():
     amb, res, p = _eletrico({"R9": "47"})
-    assert any(a.gravidade == "erro" and "D2: passam" in a.mensagem for a in res.avisos)
     assert any("GPIO21 a 0: o pino absorve" in a.mensagem for a in res.avisos)
 
 

@@ -322,6 +322,12 @@ def _montar(amb, usada, bib, sch: Path, pcb: Path | None, usar_cobre: bool, cfg)
         amb.avisos.append(board.Aviso(
             "erro", f"{c.ref}: não consigo ler o valor {c.value!r} como resistência (ex.: 330, 4k7, 10k); "
             "na simulação fica como circuito aberto.", [c.ref], "biblioteca"))
+    for c in sorted(usada.components.values(), key=lambda c: biblioteca._natural(c.ref)):
+        r = bib.identificar(c)
+        if r is not None and r.peca.eletrico.get("zener") and not biblioteca.nao_montado(c) and eletrico.zener(c) is None:
+            amb.avisos.append(board.Aviso(
+                "aviso", f"{c.ref} ({c.value}): não sei a tensão deste zener e na simulação ele não segura nada; escreve-a no valor (ex.: 3V3).",
+                [c.ref], "biblioteca"))
     variaveis = [c for c in usada.components.values() if bib.tipo(c) == "resistencia" and not biblioteca.nao_montado(c) and c not in ilegiveis
                  and re.search(r"R_Variable|R_Trim|R_Pot|rheostat|re[oó]stato|vari[aá]vel|trimmer", f"{c.value} {c.lib_id}", re.I)]
     for c in sorted(variaveis, key=lambda c: biblioteca._natural(c.ref)):
@@ -341,6 +347,8 @@ def _montar(amb, usada, bib, sch: Path, pcb: Path | None, usar_cobre: bool, cfg)
         energia.juntar_circuito(amb.energia, amb.dc)
     if not amb.alimentacao:
         res.avisos.extend(dc.avisos_pinos(amb.dc, amb))
+        res.avisos.extend(dc.avisos_strapping(amb.dc, amb))
+        res.avisos.extend(dc.avisos_correntes(amb.dc, amb, bib, res.comandos))
     from . import termica
 
     pasta = getattr(cfg, "pasta", None) if cfg is not None and getattr(cfg, "caminho", None) else None

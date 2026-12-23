@@ -85,12 +85,13 @@ eletrico = { vgs_th_v = 1.5, vgs_on_v = 4.5, rds_on_ohm = 3.5, id_max_a = 0.2 }
 
 [[peca]]
 id = "AO3400"
+# Id contínua a 25 °C: AO3400A 5,7 A (AOS), IRLML2502 4,2 A (Infineon); o SI2302 vai de 2,1 a 3 A conforme o fabricante.
 tipo = "nmos"
 descricao = "MOSFET N 30 V / 5 A, nível lógico"
 prioridade = 100
 reconhecer.valor = ["AO3400", "SI2302", "IRLML2502", "IRLML6344"]
 pinos = { d = ["D"], g = ["G"], s = ["S"] }
-eletrico = { vgs_th_v = 1.0, vgs_on_v = 2.5, rds_on_ohm = 0.05, id_max_a = 4.0 }
+eletrico = { vgs_th_v = 1.0, vgs_on_v = 2.5, rds_on_ohm = 0.05, id_max_a = { "AO3400" = 5.7, "SI2302" = 2.1, "IRLML2502" = 4.2 } }
 
 [[peca]]
 id = "BUK9M15-60E"
@@ -99,7 +100,7 @@ descricao = "MOSFET N 60 V LFPAK33, nível lógico (Nexperia BUK9Mxx)"
 prioridade = 100
 reconhecer.valor = ["BUK9M\\d+-\\d+"]
 pinos = { d = ["D", "5"], g = ["G", "4"], s = ["S", "1"] }
-eletrico = { vgs_th_v = 1.7, vgs_on_v = 5.0, rds_on_ohm = 0.015, id_max_a = 30.0 }
+eletrico = { vgs_th_v = 1.7, vgs_on_v = 5.0, rds_on_ohm = 0.015, id_max_a = { "BUK9M15-60" = 47.0 } }
 
 [[peca]]
 id = "pmos"
@@ -109,7 +110,7 @@ prioridade = 10
 reconhecer.lib = ["P-MOS", "PMOS", "Q_PMOS"]
 reconhecer.valor = ["WPM2015", "AO3401", "SI2301"]
 pinos = { d = ["D"], g = ["G"], s = ["S"] }
-eletrico = { vgs_th_v = -1.0, vgs_on_v = -2.5, rds_on_ohm = 0.1, id_max_a = 2.0 }
+eletrico = { vgs_th_v = -1.0, vgs_on_v = -2.5, rds_on_ohm = 0.1, id_max_a = { "AO3401" = 4.2, "SI2301" = 2.2 } }
 
 [[peca]]
 id = "nmos"
@@ -118,4 +119,4 @@ descricao = "MOSFET N genérico"
 prioridade = 10
 reconhecer.lib = ["N-MOS", "NMOS", "Q_NMOS"]
 pinos = { d = ["D"], g = ["G"], s = ["S"] }
-eletrico = { vgs_th_v = 2.0, vgs_on_v = 4.5, rds_on_ohm = 0.5, id_max_a = 0.5 }
+eletrico = { vgs_th_v = 2.0, vgs_on_v = 4.5, rds_on_ohm = 0.5 }

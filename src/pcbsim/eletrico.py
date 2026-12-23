@@ -23,7 +23,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from .biblioteca import Biblioteca, Reconhecido, _natural, nao_montado, so_montadas, valor_si
+from .biblioteca import Biblioteca, Reconhecido, _natural, nao_montado, so_montadas, valor_si, textos_valor
 from .board import Ambiente, Aviso, Periferico, _led_colour, _supply_voltage
 from .netlist import Netlist
 from .nomes import e_massa
@@ -93,6 +93,8 @@ class Diode:
     vf: float
     i_ref: float
     n: float = 1.9
+    vz: float = 0.0  # zener: tensão inversa em que conduz `iz` (0 = não conduz ao contrário)
+    iz: float = 0.005
 
     def __post_init__(self):
         self.nvt = self.n * VT
@@ -100,7 +102,11 @@ class Diode:
 
     def i_and_g(self, vd: float):
         e, de = _lexp(vd / self.nvt)
-        return self.Is * (e - 1), self.Is * de / self.nvt
+        i, g = self.Is * (e - 1), self.Is * de / self.nvt
+        if self.vz:
+            e, de = _lexp(-(vd + self.vz) / VT)
+            i, g = i - self.iz * e, g + self.iz * de / VT
+        return i, g
 
     def stamp(self, c: _Ctx, F, J):
         i, g = self.i_and_g(c.v(self.a) - c.v(self.k))
@@ -493,6 +499,28 @@ def _build(nl: Netlist, bib: Biblioteca, start: list[str], rails: dict[str, floa
     return circ
 
 
+# 1N4728 a 1N4764 (1 W), por ordem; a corrente de teste é a de 0,25 W (76 mA no 1N4728A, 49 mA no 1N4733A).
+_VZ_1N47 = (3.3, 3.6, 3.9, 4.3, 4.7, 5.1, 5.6, 6.2, 6.8, 7.5, 8.2, 9.1, 10, 11, 12, 13, 15, 16, 18, 20, 22, 24, 27, 30, 33, 36, 39, 43, 47, 51, 56,
+            62, 68, 75, 82, 91, 100)
+
+
+def zener(comp) -> tuple[float, float] | None:
+    """(tensão nominal, corrente a que se mede) de um zener, pelo valor ou MPN: BZX84C3V3, BZT52C12, 1N4733A, "5V1",
+    "12V". None se não se consegue ler."""
+    for t in textos_valor(comp):
+        if m := re.search(r"1N47([2-6]\d)", t, re.I):
+            k = int(m[1]) - 28
+            if 0 <= k < len(_VZ_1N47):
+                return float(_VZ_1N47[k]), 0.25 / _VZ_1N47[k]
+        m = re.search(r"(\d+)V(\d+)", t, re.I) or re.search(r"(?:BZ[XTVDG]\d+|MM\dZ|MMBZ|PDZ|PZU|UDZ[SV]?|TFZ|HZ)-?[A-D]?(\d+)()", t, re.I) \
+            or re.search(r"(\d+(?:[.,]\d+)?)()\s*V\b", t, re.I)
+        if m:
+            vz = float(f"{m[1]}.{m[2]}" if m[2] else m[1].replace(",", "."))
+            if vz > 0:
+                return vz, 0.005
+    return None
+
+
 def _elements(comp, r: Reconhecido, pior: bool) -> list:
     e = r.peca.eletrico
     t = r.tipo
@@ -510,7 +538,8 @@ def _elements(comp, r: Reconhecido, pior: bool) -> list:
     if t in ("led", "diodo"):
         vf = e.get("vf_por_cor", {}).get(_led_colour(comp.value), 2.0) if t == "led" else e.get("vf_v", 0.7)
         # Num par (BAT54C, BAV99) o segundo díodo é o "D1:2".
-        return [Diode(comp.ref if i == 0 else f"{comp.ref}:{i + 1}", u["anodo"].net, u["catodo"].net, vf, e.get("if_a", 0.01), e.get("n", 1.9))
+        vz, iz = zener(comp) or (0.0, 0.005) if e.get("zener") else (0.0, 0.005)
+        return [Diode(comp.ref if i == 0 else f"{comp.ref}:{i + 1}", u["anodo"].net, u["catodo"].net, vf, e.get("if_a", 0.01), e.get("n", 1.9), vz, iz)
                 for i, u in enumerate(r.unidades()) if u.get("anodo") and u.get("catodo") and u["anodo"].net and u["catodo"].net]
     if t in ("npn", "pnp"):
         out = []
@@ -896,27 +925,6 @@ def apply(amb: Ambiente, nl: Netlist, bib: Biblioteca, res: Resultado) -> None:
                         "eletrico",
                     )
                 )
-        if r.tipo == "led" and novo in ("alto", "baixo"):
-            n_on = 1 if novo == "alto" else 0
-            i = est[n_on][alvo]["i_a"]
-            imax = r.peca.eletrico.get("if_max_a", 0.025)
-            if i > imax:
-                avisos.append(Aviso("erro", f"{p.ref}: passam {_fmt_ma(i)} no LED, acima do máximo ({_fmt_ma(imax)}).", [p.ref], "eletrico"))
-    # Transístores acima da corrente máxima.
-    vistos = set()
-    for g, est in res.estados.items():
-        for nivel in (0, 1):
-            for ref, d in est[nivel].items():
-                if "ic_a" not in d or ref in vistos:
-                    continue
-                comp = nl.components.get(ref.split(".")[0].split(":")[0])
-                r = bib.identificar(comp) if comp is not None else None
-                if r is None:
-                    continue
-                imax = r.peca.eletrico.get("ic_max_a")
-                if imax and d["ic_a"] > imax:
-                    vistos.add(ref)
-                    avisos.append(Aviso("erro", f"{ref}: corrente de coletor {_fmt_ma(d['ic_a'])}, acima do máximo ({_fmt_ma(imax)}).", [comp.ref], "eletrico"))
 
 
 def _ligada(placa, p: Periferico, r: Reconhecido | None, saida: str, sol) -> tuple[bool, float]:

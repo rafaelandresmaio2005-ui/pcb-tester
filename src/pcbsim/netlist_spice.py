@@ -30,6 +30,7 @@ from . import alimentacao
 from .biblioteca import Biblioteca, Reconhecido, nao_montado, resolve_pin, valor_si
 from .board import _led_colour
 from .energia import V_MASSA_MAX, Comando, Fonte, Ligacao
+from .eletrico import zener
 from .netlist import Component, Netlist
 from .nomes import e_massa
 
@@ -446,7 +447,9 @@ class _Gerador:
             vf = e.get("vf_por_cor", {}).get(_led_colour(comp.value), 2.0) if t == "led" else e.get("vf_v", 0.7)
             n, i_f = e.get("n", 1.9), e.get("if_a", 0.01)
             i_s = i_f / math.expm1(min(vf / (n * VT), 300))
-            self.modelos.append(f".model D_{ref} D(IS={_num(i_s)} N={_num(n)} RS=0.5)")
+            z = zener(comp) if e.get("zener") else None
+            bv = f" BV={_num(z[0])} IBV={_num(z[1])} NBV=1" if z else ""
+            self.modelos.append(f".model D_{ref} D(IS={_num(i_s)} N={_num(n)} RS=0.5{bv})")
             for i, (a, k) in enumerate(pares):
                 self.linhas.append(f"D{ref}{f'_{i + 1}' if i else ''} {self.no(a.net)} {self.no(k.net)} D_{ref}")
         elif t in ("npn", "pnp"):
