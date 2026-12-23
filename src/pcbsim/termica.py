@@ -67,6 +67,8 @@ class FichaTermica:
 
 
 def ficha(d: dict, origem: str = "") -> FichaTermica:
+    if not isinstance(d, dict):
+        raise ErroFicha("a ficha tem de ser uma tabela: escreve [[termico]] (com dois parênteses retos)")
     fid = str(d.get("id") or "").strip()
     if not fid:
         raise ErroFicha("falta o id")
@@ -85,6 +87,8 @@ def ficha(d: dict, origem: str = "") -> FichaTermica:
                          str(d.get("fonte") or ""), origem)
     except re.error as e:
         raise ErroFicha(f"{fid}: expressão regular inválida ({e})") from None
+    except (TypeError, ValueError) as e:
+        raise ErroFicha(f"{fid}: p_max_w, theta_jc_c_w e prioridade são números, e reconhecer usa textos ({e})") from None
     return f
 
 
@@ -119,7 +123,8 @@ def _ler(texto: str, origem: str, cat: Catalogo) -> None:
     except tomllib.TOMLDecodeError as e:
         cat.erros.append(f"{origem}: não é TOML válido ({e})")
         return
-    for i, d in enumerate(doc.get("termico", []), 1):
+    fichas = doc.get("termico", [])
+    for i, d in enumerate(fichas if isinstance(fichas, list) else [None], 1):
         try:
             f = ficha(d, origem)
         except ErroFicha as e:
@@ -140,7 +145,7 @@ def catalogo(pasta_projeto: str | Path | None = None) -> Catalogo:
             for f in sorted(pasta.glob("*.toml")):
                 try:
                     _ler(f.read_text(encoding="utf-8"), str(f), cat)
-                except OSError as e:
+                except (OSError, UnicodeDecodeError) as e:
                     cat.erros.append(f"{f}: {e}")
     return cat
 

@@ -108,6 +108,8 @@ def dir_utilizador() -> Path:
 
 def ficha(d: dict, origem: str = "", ficheiro: str = "") -> Predefinicao:
     """Valida uma entrada [[periferico]] e devolve a ficha."""
+    if not isinstance(d, dict):
+        raise ErroFicha("a ficha tem de ser uma tabela: escreve [[periferico]] (com dois parênteses retos)")
     pid = str(d.get("id") or "").strip()
     if not _ID.match(pid):
         raise ErroFicha(f"id {pid!r} inválido (letras minúsculas, algarismos e hífenes, ex.: fonte-bancada-24v)")
@@ -159,7 +161,8 @@ def _ler(texto: str, origem: str, ficheiro: str, cat: Catalogo) -> None:
         cat.erros.append(f"{ficheiro}: não é TOML válido ({e})")
         return
     vistos: set[str] = set()
-    for i, d in enumerate(doc.get("periferico", []), 1):
+    fichas = doc.get("periferico", [])
+    for i, d in enumerate(fichas if isinstance(fichas, list) else [None], 1):
         try:
             p = ficha(d, origem, ficheiro)
         except ErroFicha as e:
@@ -191,7 +194,7 @@ def catalogo(pasta_projeto: str | Path | None = None) -> Catalogo:
         for f in sorted(pasta.glob("*.toml")):
             try:
                 texto = f.read_text(encoding="utf-8")
-            except OSError as e:
+            except (OSError, UnicodeDecodeError) as e:
                 cat.erros.append(f"{f}: {e}")
                 continue
             _ler(texto, origem, str(f), cat)

@@ -305,6 +305,7 @@ def _montar(amb, usada, bib, sch: Path, pcb: Path | None, usar_cobre: bool, cfg)
     if falta := _falta_firmware(cfg):
         amb.avisos.append(board.Aviso("erro", falta[0].upper() + falta[1:] + ".", [], "firmware"))
     amb.avisos += [board.Aviso("aviso", x, [], "config") for x in getattr(cfg, "leitura", None) or []]
+    amb.avisos += [board.Aviso("aviso", f"Fichas de peças ignoradas: {x}", [], "config") for x in bib.erros]
     amb.pecas, amb.nao_reconhecidas = bib.relatorio(usada)
     from . import precarga
 

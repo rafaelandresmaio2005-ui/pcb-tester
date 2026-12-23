@@ -24,15 +24,14 @@ import hashlib
 import os
 import re
 import threading
+import time
 import tomllib
-import urllib.error
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
 OFICIAL = "https://gitlab.com/kicad/libraries/kicad-packages3D/-/raw/master/"
-CACHE = Path.home() / ".pcbsim" / "modelos3d"
+TENTAR_OUTRA_VEZ_S = 300.0  # depois de uma descarga falhada (sem rede), antes de voltar a tentar
 
 SISTEMA = [
     Path("/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels"),
@@ -44,7 +43,12 @@ SISTEMA = [
 
 _VAR = re.compile(r"^\$\{([A-Z0-9_]+)\}[/\\]?(.*)$")
 _lock = threading.Lock()
-_falhou: set[str] = set()
+_falhou: dict[str, float] = {}  # modelo -> quando falhou
+
+
+def cache() -> Path:
+    """~/.pcbsim/modelos3d (PCBSIM_CASA muda o ~/.pcbsim)."""
+    return Path(os.environ.get("PCBSIM_CASA") or Path.home() / ".pcbsim").expanduser() / "modelos3d"
 
 
 def _alternativas(rel: str) -> list[str]:
@@ -55,7 +59,7 @@ def _alternativas(rel: str) -> list[str]:
 
 def _sistema_dirs(var: str) -> list[Path]:
     dirs = []
-    for name in (var, "KICAD9_3DMODEL_DIR", "KICAD8_3DMODEL_DIR", "KICAD7_3DMODEL_DIR", "KICAD6_3DMODEL_DIR", "KISYS3DMOD"):
+    for name in (var, "KICAD10_3DMODEL_DIR", "KICAD9_3DMODEL_DIR", "KICAD8_3DMODEL_DIR", "KICAD7_3DMODEL_DIR", "KICAD6_3DMODEL_DIR", "KISYS3DMOD"):
         v = os.environ.get(name)
         if v:
             dirs.append(Path(v))
@@ -87,7 +91,7 @@ def resolve(ficheiro: str, projeto: Path) -> tuple[Path | None, str | None]:
                 return p, oficial
     if oficial:
         for alt in _alternativas(oficial):
-            p = CACHE / alt
+            p = cache() / alt
             if p.is_file():
                 return p, oficial
     return None, oficial
@@ -107,23 +111,21 @@ def obter(ficheiro: str, projeto: Path, descarregar: bool = True) -> tuple[bytes
 def _descarregar(rel: str) -> Path | None:
     step = os.path.splitext(rel)[0] + ".step"  # a biblioteca oficial atual só tem STEP
     with _lock:
-        if step in _falhou:
+        if time.monotonic() - _falhou.get(step, -TENTAR_OUTRA_VEZ_S) < TENTAR_OUTRA_VEZ_S:
             return None
-    destino = CACHE / step
-    url = OFICIAL + urllib.request.quote(step)
+    from . import componentes
+
+    destino = cache() / step
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "pcbsim"}), timeout=30) as r:
-            data = r.read()
-    except (urllib.error.URLError, TimeoutError, OSError):
-        with _lock:
-            _falhou.add(step)
-        return None
+        data = componentes.descarregar(OFICIAL + urllib.parse.quote(step))  # com o curl, se o Python não tiver certificados
+    except componentes.ErroComponentes:
+        data = b""
     if not data.lstrip().startswith(b"ISO-10303"):
         with _lock:
-            _falhou.add(step)
+            _falhou[step] = time.monotonic()
         return None
     destino.parent.mkdir(parents=True, exist_ok=True)
-    tmp = destino.with_suffix(".parcial")
+    tmp = destino.with_name(f"{destino.name}.{threading.get_ident()}.parcial")  # a janela pede vários ao mesmo tempo
     tmp.write_bytes(data)
     tmp.replace(destino)
     return destino

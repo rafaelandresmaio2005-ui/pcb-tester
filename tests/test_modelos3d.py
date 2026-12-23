@@ -17,8 +17,8 @@ RELES = EX / "reles-4-canais"
 def sem_sistema(tmp_path, monkeypatch):
     """Sem instalação do KiCad nem rede: só o projeto e uma cache temporária."""
     monkeypatch.setattr(modelos3d, "SISTEMA", [])
-    monkeypatch.setattr(modelos3d, "CACHE", tmp_path / "cache")
-    for v in ("KICAD9_3DMODEL_DIR", "KICAD8_3DMODEL_DIR", "KICAD7_3DMODEL_DIR", "KICAD6_3DMODEL_DIR", "KISYS3DMOD"):
+    monkeypatch.setattr(modelos3d, "cache", lambda: tmp_path / "cache")
+    for v in ("KICAD10_3DMODEL_DIR", "KICAD9_3DMODEL_DIR", "KICAD8_3DMODEL_DIR", "KICAD7_3DMODEL_DIR", "KICAD6_3DMODEL_DIR", "KISYS3DMOD"):
         monkeypatch.delenv(v, raising=False)
     monkeypatch.setattr(modelos3d, "_descarregar", lambda rel: None)
 
@@ -32,7 +32,7 @@ def test_modelo_do_projeto():
 
 def test_extensao_alternativa_e_cache(tmp_path):
     rel = "Resistor_SMD.3dshapes/R_0805_2012Metric"
-    destino = modelos3d.CACHE / (rel + ".step")
+    destino = modelos3d.cache() / (rel + ".step")
     destino.parent.mkdir(parents=True)
     destino.write_bytes(b"ISO-10303-21;\n")
     local, oficial = modelos3d.resolve("${KICAD6_3DMODEL_DIR}/" + rel + ".wrl", tmp_path)

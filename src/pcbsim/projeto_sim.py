@@ -110,6 +110,8 @@ def carregar(caminho: str | Path) -> ConfigSim:
         doc = tomllib.loads(caminho.read_text(encoding="utf-8"))
     except tomllib.TOMLDecodeError as e:
         raise ErroPcbSim(f"{caminho.name}: o ficheiro não é TOML válido ({e})") from e
+    except UnicodeDecodeError as e:
+        raise ErroPcbSim(f"{caminho.name}: o ficheiro tem de estar em UTF-8 ({e})") from e
     return de_dict(doc, caminho)
 
 

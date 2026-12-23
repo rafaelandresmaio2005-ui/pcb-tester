@@ -108,6 +108,8 @@ def _no_espaco(alvo: str) -> str:
     if not (p.is_dir() or p.suffix == ".kicad_pro") or (p.is_dir() and projeto_sim.encontrar(p)):
         return alvo
     esp = espaco.Espaco.carregar()
+    if ja := esp.importados_de(p):  # arrastar outra vez a mesma pasta abre o projeto que já existe
+        return next(pl["pcb_sim"] for pl in ja[-1]["placas"] if Path(pl["pcb_sim"]).exists())
     novo = esp.importar_kicad(p)
     esp.guardar()
     print(f"Projeto importado para {novo['placas'][0]['pcb_sim']}")

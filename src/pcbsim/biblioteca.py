@@ -211,6 +211,7 @@ def resolve_pin(comp: Component, nomes: list[str]) -> Pin | None:
 class Biblioteca:
     def __init__(self, pecas: list[Peca]):
         self.pecas = pecas
+        self.erros: list[str] = []  # fichas do utilizador ou do projeto que não se conseguem ler (não entram)
         self._cache: dict[tuple, Reconhecido | None] = {}
         self._reles: dict[tuple, Peca] = {}
 
@@ -229,16 +230,22 @@ class Biblioteca:
             if all(d.resolve() != x.resolve() for x, _ in dirs):
                 dirs.append((d, 20))
         dirs.append((dir_utilizador(), 10))
+        erros: list[str] = []
         for d, bonus in dirs:
             if d.is_dir():
                 for f in sorted(d.glob("*.toml")):
                     # Fichas do projeto e do utilizador ganham às do pcbsim com a mesma força.
-                    pecas += _load_file(f.read_bytes(), str(f), bonus=bonus)
+                    try:
+                        pecas += _load_file(f.read_bytes(), str(f), bonus=bonus)
+                    except Exception as e:  # noqa: BLE001 — uma ficha estragada não pode fechar todos os projetos
+                        erros.append(f"{f}: {type(e).__name__}: {e}")
         pkg = resources.files("pcbsim").joinpath("biblioteca")
         for f in sorted(pkg.iterdir(), key=lambda p: p.name):
             if f.name.endswith(".toml"):
                 pecas += _load_file(f.read_bytes(), f"pcbsim/biblioteca/{f.name}")
-        return cls(pecas)
+        bib = cls(pecas)
+        bib.erros = erros
+        return bib
 
     def identificar(self, comp: Component) -> Reconhecido | None:
         # Com os campos (o MPN) e o número de pinos: a biblioteca serve para mais do que uma placa.

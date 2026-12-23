@@ -173,14 +173,19 @@ def _resumo(cfg, sch, pcb, fw, usar_cobre) -> tuple[str, int]:
     return texto, erros
 
 
+def _doc_formato() -> str:
+    """docs/formato-pcb_sim.md, que também vai no pacote (`pcbsim/docs/` é uma ligação para lá)."""
+    f = Path(__file__).with_name("docs") / "formato-pcb_sim.md"
+    if not f.is_file():
+        raise ErroFerramenta("falta o formato-pcb_sim.md nesta instalação do pcbsim")
+    return f.read_text(encoding="utf-8")
+
+
 def t_formato(_: dict) -> str:
     """O formato do .pcb_sim e das fichas de peças."""
-    raiz = Path(__file__).resolve().parents[2]
-    partes = []
-    doc = raiz / "docs" / "formato-pcb_sim.md"
-    partes.append(doc.read_text(encoding="utf-8") if doc.exists() else "(docs/formato-pcb_sim.md não está instalado)")
     from importlib import resources
 
+    partes = [_doc_formato()]
     bib = resources.files("pcbsim").joinpath("biblioteca")
     partes.append(bib.joinpath("LEIA-ME.md").read_text(encoding="utf-8"))
     partes.append(bib.joinpath("perifericos").joinpath("LEIA-ME.md").read_text(encoding="utf-8"))
@@ -783,10 +788,22 @@ def _interruptores(a: dict) -> dict[str, bool]:
     return {**dict.fromkeys(fechados, True), **dict.fromkeys(abertos, False)}
 
 
+def _nome_gpio(amb, g: int) -> str:
+    from .board import nome_gpio
+
+    return nome_gpio(amb.mcu.familia if amb.mcu else None, g)
+
+
 def _niveis(a: dict) -> dict[int, str]:
     """O argumento `gpios` das ferramentas: {"2": "1"} -> {2: "1"}."""
     try:
-        niveis = {int(str(g).upper().removeprefix("GPIO")): str(v).lower() for g, v in (a.get("gpios") or {}).items()}
+        from .board import stm32_gpio
+
+        def numero(g: str) -> int:  # "2", "GPIO2" ou, num STM32, "PA5"
+            n = stm32_gpio(g) if g.startswith("P") else None
+            return n if n is not None else int(g.removeprefix("GPIO"))
+
+        niveis = {numero(str(g).strip().upper()): str(v).lower() for g, v in (a.get("gpios") or {}).items()}
     except (ValueError, AttributeError):
         raise ErroFerramenta('gpios é um objeto {"2": "1", "4": "0", "5": "z"}') from None
     if any(v not in ("0", "1", "z") for v in niveis.values()):
@@ -805,7 +822,7 @@ def t_temperaturas(a: dict) -> str:
     temps = amb.termica.calcular(sol, float(ta) if isinstance(ta, (int, float)) else None)
     n = lambda x, c=1: f"{x:.{c}f}".replace(".", ",")  # noqa: E731
     linhas = [f"Ambiente {n(float(ta) if isinstance(ta, (int, float)) else amb.termica.t_ambiente)} °C · "
-              f"GPIOs: {', '.join(f'GPIO{g}={v}' for g, v in sorted(niveis.items())) or 'todos em entrada'}"]
+              f"GPIOs: {', '.join(f'{_nome_gpio(amb, g)}={v}' for g, v in sorted(niveis.items())) or 'todos em entrada'}"]
     for ref, d in sorted(temps.items(), key=lambda kv: -(kv[1].get("t_c") or 0)):
         if d.get("t_c") is None:
             linhas.append(f"{ref}: {n(d['p_w'] * 1000)} mW, sem ficha térmica")
@@ -872,7 +889,7 @@ def t_medir(a: dict) -> str:
     if m.nota:
         linha += f"\n{m.nota}"
     if m.modo in ("v", "a"):
-        linha += f"\nGPIOs: {', '.join(f'GPIO{g}={v}' for g, v in sorted(niveis.items())) or 'todos'}" + (" (os outros em entrada)" if niveis else " em entrada")
+        linha += f"\nGPIOs: {', '.join(f'{_nome_gpio(amb, g)}={v}' for g, v in sorted(niveis.items())) or 'todos'}" + (" (os outros em entrada)" if niveis else " em entrada")
         if amb.alimentacao:
             linha += f"\nA placa não tem energia: {amb.alimentacao}"
     return linha + "\n" + json.dumps(m.para_dict(), ensure_ascii=False)
@@ -975,7 +992,7 @@ FERRAMENTAS = {
          "preta": _P("Ponta preta: REF.pino ou net (por omissão, GND)"),
          "ref": _P("Modo a: a peça onde se mede a corrente, ex.: K1"),
          "gpios": {"type": "object", "additionalProperties": {"type": "string", "enum": ["0", "1", "z"]},
-                   "description": "Nível de cada GPIO para v e a, ex.: {\"2\": \"1\"} (os outros ficam em entrada)"},
+                   "description": "Nível de cada GPIO para v e a, ex.: {\"2\": \"1\"}, ou {\"PA5\": \"1\"} num STM32 (os outros ficam em entrada)"},
          "fechados": _REFS("Botões premidos e interruptores ligados (refs)"),
          "abertos": _REFS("Interruptores desligados (refs); os que estão em série na alimentação começam ligados")},
         ["projeto"],
