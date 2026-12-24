@@ -359,6 +359,10 @@ def _montar(amb, usada, bib, sch: Path, pcb: Path | None, usar_cobre: bool, cfg)
         res.avisos.extend(dc.avisos_pinos(amb.dc, amb))
         res.avisos.extend(dc.avisos_strapping(amb.dc, amb))
         res.avisos.extend(dc.avisos_correntes(amb.dc, amb, bib, res.comandos))
+        from . import tolerancias
+
+        res.avisos.extend(tolerancias.avisos_entradas(amb.dc, amb, bib))
+        res.avisos.extend(tolerancias.avisos_reguladores(amb.dc, bib))
     from . import termica
 
     pasta = getattr(cfg, "pasta", None) if cfg is not None and getattr(cfg, "caminho", None) else None

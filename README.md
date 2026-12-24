@@ -212,6 +212,10 @@ da placa simula-se.
 **O que ainda só foi testado numa placa** (a ELP Precharge): o firmware real no ESP32-S3, o nó CAN, o ADC
 isolado AMC131M03 e o sistema de tração. O resto foi ensaiado em 24 placas e exemplos.
 
+**Tolerâncias**: o `pcbsim validar` avisa quando uma entrada do MCU, ou a saída de um regulador ajustável, deixa de
+estar bem com as resistências nos extremos (a tolerância lê-se do valor, `10k 1%`, ou do campo Tolerance; sem ela, 5 %).
+Não conta a tolerância das referências, dos condensadores nem dos limiares dos comparadores.
+
 **Limites**: só tensões positivas; as massas isoladas contam como 0 V (uma ligação errada entre os dois lados
 não se nota); a resistência das pistas conta, a indutância e a capacidade não; o potenciómetro da placa fica
 a meio e um flip-flop começa com Q a 0; os bits do SPI e do I2C não entram no circuito,
