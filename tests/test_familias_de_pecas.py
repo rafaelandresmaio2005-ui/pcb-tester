@@ -100,11 +100,13 @@ def test_flipflop_divide_por_dois(tmp_path):
     ps = [J("J1", "+5V"), ff, R("R2", "10k", "CLK", "GND"), R("R3", "10k", "Q", "GND")]
     ns = spice_de(ambiente(tmp_path, *ps), *ps)
     titulo, resto = ns.texto.split("\n", 1)
-    for subida in ("100n", "50u"):  # um relógio rápido e um lento: a passagem devagar pelo meio não pode trocar duas vezes
-        r = spice.Ngspice.carregar().correr(f"{titulo}\nVCLK {ns.nos['CLK']} 0 PULSE(0 5 1m {subida} {subida} 0.4m 1m)\n{resto}", "tran 10u 5m")
+    # Um relógio rápido e um lento (a passagem devagar pelo meio não pode trocar duas vezes), com passos finos e
+    # grossos: o estado não pode depender do passo que cada versão do ngspice escolhe.
+    for subida, passo in (("100n", "10u"), ("50u", "10u"), ("50u", "1u"), ("50u", "100u"), ("5u", "100u"), ("10n", "50u")):
+        r = spice.Ngspice.carregar().correr(f"{titulo}\nVCLK {ns.nos['CLK']} 0 PULSE(0 5 1m {subida} {subida} 0.4m 1m)\n{resto}", f"tran {passo} 5m")
         t, q = r["time"], r[ns.nos["Q"].lower()]
         em = lambda x: q[max(i for i, y in enumerate(t) if y <= x)]  # noqa: B023, E731
-        assert [round(em(x * 1e-3) / 5) for x in (0.9, 1.2, 1.8, 2.2, 2.8, 3.2, 3.8, 4.2, 4.8)] == [0, 1, 1, 0, 0, 1, 1, 0, 0], subida
+        assert [round(em(x * 1e-3) / 5) for x in (0.9, 1.2, 1.8, 2.2, 2.8, 3.2, 3.8, 4.2, 4.8)] == [0, 1, 1, 0, 0, 1, 1, 0, 0], (subida, passo)
 
 
 # --- analógicos ----------------------------------------------------------------------

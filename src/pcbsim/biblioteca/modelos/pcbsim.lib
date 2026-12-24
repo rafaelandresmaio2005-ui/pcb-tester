@@ -125,18 +125,19 @@ Rl l 0 1k
 * com os dois ativos, Q e /Q ficam a 1 (tabela de funções do SN74HC74 e do CD4013B). Ao ligar
 * começa com Q a 0; numa placa real fica ao acaso.
 .subckt pcbsim_flipflop_d d clk s r q nq
-* O estado de cada um está num condensador (τ = 5 ns), que é puxado para o valor novo com a porta aberta e
-* para o nível (0 ou 1) mais perto com ela fechada. Num interruptor com histerese a memória ficava com o
-* estado de uma iteração a meio do Newton e trocava sozinha. O mestre só abre abaixo de 0,3 do nível do
-* relógio e o escravo acima de 0,7: nunca estão os dois abertos.
-Bgm gm 0 V=0.5*(1+tanh(20*(0.3-V(clk))))
-Bge ge 0 V=0.5*(1+tanh(20*(V(clk)-0.7)))
-Bm 0 m I=2e-3*(V(s)+(1-max(V(s),V(r)))*(V(gm)*V(d)+(1-V(gm))*0.5*(1+tanh(10*(V(m)-0.5))))-V(m))
+* O estado de cada um está num condensador (τ = 5 ns com a porta aberta). Com a porta fechada a corrente é
+* mesmo zero, por isso só há uma solução por passo, seja qual for o tamanho dele: um interruptor com
+* histerese, ou uma realimentação forte a segurar o nível, podiam acabar no estado errado (visto no ngspice
+* 45.2 e no 47). A realimentação que fica (0,1 nS) só repõe a deriva. O mestre abre abaixo de 0,3 do nível
+* do relógio e o escravo acima de 0,7: nunca estão os dois abertos.
+Bgm gm 0 V=min(max(5*(0.3-V(clk)),0),1)
+Bge ge 0 V=min(max(5*(V(clk)-0.7),0),1)
+Bm 0 m I=2e-3*(V(s)*(1-V(m))-(1-V(s))*V(r)*V(m)+(1-max(V(s),V(r)))*V(gm)*(V(d)-V(m)))+1e-10*(0.5*(1+tanh(10*(V(m)-0.5)))-V(m))
 Cm m 0 10p
-Be 0 e I=2e-3*(V(s)+(1-max(V(s),V(r)))*(V(ge)*V(m)+(1-V(ge))*0.5*(1+tanh(10*(V(e)-0.5))))-V(e))
+Be 0 e I=2e-3*(V(s)*(1-V(e))-(1-V(s))*V(r)*V(e)+(1-max(V(s),V(r)))*V(ge)*(0.5*(1+tanh(10*(V(m)-0.5)))-V(e)))+1e-10*(0.5*(1+tanh(10*(V(e)-0.5)))-V(e))
 Ce e 0 10p
-Bq q 0 V=max(V(e),V(s))
-Bnq nq 0 V=max(1-V(e),V(r))
+Bq q 0 V=max(0.5*(1+tanh(10*(V(e)-0.5))),V(s))
+Bnq nq 0 V=max(0.5*(1-tanh(10*(V(e)-0.5))),V(r))
 .ends pcbsim_flipflop_d
 
 * --- Proteções (TVS e ESD) -----------------------------------------------------------------
