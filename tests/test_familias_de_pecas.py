@@ -82,7 +82,11 @@ def test_flipflop_guarda_o_d_no_flanco(tmp_path, d):
     t, q, nq = r["time"], r[ns.nos["Q"].lower()], r[ns.nos["NQ"].lower()]
     antes = max(i for i, x in enumerate(t) if x < 0.9e-3)
     assert q[antes] == pytest.approx(0, abs=0.1)
-    assert (q[-1], nq[-1]) == (pytest.approx(5.0 * d, abs=0.1), pytest.approx(5.0 * (1 - d), abs=0.1))
+    dentro = {k: x for k, x in r.vetores.items() if k.lower().startswith("xu1_ff.") or k.lower().startswith("u1_l")}
+    passos = [i for i in range(len(t)) if i in (0, antes, len(t) - 1) or 0.9999e-3 < t[i] < 1.0004e-3 or 1.9999e-3 < t[i] < 2.0008e-3]
+    quadro = "\n".join([" ".join(["t"] + [k.split(".")[-1] for k in dentro])] + [
+        " ".join([f"{t[i] * 1e3:.6f}"] + [f"{x[i]:.3g}" for x in dentro.values()]) for i in passos])
+    assert (q[-1], nq[-1]) == (pytest.approx(5.0 * d, abs=0.1), pytest.approx(5.0 * (1 - d), abs=0.1)), quadro
 
 
 # --- analógicos ----------------------------------------------------------------------

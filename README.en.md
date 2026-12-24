@@ -312,8 +312,6 @@ pull request on Linux with Python 3.11 and 3.14.
 
 ## Known limitations
 
-- Own KiCad reader: single-sheet schematics only (with KiCad installed,
-  multi-sheet projects also work without it).
 - Inputs, ADC, and simulated peripherals reach firmware only with QEMU built
   with the pcbsim patch (`pcbsim instalar-qemu --compilar`); with official QEMU,
   inputs remain only in the window.

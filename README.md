@@ -340,8 +340,6 @@ pull request, em Linux, com Python 3.11 e 3.14.
 
 ## Limitações conhecidas
 
-- Leitor próprio de KiCad: só esquemáticos de uma folha (com o KiCad instalado,
-  os projetos com várias folhas também funcionam sem ele).
 - Entradas, ADC e periféricos simulados só chegam ao firmware com o QEMU compilado
   com o patch do pcbsim (`pcbsim instalar-qemu --compilar`); com o QEMU oficial as
   entradas ficam só na janela.
