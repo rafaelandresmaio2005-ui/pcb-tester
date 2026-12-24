@@ -225,6 +225,7 @@ class Item:
     # para o resto só lá está o furo.
     sem_anel: frozenset = frozenset()
     furo: object = None
+    broca: float = 0.0  # vias: diâmetro do furo acabado (mm)
     bbox: tuple = (0, 0, 0, 0)
 
     def __post_init__(self):
@@ -417,7 +418,8 @@ def read_copper(path: str | Path) -> tuple[list[Item], list[str]]:
         ends = [n for n in (layers[1:] if layers else []) if n in cu] or ["F.Cu", "B.Cu"]
         i1, i2 = sorted(order.index(n) for n in (ends[0], ends[-1]))
         cams = frozenset(order[i1 : i2 + 1])
-        items.append(Item("via", cams, [Cap(x, y, x, y, d / 2)], _net_name(v, nets), x=x, y=y, **_anel(v, cams, order, x, y)))
+        items.append(Item("via", cams, [Cap(x, y, x, y, d / 2)], _net_name(v, nets), x=x, y=y, broca=_f(sx.value(v, "drill", "0") or 0),
+                          **_anel(v, cams, order, x, y)))
 
     for z in sx.children(root, "zone"):
         if sx.child(z, "keepout") is not None:
