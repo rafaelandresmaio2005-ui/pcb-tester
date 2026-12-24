@@ -77,17 +77,21 @@ Biq vcc gnd I={i_q}*0.5*(1+tanh(5*(V(vcc,gnd)-1)))
 * (_st): o nível da entrada é o estado de um interruptor com histerese e só muda acima de
 * vt_mais·VCC ou abaixo de vt_menos·VCC. Saídas: normal, de coletor (ou dreno) aberto, que só
 * puxa para a massa, e de três estados, com on a 1 quando está ligada.
+* Cada entrada e cada saída tem 5 pF à massa (um CMOS tem 3 a 10 pF): sem eles, com a alimentação ainda a subir
+* as saídas ficavam soltas e o ngspice não achava solução ao ligar uma placa com muita lógica.
 .subckt pcbsim_porta_saida f y vcc gnd params: r_saida=50 t_atraso=5e-9 queda_alta=0
 Rf f fl 1k
 Cf fl 0 {t_atraso/1000}
 Bh vcc y I=V(fl)*max(V(vcc,y)-{queda_alta},0)/{r_saida}
 Bl y gnd I=(1-V(fl))*0.5*(1+tanh(10*(V(vcc,gnd)-0.7)))*max(V(y,gnd),0)/{r_saida}
+Cy y gnd 5p
 .ends pcbsim_porta_saida
 
 .subckt pcbsim_porta_aberta f y vcc gnd params: r_saida=50 t_atraso=5e-9
 Rf f fl 1k
 Cf fl 0 {t_atraso/1000}
 Bl y gnd I=(1-V(fl))*0.5*(1+tanh(10*(V(vcc,gnd)-0.7)))*max(V(y,gnd),0)/{r_saida}
+Cy y gnd 5p
 .ends pcbsim_porta_aberta
 
 .subckt pcbsim_porta_z f on y vcc gnd params: r_saida=50 t_atraso=5e-9 queda_alta=0
@@ -97,13 +101,16 @@ Ro on ol 1k
 Co ol 0 {t_atraso/1000}
 Bh vcc y I=V(ol)*V(fl)*max(V(vcc,y)-{queda_alta},0)/{r_saida}
 Bl y gnd I=V(ol)*(1-V(fl))*0.5*(1+tanh(10*(V(vcc,gnd)-0.7)))*max(V(y,gnd),0)/{r_saida}
+Cy y gnd 5p
 .ends pcbsim_porta_z
 
 .subckt pcbsim_nivel e l vcc gnd params: vt=0.5
+Ce e gnd 5p
 Bl l 0 V=0.5*(1+tanh(50*(V(e,gnd)-{vt}*V(vcc,gnd))))
 .ends pcbsim_nivel
 
 .subckt pcbsim_nivel_st e l vcc gnd params: vt_mais=0.6 vt_menos=0.4
+Ce e gnd 5p
 Bc c 0 V=0.5*(1+tanh(50*(V(e,gnd)-{vt_mais}*V(vcc,gnd))))-0.5*(1+tanh(50*({vt_menos}*V(vcc,gnd)-V(e,gnd))))
 Vum um 0 DC 1
 Sl um l c 0 SWST

@@ -758,7 +758,10 @@ class _Gerador:
             self.linhas += [f"C{ref}_ss {ref}_ss 0 1u",
                             f"B{ref}_ss 0 {ref}_ss I=({liga}) ? 1e-6*max(min((1-V({ref}_ss))*1e5, {_num(1 / t_arranque)}), 0) : -1e-2*V({ref}_ss)"]
             subida = f"*V({ref}_ss)"
-        dada = f"{_num(vout)}{subida}*0.5*(1+tanh(20*({vin}-{_num(vin_min)})))" if vin_min else f"min({_num(vout)}{subida}, max({vin}-{_num(queda)}, 0))"
+        # No tempo, quem corta um conversor isolado sem entrada é o arranque suave (100 µs): um corte instantâneo e a
+        # corrente que ele próprio pede à entrada faziam uma malha sem atraso, que o ngspice não resolvia ao ligar.
+        corte = "" if subida else f"*0.5*(1+tanh(20*({vin}-{_num(vin_min)})))"
+        dada = f"{_num(vout)}{subida}{corte}" if vin_min else f"min({_num(vout)}{subida}, max({vin}-{_num(queda)}, 0))"
         if ms not in ("0", m) and (linha := f"RISOL_{ms} {ms} 0 {R_ISOLADA:g}") not in self.linhas:
             self.linhas.append(linha)
         self.linhas += [f"B{ref} {ref}_o {ms} V={dada}",
