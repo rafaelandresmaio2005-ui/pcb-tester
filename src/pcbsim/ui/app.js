@@ -108,6 +108,33 @@ function halo() {
   return haloTex;
 }
 
+// Halo de um LED: um sprite virado para a câmara, centrado no LED. Assente na placa, metade dele
+// ficava atrás dela e via-se um corte a direito; aqui, onde o raio bate na face da placa antes do
+// sprite, conta a profundidade da placa. As peças à frente continuam a tapar o halo; o próprio LED
+// (`raio`, em mm) não.
+function materialHalo(col, raio) {
+  const m = new THREE.SpriteMaterial({ map: halo(), color: col, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true });
+  const altura = { value: 0 }; // do centro do halo à face da placa, em mm
+  m.userData.altura = altura;
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.haloAltura = altura;
+    sh.uniforms.haloRaio = { value: raio };
+    const varyings = "varying vec3 vHaloPos;\nvarying vec3 vHaloFace;\nvarying vec3 vHaloCima;\nvarying vec2 vHaloProj;\n";
+    sh.vertexShader = "uniform float haloAltura;\n" + varyings + sh.vertexShader.replace("gl_Position = projectionMatrix * mvPosition;", `$&
+      vHaloPos = mvPosition.xyz;
+      vHaloCima = normalize(modelViewMatrix[1].xyz);
+      vHaloFace = modelViewMatrix[3].xyz - vHaloCima * haloAltura;
+      vHaloProj = vec2(projectionMatrix[2][2], projectionMatrix[3][2]);`);
+    sh.fragmentShader = "uniform float haloRaio;\n" + varyings + sh.fragmentShader.replace("void main() {", `$&
+      float haloD = dot(vHaloPos, vHaloCima);
+      float haloT = abs(haloD) > 1e-6 ? dot(vHaloFace, vHaloCima) / haloD : 1.0;
+      float haloZ = min(vHaloPos.z + haloRaio, -0.01);
+      if (haloT > 0.0 && haloT < 1.0) haloZ = max(haloZ, vHaloPos.z * haloT);
+      gl_FragDepth = clamp(0.5 - 0.5 * (vHaloProj.x + vHaloProj.y / haloZ), 0.0, 1.0);`);
+  };
+  return m;
+}
+
 // Nome do pino de um GPIO: "GPIO5" num ESP32, "PC13" num STM32 (o servidor manda os nomes).
 let nomesGpio = {};
 // Texto da placa (valores, nets) dentro de HTML: um valor como "<10k" não pode virar uma etiqueta.
@@ -530,6 +557,13 @@ function placeModel(entry, m, tmpl) {
   axes.add(k);
   entry.group.add(axes);
   (entry.pecas3d ||= []).push(axes);
+  if (entry.lens) {
+    // A luz fica no topo do modelo, não à altura suposta pelo nome do footprint.
+    entry.group.updateWorldMatrix(true, true);
+    const b = new THREE.Box3().setFromObject(axes).applyMatrix4(entry.group.matrixWorld.clone().invert());
+    if (!b.isEmpty()) entry.topo = Math.max(entry.topo ?? 0, b.max.y);
+    posicionarLuz(entry);
+  }
   // As formas simples deixam de se ver; a luz e o halo do LED ficam.
   entry.body.children.forEach((c) => { if (c.isMesh) c.visible = false; });
   const st = states.get(entry.fp.ref);
@@ -687,24 +721,32 @@ function focarComponente(ref) {
 
 const highlightMat = new THREE.MeshBasicMaterial({ color: 0x7fb2ff, wireframe: true, transparent: true, opacity: 0.7 });
 
+function posicionarLuz(entry) {
+  if (!entry.light) return;
+  const topo = entry.topo || entry.fp.altura;
+  entry.light.position.y = topo + 0.7;
+  entry.halo.position.y = topo * 0.8;
+  entry.halo.material.userData.altura.value = topo * 0.8 - 0.15; // um pouco acima do cobre e da serigrafia
+}
+
 function setLed(entry, on, colorName, brilho = 1) {
   if (!entry.lens) return;
   const luz = on ? Math.pow(brilho, 0.45) : 0; // o olho vê um PWM de 25 % com mais de metade do brilho
   const col = LED_COLORS[colorName] ?? LED_COLORS.vermelho;
   if (!entry.light) {
     entry.light = new THREE.PointLight(col, 0, 30, 1.6);
-    entry.light.position.y = entry.fp.altura + 1.5;
     entry.lens.parent.add(entry.light);
-    entry.halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: halo(), color: col, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
-    const s = Math.max(entry.fp.caixa[2] - entry.fp.caixa[0], entry.fp.caixa[3] - entry.fp.caixa[1]) * 4.5;
+    const lado = Math.max(entry.fp.caixa[2] - entry.fp.caixa[0], entry.fp.caixa[3] - entry.fp.caixa[1]);
+    entry.halo = new THREE.Sprite(materialHalo(col, lado / 2));
+    const s = lado * 4.5;
     entry.halo.scale.set(s, s, s);
-    entry.halo.position.y = entry.fp.altura * 0.8;
     entry.lens.parent.add(entry.halo);
+    posicionarLuz(entry);
   }
   entry.lens.material.color.setHex(new THREE.Color(col).multiplyScalar(0.35 + 0.65 * luz).getHex());
   entry.lens.material.emissive.setHex(on ? col : 0x000000);
   entry.lens.material.emissiveIntensity = 2.4 * luz;
-  entry.light.intensity = 14 * luz;
+  entry.light.intensity = 8 * luz;
   entry.halo.visible = on;
   entry.halo.material.opacity = luz;
   if (entry.modelMats) {
