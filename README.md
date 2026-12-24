@@ -99,7 +99,7 @@ pcbsim projetos --remover ID                      # só tira da lista, não apag
 
 | Peça | Onde está | Como funciona |
 | --- | --- | --- |
-| Importação KiCad | `src/pcbsim/kicad.py`, `sexpr.py` | Usa o `kicad-cli` se o KiCad estiver instalado; senão, um leitor próprio do `.kicad_sch` (uma folha) calcula as nets a partir de fios, etiquetas e símbolos de alimentação |
+| Importação KiCad | `src/pcbsim/kicad.py`, `sexpr.py` | Usa o `kicad-cli` se o KiCad estiver instalado; senão, um leitor próprio do `.kicad_sch` (uma ou mais folhas) calcula as nets a partir de fios, etiquetas e símbolos de alimentação |
 | Modelo interno | `src/pcbsim/netlist.py` | Componentes, pinos e nets; todos os formatos convertem para isto |
 | Placa física | `src/pcbsim/kicad_pcb.py` | Lê o `.kicad_pcb`: contorno, furos, componentes, pads, pistas, vias, zonas e serigrafia |
 | Ligações do cobre | `src/pcbsim/cobre.py` | Calcula as ligações reais a partir do cobre (pads, pistas, vias, zonas preenchidas, desenhos em cobre), camada a camada, sem confiar nas nets do ficheiro. Compara com o esquemático (pistas em falta, curtos, peças ou pinos em falta, pinos que deviam estar soltos) e gera a netlist "como fabricada", que é a que a simulação usa |
@@ -202,6 +202,19 @@ ESP32). Há fichas genéricas (resistência, LED, NPN, ...) e concretas (BC547,
 PC817, SRD-05VDC-SL-C, AMS1117-3.3, ...). Fichas próprias vão para
 `<projeto>/pcbsim-biblioteca/` ou `~/.pcbsim/biblioteca/` e ganham às do pcbsim.
 O formato está em `src/pcbsim/biblioteca/LEIA-ME.md`.
+
+Uma peça sem ficha reconhece-se, sempre que possível, pelo próprio símbolo do KiCad (`simbolo.py`: portas
+lógicas, flip-flops, 555, ampops, comparadores, reguladores, transístores, relés, proteções...). O que não
+está escrito no símbolo fica com um valor usual, e o `pcbsim validar` diz qual; uma ficha tira a dúvida.
+Num MCU cujo firmware o pcbsim não corre (STM32G4, ESP32-C3...), os pinos põem-se à mão no painel e o resto
+da placa simula-se.
+
+**O que ainda só foi testado numa placa** (a ELP Precharge): o firmware real no ESP32-S3, o nó CAN, o ADC
+isolado AMC131M03 e o sistema de tração. O resto foi ensaiado em 24 placas e exemplos.
+
+**Limites**: só tensões positivas; as massas isoladas contam como 0 V (uma ligação errada entre os dois lados
+não se nota); a resistência das pistas conta, a indutância e a capacidade não; o potenciómetro da placa fica
+a meio e um flip-flop começa com Q a 0; os bits do CAN, SPI e I2C não entram no circuito.
 
 Com as fichas, `src/pcbsim/eletrico.py`:
 
@@ -328,7 +341,7 @@ pull request, em Linux, com Python 3.11 e 3.14.
 ## Limitações conhecidas
 
 - Leitor próprio de KiCad: só esquemáticos de uma folha (com o KiCad instalado,
-  projetos hierárquicos funcionam via `kicad-cli`).
+  os projetos com várias folhas também funcionam sem ele).
 - Entradas, ADC e periféricos simulados só chegam ao firmware com o QEMU compilado
   com o patch do pcbsim (`pcbsim instalar-qemu --compilar`); com o QEMU oficial as
   entradas ficam só na janela.
