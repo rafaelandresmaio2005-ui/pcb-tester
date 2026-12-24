@@ -136,3 +136,13 @@ def r_pista(compr, larg):
     from pcbsim import pistas
 
     return pistas.rho() * compr / (larg * CU_MM)
+
+
+def op(tmp_path, *pecas, **k):
+    """O ponto de funcionamento no ngspice da placa dada: net -> V (a massa é 0)."""
+    from pcbsim.spice import Ngspice
+
+    amb = ambiente(tmp_path, *pecas)
+    ns = spice_de(amb, *pecas, **k)
+    r = Ngspice.carregar().correr(ns.texto, "op")
+    return amb, ns, lambda net: 0.0 if ns.nos[net] == "0" else r[ns.nos[net].lower()][-1]

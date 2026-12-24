@@ -1,5 +1,5 @@
 * Modelos comportamentais do pcbsim para o ngspice (netlist_spice.py, tipos temporizador,
-* ampop, comparador e logica da biblioteca de peças).
+* ampop, comparador, logica e flipflop da biblioteca de peças).
 *
 * Não são modelos de um fabricante: reproduzem o funcionamento de cada tipo de CI com os
 * números da ficha da peça (params do X). Os valores por omissão são os de um componente
@@ -57,7 +57,7 @@ Biq vcc vee I={i_q}*0.5*(1+tanh(5*(V(vcc,vee)-1)))
 Bs s0 0 V=0.5*(1+tanh(1000*V(inp,inn)))
 Rs s0 s 1k
 Cs s 0 {t_resposta/1000}
-Bl out gnd I=(1-V(s))*max(V(out,gnd),0)/{r_on}
+Bl out gnd I=(1-V(s))*0.5*(1+tanh(10*(V(vcc,gnd)-1)))*max(V(out,gnd),0)/{r_on}
 Biq vcc gnd I={i_q}*0.5*(1+tanh(5*(V(vcc,gnd)-1)))
 .ends pcbsim_comparador_oc
 
@@ -66,21 +66,38 @@ Bs s0 0 V=0.5*(1+tanh(1000*V(inp,inn)))
 Rs s0 s 1k
 Cs s 0 {t_resposta/1000}
 Bh vcc out I=V(s)*max(V(vcc,out)-{queda_alta},0)/{r_on}
-Bl out gnd I=(1-V(s))*max(V(out,gnd),0)/{r_on}
+Bl out gnd I=(1-V(s))*0.5*(1+tanh(10*(V(vcc,gnd)-1)))*max(V(out,gnd),0)/{r_on}
 Biq vcc gnd I={i_q}*0.5*(1+tanh(5*(V(vcc,gnd)-1)))
 .ends pcbsim_comparador_pp
 
 * --- Portas lógicas CMOS (uma porta) -------------------------------------------------------
 * Cada entrada vira um nível entre 0 e 1 à volta de vt·VCC; a função dá o nível da saída,
-* com um atraso de t_atraso (RC) e a saída por r_saida para VCC ou para a massa. Schmitt
+* com um atraso de t_atraso (RC) e a saída por r_saida para VCC ou para a massa (queda_alta:
+* numa família TTL o 1 fica abaixo do VCC). Sem alimentação, a saída não puxa nada. Schmitt
 * (_st): o nível da entrada é o estado de um interruptor com histerese e só muda acima de
-* vt_mais·VCC ou abaixo de vt_menos·VCC.
-.subckt pcbsim_porta_saida f y vcc gnd params: r_saida=50 t_atraso=5e-9
+* vt_mais·VCC ou abaixo de vt_menos·VCC. Saídas: normal, de coletor (ou dreno) aberto, que só
+* puxa para a massa, e de três estados, com on a 1 quando está ligada.
+.subckt pcbsim_porta_saida f y vcc gnd params: r_saida=50 t_atraso=5e-9 queda_alta=0
 Rf f fl 1k
 Cf fl 0 {t_atraso/1000}
-Bh vcc y I=V(fl)*max(V(vcc,y),0)/{r_saida}
-Bl y gnd I=(1-V(fl))*max(V(y,gnd),0)/{r_saida}
+Bh vcc y I=V(fl)*max(V(vcc,y)-{queda_alta},0)/{r_saida}
+Bl y gnd I=(1-V(fl))*0.5*(1+tanh(10*(V(vcc,gnd)-0.7)))*max(V(y,gnd),0)/{r_saida}
 .ends pcbsim_porta_saida
+
+.subckt pcbsim_porta_aberta f y vcc gnd params: r_saida=50 t_atraso=5e-9
+Rf f fl 1k
+Cf fl 0 {t_atraso/1000}
+Bl y gnd I=(1-V(fl))*0.5*(1+tanh(10*(V(vcc,gnd)-0.7)))*max(V(y,gnd),0)/{r_saida}
+.ends pcbsim_porta_aberta
+
+.subckt pcbsim_porta_z f on y vcc gnd params: r_saida=50 t_atraso=5e-9 queda_alta=0
+Rf f fl 1k
+Cf fl 0 {t_atraso/1000}
+Ro on ol 1k
+Co ol 0 {t_atraso/1000}
+Bh vcc y I=V(ol)*V(fl)*max(V(vcc,y)-{queda_alta},0)/{r_saida}
+Bl y gnd I=V(ol)*(1-V(fl))*0.5*(1+tanh(10*(V(vcc,gnd)-0.7)))*max(V(y,gnd),0)/{r_saida}
+.ends pcbsim_porta_z
 
 .subckt pcbsim_nivel e l vcc gnd params: vt=0.5
 Bl l 0 V=0.5*(1+tanh(50*(V(e,gnd)-{vt}*V(vcc,gnd))))
@@ -93,6 +110,25 @@ Sl um l c 0 SWST
 Rl l 0 1k
 .model SWST SW(VT=0 VH=0.5 RON=1 ROFF=1e9)
 .ends pcbsim_nivel_st
+
+* --- Flip-flop D --------------------------------------------------------------------------
+* d, clk, s e r são níveis entre 0 e 1 (s e r ativos a 1), q e nq também. Mestre e escravo, cada
+* um com o estado num interruptor com histerese: com o relógio a 0 o mestre segue o D, com ele a
+* 1 o escravo copia o mestre, por isso o Q só muda quando o relógio sobe. S e R mandam sempre e,
+* com os dois ativos, Q e /Q ficam a 1 (tabela de funções do SN74HC74 e do CD4013B). Ao ligar
+* começa com Q a 0; numa placa real fica ao acaso.
+.subckt pcbsim_flipflop_d d clk s r q nq
+Vum um 0 DC 1
+Bcm cm 0 V=V(s)-V(r)+(1-max(V(s),V(r)))*(1-V(clk))*(2*V(d)-1)
+Sm um m cm 0 SWFF
+Rm m 0 1k
+Bce ce 0 V=V(s)-V(r)+(1-max(V(s),V(r)))*V(clk)*(2*V(m)-1)
+Se um e ce 0 SWFF
+Re e 0 1k
+Bq q 0 V=max(V(e),V(s))
+Bnq nq 0 V=max(1-V(e),V(r))
+.model SWFF SW(VT=0 VH=0.5 RON=1 ROFF=1e9)
+.ends pcbsim_flipflop_d
 
 * --- Proteções (TVS e ESD) -----------------------------------------------------------------
 * Duas linhas para a massa, cada uma com dois díodos de rutura em antissérie (bidirecional):
@@ -139,6 +175,23 @@ Rstb stb gnd 1Meg
 Rshdn shdn gnd 1Meg
 Biq vcc gnd I=({i_stb}+V(on)*({i_q}-{i_stb}))*min(max(V(vcc,gnd),0),1)
 .ends pcbsim_can
+
+* --- Controlador de díodo ideal ----------------------------------------------------------------
+* Comanda a porta de um MOSFET N em série com a alimentação pela tensão entre ânodo e cátodo: porta
+* desligada a v_corte, a meio à volta de v_reg e toda ligada a v_total (LM74700-Q1). A bomba de carga
+* enche o condensador do VCAP com i_bomba e a porta só liga com ele acima de v_uvlo; até lá conduz o
+* díodo do MOSFET. c_porta é a capacidade da porta, que o modelo do MOSFET não tem.
+.subckt pcbsim_diodo_ideal anodo catodo porta vcap en gnd params: v_meio=0.025 v_largura=0.01 v_porta=12 i_sobe=11e-3 i_desce=2.37 i_bomba=300e-6 v_uvlo=6.6 v_en=1.4 v_min=3.9 i_q=80e-6 c_porta=5e-9
+Bon on 0 V=0.5*(1+tanh(10*(V(en,gnd)-{v_en})))*0.5*(1+tanh(10*(V(anodo,gnd)-{v_min})))
+Bbomba anodo vcap I=V(on)*{i_bomba}*0.5*(1+tanh(5*(12.5-V(vcap,anodo))))
+Rcap vcap anodo 1e8
+Ccap vcap anodo 10p
+Balvo alvo 0 V=V(on)*0.5*(1+tanh(5*(V(vcap,anodo)-{v_uvlo})))*{v_porta}*0.5*(1+tanh((V(anodo,catodo)-{v_meio})/{v_largura}))
+Bporta anodo porta I=max(min((V(alvo)-V(porta,anodo))/20,{i_sobe}),-{i_desce})
+Cporta porta anodo {c_porta}
+Ren en gnd 1e6
+Biq anodo gnd I={i_q}*min(max(V(anodo,gnd),0),1)
+.ends pcbsim_diodo_ideal
 
 * --- Oscilador -------------------------------------------------------------------------------
 * O relógio (MHz) não se calcula ponto a ponto: a saída fica no valor médio (metade do VDD), com a

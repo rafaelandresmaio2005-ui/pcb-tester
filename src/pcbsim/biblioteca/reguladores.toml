@@ -93,3 +93,15 @@ pinos = { entrada = ["VI", "VIN", "IN", "1"], saida = ["VO", "VOUT", "OUT", "3"]
 # Entrada máx.: 35 V para o L7805 (ST L78, DocID2143 Rev 34, "Absolute maximum ratings").
 # Queda 2 V típ. a 1 A e i_max 1,5 A (tabela 4, características elétricas); iq 5 mA típ.
 eletrico = { vout_v = 5.0, dropout_v = 2.0, dropout_min_v = 1.1, i_max_a = 1.5, iq_a = 0.005, v_max_entrada_v = { "L7805" = 35.0, "LM7805" = 35.0 } }
+
+# Datasheet TI SLUSEF6C: VFB 0,6 V, 2 A, IQ 40 µA, arranque de 4 ms (p. 5 e 6); EN liga acima de 1,36 V e
+# desliga abaixo de 0,95 V (os piores casos; 1,227 e 1,08 V típicos), solto = desligado; entrada até 38 V (p. 4).
+# Eficiência a 12 V e queda pela p. 7 (figuras 7-1, 7-2 e 7-6: com 4 V na entrada, 3,9 V sem carga e 2,7 V a 2 A).
+[[peca]]
+id = "LMR51420"
+tipo = "regulador"
+descricao = "Buck síncrono 4,5-36 V / 2 A (saída pelo divisor do FB)"
+prioridade = 100
+reconhecer.valor = ["LMR51420"]
+pinos = { entrada = ["VIN", "#3"], saida = ["SW", "#2"], massa = ["GND", "#1"], enable = ["EN", "#5"], fb = ["FB", "#4"] }
+eletrico = { vref_v = 0.6, vout_pela_net = true, i_max_a = 2.0, iq_a = 40e-6, eficiencia = 0.90, dropout_v = 1.3, dropout_min_v = 0.1, t_arranque_s = 0.004, en_liga_v = 1.36, en_desliga_v = 0.95, en_solto = 0, v_max_entrada_v = 38.0 }

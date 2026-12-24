@@ -185,3 +185,13 @@ prioridade = 97
 reconhecer.valor = ["USBLC6-2"]
 pinos = { io1 = ["1"], gnd = ["2"], io2 = ["3"], vbus = ["5"] }
 spice = { ficheiro = "modelos/pcbsim.lib", modelo = "pcbsim_esd_usb", pinos = ["io1", "gnd", "io2", "vbus"], extra = "vbr=6 it=1e-3 c_linha=2.5p" }
+
+# Toshiba DF2B36FU Rev. 3.0, p. 1 a 3: rutura 36 V típ. a 1 mA (32 a 40 V), 1,5 Ω dinâmicos, nos dois sentidos.
+[[peca]]
+id = "DF2B36FU"
+tipo = "protecao"
+descricao = "Díodo ESD bidirecional de 28 V (Toshiba)"
+prioridade = 100
+reconhecer.valor = ["DF2B36FU"]
+pinos = { anodo = ["#1"], catodo = ["#2"] }
+eletrico = { vbr_v = 36.0, r_din_ohm = 1.5, it_a = 1e-3, bidirecional = true }

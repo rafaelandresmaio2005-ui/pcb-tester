@@ -463,7 +463,7 @@ R_SERIE_RELOGIO = 1000.0  # uma resistência em série mais pequena do que isto 
 def relogios(placa, bib) -> dict[str, tuple[str, float]]:
     """net -> (ref, Hz): a saída dos osciladores (tipo `cristal` com um pino OUT e a
     frequência no valor) e as nets do outro lado de uma resistência em série pequena."""
-    from .biblioteca import textos_valor, valor_si
+    from .biblioteca import textos_valor, valor_de, valor_si
 
     out: dict[str, tuple[str, float]] = {}
     if placa is None or bib is None:
@@ -482,7 +482,7 @@ def relogios(placa, bib) -> dict[str, tuple[str, float]]:
             if r.ref == comp.ref or len(r.pins) != 2:
                 continue
             rr = bib.identificar(r)
-            ohm = valor_si(r.value, "R") if rr is not None and rr.tipo == "resistencia" else None
+            ohm = valor_de(r, "R") if rr is not None and rr.tipo == "resistencia" else None
             nets = [q.net for q in r.pins.values()]
             if ohm is not None and ohm < R_SERIE_RELOGIO and p.net in nets:
                 outra = nets[1] if nets[0] == p.net else nets[0]

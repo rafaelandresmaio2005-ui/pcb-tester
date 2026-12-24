@@ -1898,15 +1898,13 @@ class Simulacao:
         return self.ambiente.mcu is not None and not self.sem_firmware
 
     def _quer_tempo(self) -> bool:
-        """O circuito anda no ngspice? Com firmware sempre (no modo por passos); sem ele, com alguma coisa que
-        o siga (LEDs, relés, pinos do MCU). E é preciso a libngspice."""
+        """O circuito anda no ngspice? Sempre que há uma placa para calcular (com firmware, no modo por
+        passos) e a libngspice."""
         if not self.circuito_spice or self.ambiente.alimentacao:
             return False
         if self.com_firmware and not getattr(self.runner, "passo_s", None):
             return False  # em tempo real o circuito e o firmware não andam juntos
         if getattr(self.ambiente, "dc", None) is None or getattr(self.ambiente, "bib", None) is None:
-            return False
-        if not self.com_firmware and not any(self._segue_ngspice(m) for m in self.models):
             return False
         from . import spice
 

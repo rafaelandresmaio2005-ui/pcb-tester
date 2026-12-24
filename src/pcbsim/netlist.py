@@ -16,6 +16,9 @@ class Pin:
     net: str | None = None
     tipo: str = ""  # o tipo elétrico no símbolo do KiCad: "input", "output", "open_collector", "power_in", "passive"...
     unidade: int = 0  # a unidade do símbolo a que pertence (a porta de um 74HC08); 0 é comum a todas, ou não se sabe
+    # Num pino sem nome: a letra escrita ao lado dele no desenho do símbolo ("G", "S", "D") ou, sem ela, o lado
+    # de onde sai ("<", ">", "^", "v"). Só serve para reconhecer a peça (`simbolo.py`), não dá nome a nets.
+    desenho: str = ""
 
 
 @dataclass

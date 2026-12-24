@@ -301,7 +301,7 @@ def _build(nl, sch: Path, usar_cobre: bool = True, cfg=None, pcb: Path | None = 
 def _montar(amb, usada, bib, sch: Path, pcb: Path | None, usar_cobre: bool, cfg) -> None:
     """Junta ao ambiente (de `usada`, as ligações da simulação) os externos do .pcb_sim, o modelo elétrico,
     a energia, a solução DC e a térmica, com os avisos de cada um."""
-    from . import biblioteca, eletrico, projeto_sim
+    from . import biblioteca, eletrico, projeto_sim, simbolo
 
     amb.avisos[:0] = _avisos_cobre(cfg, sch, pcb, usar_cobre)
     if falta := _falta_firmware(cfg):
@@ -317,9 +317,13 @@ def _montar(amb, usada, bib, sch: Path, pcb: Path | None, usar_cobre: bool, cfg)
         amb.avisos.append(
             board.Aviso("info", f"Peças sem ficha na biblioteca (não entram na simulação elétrica): {lista}.", amb.nao_reconhecidas, "biblioteca")
         )
+    pelo_simbolo = [(c, r.peca) for c in sorted(usada.components.values(), key=lambda c: biblioteca._natural(c.ref))
+                    if (r := bib.identificar(c)) is not None and not biblioteca.nao_montado(c)
+                    and (r.peca.origem == biblioteca.ORIGEM_SIMBOLO or r.peca.eletrico.get("suposto"))]
+    amb.avisos += [board.Aviso(gravidade, texto, refs, "biblioteca") for gravidade, texto, refs in simbolo.avisos(pelo_simbolo)]
     ilegiveis = [
         c for c in usada.components.values()
-        if bib.tipo(c) == "resistencia" and not biblioteca.nao_montado(c) and biblioteca.valor_si(c.value, "R") is None
+        if bib.tipo(c) == "resistencia" and not biblioteca.nao_montado(c) and biblioteca.valor_de(c, "R") is None
     ]
     for c in sorted(ilegiveis, key=lambda c: biblioteca._natural(c.ref)):
         amb.avisos.append(board.Aviso(
@@ -327,7 +331,7 @@ def _montar(amb, usada, bib, sch: Path, pcb: Path | None, usar_cobre: bool, cfg)
             "na simulação fica como circuito aberto.", [c.ref], "biblioteca"))
     for c in sorted(usada.components.values(), key=lambda c: biblioteca._natural(c.ref)):
         r = bib.identificar(c)
-        if r is not None and r.peca.eletrico.get("zener") and not biblioteca.nao_montado(c) and eletrico.zener(c) is None:
+        if r is not None and r.peca.eletrico.get("zener") and not biblioteca.nao_montado(c) and eletrico.zener(c, r) is None:
             amb.avisos.append(board.Aviso(
                 "aviso", f"{c.ref} ({c.value}): não sei a tensão deste zener e na simulação ele não segura nada; escreve-a no valor (ex.: 3V3).",
                 [c.ref], "biblioteca"))

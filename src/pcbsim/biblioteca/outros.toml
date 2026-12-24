@@ -114,3 +114,27 @@ tipo = "ci"
 descricao = "ADC delta-sigma isolado de 2 canais (TI AMC131M02), não simulado"
 prioridade = 100
 reconhecer.valor = ["AMC131M02"]
+
+# TI SNOSD17G: regula 20 mV entre ânodo e cátodo, toda ligada a 50 mV, corta a −11 mV, porta 11 mA / 2370 mA,
+# bomba de carga 300 µA, UVLO do VCAP 6,6 V, IQ 80 µA (p. 5 a 7). O condensador da porta (5 nF) é suposto.
+[[peca]]
+id = "LM74700"
+tipo = "ci"
+descricao = "Controlador de díodo ideal: comanda um MOSFET N contra inversão de polaridade (TI LM74700-Q1)"
+prioridade = 100
+reconhecer.valor = ["LM74700"]
+pinos = { anodo = ["ANODE", "#6"], catodo = ["CATHODE", "#4"], porta = ["GATE", "#5"], vcap = ["VCAP", "#1"], en = ["EN", "#3"], gnd = ["GND", "#2"] }
+eletrico = { queda_diodo_ideal_v = 0.02 }
+spice = { ficheiro = "modelos/pcbsim.lib", modelo = "pcbsim_diodo_ideal", pinos = ["anodo", "catodo", "porta", "vcap", "en", "gnd"] }
+
+# Diodes DS36625 Rev. 5-2: corrente pelo número (±5 %), 2,5 V mínimos entre os pinos, máx. absoluto 80 V (p. 3 e 4).
+[[peca]]
+id = "AL5809"
+tipo = "fonte_corrente"
+descricao = "Regulador de corrente de dois terminais para LEDs (Diodes AL5809)"
+prioridade = 100
+reconhecer.valor = ["AL5809-\\d+"]
+pinos = { entrada = ["IN", "#1"], saida = ["OUT", "#2"] }
+[peca.eletrico]
+v_min_v = 2.5
+i_a = { "AL5809-15(?!\\d)" = 0.015, "AL5809-20" = 0.020, "AL5809-25" = 0.025, "AL5809-30" = 0.030, "AL5809-40" = 0.040, "AL5809-50" = 0.050, "AL5809-60" = 0.060, "AL5809-90" = 0.090, "AL5809-100" = 0.100, "AL5809-120" = 0.120, "AL5809-150" = 0.150 }

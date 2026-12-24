@@ -32,10 +32,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import alimentacao
-from .biblioteca import Biblioteca, Reconhecido, nao_montado, resolve_pin, textos_valor, valor_si
-from .board import _led_colour
+from .biblioteca import Biblioteca, Reconhecido, nao_montado, textos_valor, valor_de, valor_si
+from .board import cor_do_led
 from .energia import V_MASSA_MAX, Comando, Fonte, Ligacao
-from .eletrico import zener
+from .eletrico import _elements, zener
 from .netlist import Component, Netlist
 from .nomes import e_massa
 from .pistas import RedeNet
@@ -52,13 +52,14 @@ R_PULL_MCU = 45e3  # pull-up e pull-down internos (ESP32-S3 Datasheet v2.2, tabe
 T_ARRANQUE_BUCK_S = 1e-3  # arranque suave de um regulador comutado cuja ficha não o diz (suposto)
 R_FUGA = 1e9  # um GPIO em entrada ou um conector sem nada ligado, à massa
 R_ENTRADA_REG = 1e7  # entrada e saída de um regulador à massa dele: sem tensão, não ficam soltas
+R_ISOLADA = 1e6  # a massa de um lado isolado à da placa: é o zero desse lado, como na solução DC (sem malha não passa corrente)
 R_EN = 1e8  # um EN solto vai para onde a datasheet diz, sem mexer num divisor que lá esteja
 HISTERESE_EN_V = 0.01
 R_BASE_OPTO = 1e8  # base do fototransístor ao emissor: às escuras fica desligado (fuga ~0)
 TOL_PISTAS_V = 1e-4  # dois pads ficam no mesmo nó se a maior corrente da net faz cair menos do que isto entre eles
 R_PISTA_MIN = 1e-5  # Ω
-# Modelos comportamentais dos tipos temporizador, ampop, comparador e logica (CIs sem modelo
-# do fabricante): um .lib do pcbsim, incluído quando a placa tem uma destas peças.
+# Modelos comportamentais dos tipos temporizador, ampop, comparador, logica e flipflop (CIs sem
+# modelo do fabricante): um .lib do pcbsim, incluído quando a placa tem uma destas peças.
 MODELOS_PCBSIM = Path(__file__).resolve().parent / "biblioteca" / "modelos" / "pcbsim.lib"
 FUNCOES_LOGICAS = {
     "nand": "1-{a}", "and": "{a}", "nor": "1-{o}", "or": "{o}", "xor": "{x}", "xnor": "1-{x}",
@@ -549,13 +550,19 @@ class _Gerador:
         no = lambda p: self.pad(comp, p)  # noqa: E731
         dois = [no(p) for p in lados] if lados is not None and all(p.net for p in lados) else None
         if t == "resistencia":
-            v = valor_si(comp.value, "R")
+            v = valor_de(comp, "R")
             if v is None or dois is None:
                 return "valor ou pinos em falta"
             self.linhas.append(f"R{ref} {dois[0]} {dois[1]} {_num(max(v, 1e-3))}")
+        elif t == "potenciometro":
+            els = _elements(comp, r, pior=False)
+            if not els:
+                return "valor ou pinos em falta"
+            for el, papel in zip(els, [x for x in "ab" if r.pino(x) is not None and r.pino(x).net]):
+                self.linhas.append(f"R{ref}_{papel} {no(r.pino(papel))} {no(r.pino('cursor'))} {_num(el.r)}")
         elif t == "condensador":
             a, b = r.pino("a"), r.pino("b")
-            v = valor_si(comp.value, "F")
+            v = valor_de(comp, "F")
             if v is None:
                 return "não consigo ler o valor (ex.: 100n, 10uF)"
             if not (a and b and a.net and b.net):
@@ -564,7 +571,7 @@ class _Gerador:
         elif t in ("bobine", "fusivel"):
             if dois is None:
                 return "pinos em falta"
-            h = valor_si(comp.value, "H")
+            h = valor_de(comp, "H")
             if t == "bobine" and h:
                 self.linhas.append(f"L{ref} {dois[0]} {dois[1]} {_num(h)}")
             else:
@@ -573,10 +580,10 @@ class _Gerador:
             pares = [(u["anodo"], u["catodo"]) for u in r.unidades() if u.get("anodo") and u.get("catodo") and u["anodo"].net and u["catodo"].net]
             if not pares:
                 return "pinos em falta"
-            vf = e.get("vf_por_cor", {}).get(_led_colour(comp.value), 2.0) if t == "led" else e.get("vf_v", 0.7)
+            vf = e.get("vf_por_cor", {}).get(cor_do_led(comp), 2.0) if t == "led" else e.get("vf_v", 0.7)
             n, i_f = e.get("n", 1.9), e.get("if_a", 0.01)
             i_s = i_f / math.expm1(min(vf / (n * VT), 300))
-            z = zener(comp) if e.get("zener") else None
+            z = zener(comp, r) if e.get("zener") else None
             bv = f" BV={_num(z[0])} IBV={_num(z[1])} NBV=1" if z else ""
             self.modelos.append(f".model D_{ref} D(IS={_num(i_s)} N={_num(n)} RS=0.5{bv})")
             for i, (a, k) in enumerate(pares):
@@ -595,15 +602,15 @@ class _Gerador:
             if not ok:
                 return "pinos em falta"
         elif t in ("nmos", "pmos"):
-            d, g, s = r.pino("d"), r.pino("g"), r.pino("s")
-            if not (d and g and s and d.net and g.net and s.net):
+            canais = [u for u in r.unidades() if all(u.get(x) is not None and u[x].net for x in "dgs")]
+            if not canais:
                 return "pinos em falta"
             # Em módulo: as fichas dos PMOS dão Vgs(th) e Vgs(on) negativos (o sinal vai no VTO).
             vt, von, rds = abs(e.get("vgs_th_v", 2.0)), abs(e.get("vgs_on_v", 4.5)), e.get("rds_on_ohm", 0.5)
             kp = 1 / (rds * max(von - vt, 0.1))
             sinal = -1 if t == "pmos" else 1
             self.modelos.append(f".model M_{ref} {t.upper()}(LEVEL=1 VTO={_num(sinal * vt)} KP={_num(kp)})")
-            self.linhas.append(f"M{ref} {no(d)} {no(g)} {no(s)} {no(s)} M_{ref}")
+            self.linhas += [f"M{ref}{f'_{i + 1}' if i else ''} {no(u['d'])} {no(u['g'])} {no(u['s'])} {no(u['s'])} M_{ref}" for i, u in enumerate(canais)]
         elif t == "opto":
             a, k, c, em = r.pino("anodo"), r.pino("catodo"), r.pino("coletor"), r.pino("emissor")
             if not all(p is not None and p.net for p in (a, k, c, em)):
@@ -662,7 +669,16 @@ class _Gerador:
                 return "sem vout_v na ficha"
             self.regulador(ref, ent.net, sai.net, vout, alimentacao.dropout_min(e), lig.comando if lig else None,
                            float(e.get("eficiencia", 0) or 0), float(e.get("iq_a", 0) or 0), self.arranque_suave(comp, r),
-                           massa.net if (massa := r.pino("massa")) is not None and massa.net else "")
+                           massa.net if (massa := r.pino("massa")) is not None and massa.net else "",
+                           r.limite("v_min_entrada_v") or 0.0, isolada.net if (isolada := r.pino("massa_saida")) is not None and isolada.net else "")
+            if any("y" in u for u in r.peca.unidades) and (porque := self.comportamental(comp, r, "logica")):
+                return porque
+        elif t == "fonte_corrente":
+            els = _elements(comp, r, pior=False)
+            if not els:
+                return "corrente ou pinos em falta"
+            a, b = no(r.pino("entrada")), no(r.pino("saida"))
+            self.linhas.append(f"B{ref} {a} {b} I={_num(els[0].i)}*tanh({_num(3 / els[0].v_min)}*max(V({a},{b}),0))")
         elif t == "protecao" and (vbr := r.limite("vbr_v")):
             a, k = r.pino("anodo"), r.pino("catodo")
             if not (a and k and a.net and k.net):
@@ -675,7 +691,7 @@ class _Gerador:
             else:
                 self.modelos.append(f".model D_{ref} D(IS=1e-12 N=1 RS={_num(rd)} BV={_num(vbr)} IBV={_num(it)} NBV=1)")
                 self.linhas.append(f"D{ref} {na} {nk} D_{ref}")
-        elif t in ("temporizador", "ampop", "comparador", "logica", "buffer"):
+        elif t in ("temporizador", "ampop", "comparador", "logica", "buffer", "flipflop"):
             porque = self.comportamental(comp, r)
             if porque:
                 return porque
@@ -709,37 +725,43 @@ class _Gerador:
         e = r.peca.eletrico
         ss = r.pino("ss")
         if ss is not None and ss.net and e.get("i_ss_a") and e.get("vref_v"):
-            c = sum(valor_si(c.value, "F") or 0.0 for c, _ in self.nl.members(ss.net)
+            c = sum(valor_de(c, "F") or 0.0 for c, _ in self.nl.members(ss.net)
                     if not nao_montado(c) and self.bib.tipo(c) == "condensador")
             if c > 0:
                 return c * float(e["vref_v"]) / float(e["i_ss_a"])
         return float(e.get("t_arranque_s", 0) or 0) or (T_ARRANQUE_BUCK_S if e.get("eficiencia") else 0.0)
 
     def regulador(self, ref: str, entrada: str, saida: str, vout: float, queda: float, cmd: Comando | None,
-                  eficiencia: float = 0.0, iq: float = 0.0, t_arranque: float = 0.0, massa: str = "") -> None:
+                  eficiencia: float = 0.0, iq: float = 0.0, t_arranque: float = 0.0, massa: str = "",
+                  vin_min: float = 0.0, massa_saida: str = "") -> None:
         """Fonte comandada: `vout` enquanto a entrada chega. Com um pino EN, ou com o de massa fora da massa
         da placa, há um interruptor em série para cada um, que abre quando o regulador se desliga na solução
         DC (`energia.Ligacao.conduz`). Na co-simulação tira da entrada a corrente que dá (num comutado, a
-        potência a dividir pela `eficiencia`) e a saída sobe em `t_arranque` segundos."""
+        potência a dividir pela `eficiencia`) e a saída sobe em `t_arranque` segundos. Com `vin_min` (conversor
+        isolado ou elevador) dá `vout` com a entrada a partir daí; a saída refere-se à `massa_saida`, se for outra."""
         ni, no_ = self.no_de(ref, entrada), self.no_de(ref, saida)
         solta = cmd is not None and bool(cmd.massa)  # o pino de massa não está na massa da placa
         m = self.no_de(ref, cmd.massa if solta else massa) or "0"
+        ms = self.no_de(ref, massa_saida) if massa_saida else m
         en = self.no_de(ref, cmd.net) if cmd is not None else None
         ref = re.sub(r"\W", "_", ref)
         vin = f"V({ni})" if m == "0" else f"V({ni},{m})"
         if cmd is not None and cmd.sem_fb:  # não regula: a simulação deixa a saída sem tensão
-            self.linhas += [f"R{ref}_i {ni} {m} {R_ENTRADA_REG:g}", f"R{ref}_d {no_} {m} {R_ENTRADA_REG:g}"]
+            self.linhas += [f"R{ref}_i {ni} {m} {R_ENTRADA_REG:g}", f"R{ref}_d {no_} {ms} {R_ENTRADA_REG:g}"]
             return
         com_en = cmd is not None and cmd.net and not cmd.suposto
         subida = ""
         if self.externo and t_arranque > 0:  # um nó de 0 a 1: sobe em t_arranque com a entrada (e o EN), cai logo sem ela
-            liga = f"V({ni},{m}) > 1" if m != "0" else f"V({ni}) > 1"
+            liga = f"{vin} > {_num(vin_min or 1)}"
             if com_en:
                 liga = f"({liga} && {f'V({en},{m})' if m != '0' else f'V({en})'} > {_num(cmd.v_desliga)})"
             self.linhas += [f"C{ref}_ss {ref}_ss 0 1u",
                             f"B{ref}_ss 0 {ref}_ss I=({liga}) ? 1e-6*max(min((1-V({ref}_ss))*1e5, {_num(1 / t_arranque)}), 0) : -1e-2*V({ref}_ss)"]
             subida = f"*V({ref}_ss)"
-        self.linhas += [f"B{ref} {ref}_o {m} V=min({_num(vout)}{subida}, max({vin}-{_num(queda)}, 0))",
+        dada = f"{_num(vout)}{subida}*0.5*(1+tanh(20*({vin}-{_num(vin_min)})))" if vin_min else f"min({_num(vout)}{subida}, max({vin}-{_num(queda)}, 0))"
+        if ms not in ("0", m) and (linha := f"RISOL_{ms} {ms} 0 {R_ISOLADA:g}") not in self.linhas:
+            self.linhas.append(linha)
+        self.linhas += [f"B{ref} {ref}_o {ms} V={dada}",
                         f"R{ref}_i {ni} {m} {R_ENTRADA_REG:g}"]
         ultimo = f"{ref}_o"
         if self.externo:
@@ -747,7 +769,7 @@ class _Gerador:
             ultimo = f"{ref}_a"
             dado = f"max(I(V{ref}_am), 0)"
             if eficiencia > 0:
-                tensao = f"V({ref}_o)" if m == "0" else f"V({ref}_o,{m})"
+                tensao = f"V({ref}_o)" if ms == "0" else f"V({ref}_o,{ms})"
                 dado += f"*{tensao}/({_num(eficiencia)}*max({vin}, 1))"
             self.linhas.append(f"B{ref}_in {ni} {m} I={dado}+{_num(iq)}*min(max({vin}, 0), 1)")
         portas: list[tuple[str, str, float]] = []  # (nome, comando, a partir de que tensão fecha)
@@ -761,7 +783,7 @@ class _Gerador:
             self.linhas.append(f"S{ref}_{nome} {ultimo} {ref}_{nome}o {ctl} SW_{ref}_{nome}")
             ultimo = f"{ref}_{nome}o"
         if portas:
-            self.linhas.append(f"R{ref}_d {no_} {m} {R_ENTRADA_REG:g}")
+            self.linhas.append(f"R{ref}_d {no_} {ms} {R_ENTRADA_REG:g}")
         self.linhas.append(f"R{ref}_o {ultimo} {no_} 0.05")
         self.r.rails_fonte[saida] = f"b{ref}#branch".lower()
 
@@ -769,16 +791,20 @@ class _Gerador:
     def _no_papel(self, r: Reconhecido, papel: str, u: int | None, livre: str) -> str | None:
         """Nó do pino com este papel (na unidade `u`, ou nos `pinos` comuns a todas); um pino
         que existe mas não liga a nada fica num nó só dele (`livre`); None se não existe."""
-        p = r.pino(papel, u) if u is not None and r.peca.unidades else None
-        if p is None:
-            p = resolve_pin(r.comp, r.peca.pinos.get(papel, []))
+        p = r.pino(papel, u or 0)
         if p is None:
             return None
         return self.pad(r.comp, p) if p.net else livre
 
-    def comportamental(self, comp: Component, r: Reconhecido) -> str | None:
-        """555, ampop, comparador, porta lógica ou buffer pelo modelo do pcbsim com os números da ficha."""
-        e, t, ref = r.peca.eletrico, r.tipo, comp.ref
+    @staticmethod
+    def _consumo(base: str, vcc: str, gnd: str, i_q: float) -> list[str]:
+        """A corrente parada de um CI lógico; a de um CMOS (µA) não muda nada e não vale um elemento."""
+        return [f"B{base}_iq {vcc} {gnd} I={_num(i_q)}*min(max(V({vcc},{gnd}),0),1)"] if i_q >= 1e-4 else []
+
+    def comportamental(self, comp: Component, r: Reconhecido, tipo: str = "") -> str | None:
+        """555, ampop, comparador, porta lógica, flip-flop ou buffer pelo modelo do pcbsim com os números da ficha.
+        `tipo`: "logica" nos canais digitais de um conversor isolado, que são buffers."""
+        e, t, ref = r.peca.eletrico, tipo or r.tipo, comp.ref
         base = re.sub(r"\W", "_", ref)
         unidades = list(range(len(r.peca.unidades))) if r.peca.unidades else [None]
         linhas: list[str] = []
@@ -791,12 +817,12 @@ class _Gerador:
             return self._no_papel(r, papel, unidades[0], f"{base}_{papel}")
 
         def manda(papel: str, u: int | None, r_ohm: str) -> None:
-            p = (r.pino(papel, u) if u is not None and r.peca.unidades else None) or resolve_pin(comp, r.peca.pinos.get(papel, []))
+            p = r.pino(papel, u or 0)
             if p is not None and p.net:
                 self.r.saidas_ci[p.net] = float(r_ohm)
 
         # Um buffer é uma porta lógica com outros nomes nos pinos.
-        vcc, gnd, y, letras = ("alimentacao", "massa", "saida", ("entrada",)) if t == "buffer" else ("vcc", "gnd", "y", ("a", "b", "c", "d"))
+        vcc, gnd, y, letras = ("alimentacao", "massa", "saida", ("entrada",)) if t == "buffer" else ("vcc", "gnd", "y", tuple("abcdefgh"))
         if t == "buffer" and not e.get("funcao"):
             return "tipo buffer sem valores elétricos na ficha"
         if t == "temporizador":
@@ -837,19 +863,55 @@ class _Gerador:
                                   f"{'pcbsim_comparador_pp' if pp else 'pcbsim_comparador_oc'} r_on={num('r_on_ohm', 50)} "
                                   f"t_resposta={num('t_resposta_s', 1e-6)} i_q={_num(i_q)}"
                                   + (f" queda_alta={num('queda_alta_v', 0)}" if pp else ""))
-        else:  # logica
-            funcao = str(e.get("funcao", "")).lower()
-            if funcao not in FUNCOES_LOGICAS:
-                return f"funcao {funcao or '(em falta)'} desconhecida (uma de: {', '.join(sorted(FUNCOES_LOGICAS))})"
-            n_vcc, n_gnd = comum(vcc), comum(gnd)
+        elif t == "flipflop":
+            n_vcc, n_gnd = comum("vcc"), comum("gnd")
             if n_vcc is None or n_gnd is None:
-                return f"faltam os pinos {vcc} e {gnd}"
+                return "faltam os pinos vcc e gnd"
+            baixo = str(e.get("sr_ativo", "baixo")).lower() == "baixo"
+            for i, u in enumerate(unidades):
+                nome = f"{base}_{i + 1}" if len(unidades) > 1 else base
+                saidas = {x: n for x in ("q", "nq") if (n := self._no_papel(r, x, u, ""))}
+                if not saidas:
+                    continue  # nada ligado às saídas
+                niveis = []
+                for x in ("d", "relogio", "set", "reset"):
+                    n = self._no_papel(r, x, u, f"{nome}_{x}")
+                    if n is None and x in ("d", "relogio"):
+                        return f"falta o pino {x}{f' na unidade {i + 1}' if len(unidades) > 1 else ''}"
+                    niveis.append("0" if n is None else f"{nome}_l{x}")
+                    if n is not None and x in ("set", "reset") and baixo:
+                        linhas += [f"X{nome}_e{x} {n} {nome}_n{x} {n_vcc} {n_gnd} pcbsim_nivel vt={num('vt_frac', 0.5)}",
+                                   f"B{nome}_{x} {nome}_l{x} 0 V=1-V({nome}_n{x})"]
+                    elif n is not None:
+                        linhas.append(f"X{nome}_e{x} {n} {nome}_l{x} {n_vcc} {n_gnd} pcbsim_nivel vt={num('vt_frac', 0.5)}")
+                linhas.append(f"X{nome}_ff {' '.join(niveis)} {nome}_fq {nome}_fnq pcbsim_flipflop_d")
+                for x, n in saidas.items():
+                    manda(x, u, num("r_saida_ohm", 50))
+                    linhas.append(f"X{nome}_s{x} {nome}_f{x} {n} {n_vcc} {n_gnd} pcbsim_porta_saida "
+                                  f"r_saida={num('r_saida_ohm', 50)} t_atraso={num('t_atraso_s', 20e-9)} queda_alta={num('queda_alta_v', 0)}")
+            linhas += self._consumo(base, n_vcc, n_gnd, float(e.get("i_q_a", 0) or 0))
+        else:  # logica
+            dita = e.get("funcao", "buf" if tipo else "")
+            funcoes = [str(x).lower() for x in dita] if isinstance(dita, list) else [str(dita).lower()] * len(unidades)
+            if len(funcoes) != len(unidades):
+                return f"funcao tem {len(funcoes)} funções para {len(unidades)} unidades"
+            if (ma := next((f for f in funcoes if f not in FUNCOES_LOGICAS), None)) is not None:
+                return f"funcao {ma or '(em falta)'} desconhecida (uma de: {', '.join(sorted(FUNCOES_LOGICAS))})"
             schmitt = bool(e.get("schmitt"))
+            aberta = str(e.get("saida", "")).lower().replace("-", "_") in ("coletor_aberto", "dreno_aberto")
+            solta, sem_entrada = e.get("entrada_solta"), e.get("sem_entrada")
+            alimentacoes: dict[tuple[str, str], None] = {}
             for i, u in enumerate(unidades):
                 nome = f"{base}_{i + 1}" if len(unidades) > 1 else base
                 saida = self._no_papel(r, y, u, f"{nome}_y")
                 if saida is None or saida == f"{nome}_y":
                     continue  # porta fora do esquemático ou sem nada na saída
+                n_vcc, n_gnd = (self._no_papel(r, x, u, f"{base}_{x}") for x in (vcc, gnd))
+                if n_vcc is None or n_gnd is None:
+                    return f"faltam os pinos {vcc} e {gnd}"
+                alimentacoes[n_vcc, n_gnd] = None
+                # Num isolador digital a entrada é alimentada do outro lado.
+                e_vcc, e_gnd = self._no_papel(r, "vcc_e", u, f"{nome}_vcce") or n_vcc, self._no_papel(r, "gnd_e", u, f"{nome}_gnde") or n_gnd
                 manda(y, u, num("r_saida_ohm", 50))
                 entradas = [n for x in letras if (n := self._no_papel(r, x, u, f"{nome}_{x}")) is not None]
                 if not entradas:
@@ -858,20 +920,38 @@ class _Gerador:
                 for k, n in enumerate(entradas):
                     lv = f"{nome}_l{k}"
                     if schmitt:
-                        linhas.append(f"X{nome}_e{k} {n} {lv} {n_vcc} {n_gnd} pcbsim_nivel_st "
+                        linhas.append(f"X{nome}_e{k} {n} {lv} {e_vcc} {e_gnd} pcbsim_nivel_st "
                                       f"vt_mais={num('vt_mais_frac', 0.6)} vt_menos={num('vt_menos_frac', 0.4)}")
                     else:
-                        linhas.append(f"X{nome}_e{k} {n} {lv} {n_vcc} {n_gnd} pcbsim_nivel vt={num('vt_frac', 0.5)}")
+                        linhas.append(f"X{nome}_e{k} {n} {lv} {e_vcc} {e_gnd} pcbsim_nivel vt={num('vt_frac', 0.5)}")
+                    if solta is not None:  # a entrada puxa-se sozinha para um lado (TTL, isoladores)
+                        linhas.append(f"R{nome}_p{k} {n} {e_vcc if solta else e_gnd} {num('r_entrada_ohm', 1e6)}")
                     niveis.append(f"V({lv})")
                 todas = "*".join(niveis)
                 alguma = "(1-" + "*".join(f"(1-{x})" for x in niveis) + ")"
                 impar = niveis[0]
                 for x in niveis[1:]:
                     impar = f"({impar}+{x}-2*{impar}*{x})"
-                expr = FUNCOES_LOGICAS[funcao].format(a=todas, o=alguma, x=impar, e0=f"{nome}_l0")
-                linhas += [f"B{nome}_f {nome}_f 0 V={expr}",
-                           (f"X{nome}_y {nome}_f {saida} {n_vcc} {n_gnd} pcbsim_porta_saida "
-                            f"r_saida={num('r_saida_ohm', 50)} t_atraso={num('t_atraso_s', 5e-9)}")]
+                expr = FUNCOES_LOGICAS[funcoes[i]].format(a=todas, o=alguma, x=impar, e0=f"{nome}_l0")
+                if sem_entrada is not None:  # sem tensão do lado da entrada, a saída vai para onde a datasheet diz
+                    ha = f"0.5*(1+tanh(10*(V({e_vcc},{e_gnd})-{num('v_min_canal_v', 1.6)})))"
+                    expr = f"{ha}*({expr})+(1-{ha})*{1 if sem_entrada else 0}"
+                modelo, extra = "pcbsim_porta_saida", f" queda_alta={num('queda_alta_v', 0)}"
+                linhas.append(f"B{nome}_f {nome}_f 0 V={expr}")
+                oe = self._no_papel(r, "oe", u, f"{nome}_oe")
+                if aberta:
+                    modelo, extra = "pcbsim_porta_aberta", ""
+                elif oe is not None:
+                    modelo = "pcbsim_porta_z"
+                    ativo = "V({0})" if str(e.get("oe_ativo", "alto")).lower() == "alto" else "1-V({0})"
+                    linhas += [f"X{nome}_oe {oe} {nome}_loe {n_vcc} {n_gnd} pcbsim_nivel vt={num('vt_frac', 0.5)}",
+                               f"B{nome}_oe {nome}_on 0 V={ativo.format(f'{nome}_loe')}"]
+                    if (oe_solto := e.get("oe_solto", solta)) is not None:
+                        linhas.append(f"R{nome}_poe {oe} {n_vcc if oe_solto else n_gnd} {num('r_entrada_ohm', 1e6)}")
+                linhas.append(f"X{nome}_y {nome}_f {f'{nome}_on ' if modelo == 'pcbsim_porta_z' else ''}{saida} {n_vcc} {n_gnd} {modelo} "
+                              f"r_saida={num('r_saida_ohm', 50)} t_atraso={num('t_atraso_s', 5e-9)}{extra}")
+            for k, (a, m) in enumerate(alimentacoes):
+                linhas += self._consumo(f"{base}{f'_{k + 1}' if k else ''}", a, m, float(e.get("i_q_a", 0) or 0) / len(alimentacoes))
         self.incluir(MODELOS_PCBSIM)
         self.linhas += linhas
         return None

@@ -229,9 +229,9 @@ def test_pino_de_referencia_de_um_programador_nao_e_uma_fonte(tmp_path):
 
 
 def test_transistor_sem_ficha_nao_e_um_erro_da_placa(tmp_path):
-    """Um IRLZ44N que a biblioteca não conhece: supõe-se que comuta, e diz-se que não se verifica."""
-    q = peca("Q1", "IRLZ44N", "Transistor_FET:IRLZ44N", {"1": ("G", "IO4"), "2": ("D", "N1"), "3": ("S", "GND")})
-    q2 = peca("Q2", "IRLZ44N", "Transistor_FET:IRLZ44N", {"1": ("G", "IO5"), "2": ("D", "SAIDA"), "3": ("S", "GND")})
+    """Um XQ9999N que a biblioteca não conhece: supõe-se que comuta, e diz-se que não se verifica."""
+    q = peca("Q1", "XQ9999N", "Transistor_FET:XQ9999N", {"1": ("G", "IO4"), "2": ("D", "N1"), "3": ("S", "GND")})
+    q2 = peca("Q2", "XQ9999N", "Transistor_FET:XQ9999N", {"1": ("G", "IO5"), "2": ("D", "SAIDA"), "3": ("S", "GND")})
     amb = _placa(tmp_path, q, RELE("K1", "+5V", "N1", "C", "NO"), q2, J("J2", "SAIDA"), io={4: "IO4", 5: "IO5"})
     assert not _erros(amb)
     assert (periferico(amb, "K1").gpio, periferico(amb, "K1").ativo) == (4, "alto")

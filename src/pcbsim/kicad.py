@@ -59,18 +59,28 @@ def load(path: str | os.PathLike, use_kicad_cli: bool | None = None) -> Netlist:
         raise KicadError("kicad-cli não encontrado; instala o KiCad 7 ou superior")
     if cli:
         nl = export_with_kicad_cli(p, cli)
-        _nomes_das_alimentacoes(nl, p)
+        _completar(nl, p)
         return nl
     return parse_schematic_file(p)
 
 
-def _nomes_das_alimentacoes(nl: Netlist, sch: Path) -> None:
-    """Numa net com um símbolo de alimentação e uma etiqueta global, o KiCad fica com o nome da etiqueta. Fica aqui
-    o do símbolo, como no leitor próprio: sem ele, uma massa com a etiqueta "AIR 1 aux -" não era massa."""
+def _completar(nl: Netlist, sch: Path) -> None:
+    """O que a netlist do kicad-cli não traz e o leitor próprio sabe.
+
+    Numa net com um símbolo de alimentação e uma etiqueta global, o KiCad fica com o nome da etiqueta. Fica aqui
+    o do símbolo, como no leitor próprio: sem ele, uma massa com a etiqueta "AIR 1 aux -" não era massa. E, de
+    cada pino, a unidade a que pertence (só vem na netlist a partir do KiCad 10) e o que o desenho diz dele."""
     try:
         nosso = parse_schematic_file(sch)
     except (KicadError, sx.SExprError, OSError, ValueError):
         return
+    for c in nosso.components.values():
+        if (d := nl.components.get(c.ref)) is None:
+            continue
+        d.palavras, d.descricao = d.palavras or c.palavras, d.descricao or c.descricao
+        for num, p in c.pins.items():
+            if (q := d.pins.get(num)) is not None:
+                q.tipo, q.unidade, q.desenho = q.tipo or p.tipo, q.unidade or p.unidade, p.desenho
     novo: dict[str, str] = {}
     for c in nosso.components.values():
         for num, p in c.pins.items():
@@ -220,6 +230,7 @@ class _LibPin:
     style: int
     etype: str
     hidden: bool
+    desenho: str = ""  # `Pin.desenho`
 
 
 @dataclass
@@ -250,6 +261,24 @@ def _numeros(numero: str) -> list[str]:
     return out or [numero]
 
 
+_LADOS = {0: "<", 90: "v", 180: ">", 270: "^"}  # ângulo do pino no símbolo -> de que lado do corpo sai
+
+
+def _desenho(pinos: list[tuple[_LibPin, float, float]], textos: list[tuple[str, float, float]]) -> None:
+    """Muitos símbolos feitos por ferramentas (SnapEDA) não dão nome aos pinos e escrevem-no ao lado, como texto.
+    Fica em `desenho` a letra mais perto de cada pino sem nome, ou o lado de onde ele sai se não as há para todos.
+
+    `pinos`: cada pino com o ponto onde toca no corpo e o ângulo dele."""
+    livres = [(p, ang, *corpo) for p, ang, corpo in pinos if not p.name]
+    pares = sorted((math.dist((x, y), (tx, ty)), i, k) for i, (_, _, x, y) in enumerate(livres) for k, (_, tx, ty) in enumerate(textos))
+    dados: dict[int, int] = {}
+    for d, i, k in pares:
+        if d <= 3.0 and i not in dados and k not in dados.values():
+            dados[i] = k
+    for i, (p, ang, _, _) in enumerate(livres):
+        p.desenho = textos[dados[i]][0] if len(dados) == len(livres) else _LADOS.get(round(ang) % 360, "")
+
+
 def _parse_lib_symbols(root) -> dict[str, _LibSymbol]:
     out: dict[str, _LibSymbol] = {}
     libs = sx.child(root, "lib_symbols")
@@ -262,8 +291,10 @@ def _parse_lib_symbols(root) -> dict[str, _LibSymbol]:
             if (m := re.search(r"_(\d+)_(\d+)$", sub[1]))
         ]
         for unit, style, body in bodies:
+            lados: list[tuple[_LibPin, float, tuple[float, float]]] = []
             for pin in sx.children(body, "pin"):
                 at = sx.child(pin, "at")
+                ang, comp = float(at[3]) if len(at) > 3 else 0.0, float(sx.value(pin, "length", "0") or 0)
                 num = sx.child(pin, "number")
                 nm = sx.child(pin, "name")
                 pname = nm[1] if nm else ""
@@ -280,6 +311,10 @@ def _parse_lib_symbols(root) -> dict[str, _LibSymbol]:
                             hidden=sx.has_flag(pin, "hide"),
                         )
                     )
+                    lados.append((pins[-1], ang, (float(at[1]) + comp * math.cos(math.radians(ang)), float(at[2]) + comp * math.sin(math.radians(ang)))))
+            if any(not p.name for p, *_ in lados):
+                _desenho(lados, [(t[1].upper(), float(a[1]), float(a[2])) for t in sx.children(body, "text")
+                                 if (a := sx.child(t, "at")) and re.fullmatch(r"[A-Za-z0-9+\-]{1,3}", t[1])])
         props = sx.properties(sym)
         out[name] = _LibSymbol(name=name, pins=pins, is_power=sx.has_flag(sym, "power"), so_da_folha=sx.value(sym, "power") == "local",
                                descricao=props.get("Description") or props.get("ki_description", ""), palavras=props.get("ki_keywords", ""))
@@ -516,7 +551,7 @@ def _parse_schematic(folhas: list[_Folha], source: str) -> Netlist:
                 x, y = _transform(lp.x, lp.y, sx0, sy0, angle, mir)
                 p = _pt(x, y)
                 pontos.add(p)
-                comp.pins[lp.number] = Pin(number=lp.number, name=lp.name, tipo=lp.etype, unidade=lp.unit)
+                comp.pins[lp.number] = Pin(number=lp.number, name=lp.name, tipo=lp.etype, unidade=lp.unit, desenho=lp.desenho)
                 node = ("p", i, p)
                 if lp.hidden and lp.etype == "power_in" and lp.name:
                     # Pinos de alimentação escondidos ligam-se à net com o nome do pino.

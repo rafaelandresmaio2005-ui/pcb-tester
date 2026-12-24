@@ -27,7 +27,7 @@ import math
 import re
 from dataclasses import dataclass, field
 
-from .biblioteca import so_montadas, valor_si
+from .biblioteca import so_montadas, valor_de
 from .board import Aviso, Mcu, Periferico, _gpio_on_net, _is_resistor
 from .netlist import Netlist
 from .nomes import e_massa
@@ -53,7 +53,7 @@ def _resolve_divisor(nl: Netlist, fonte: str, ref: str, no: str, r_carga: float)
             if not _is_resistor(comp):
                 continue
             outro = next((p for p in comp.pins.values() if p.number != pin.number), None)
-            r = valor_si(comp.value, "R") or 0.0
+            r = valor_de(comp, "R") or 0.0
             if outro is None or not outro.net or r <= 0:
                 continue
             ramos[comp.ref] = (n, outro.net, r)
@@ -178,7 +178,7 @@ def resistencia_entre(nl: Netlist, a: str, b: str, fusiveis_ok: bool = True) -> 
             outro = next((p for p in comp.pins.values() if p.net and p.net != n), None)
             if outro is None or outro.net in vistos:
                 continue
-            rr = (valor_si(comp.value, "R") or 0.0) if _is_resistor(comp) else 0.0
+            rr = (valor_de(comp, "R") or 0.0) if _is_resistor(comp) else 0.0
             pilha.append((outro.net, r + rr, refs + [comp.ref], vistos | {outro.net}))
     return melhor
 

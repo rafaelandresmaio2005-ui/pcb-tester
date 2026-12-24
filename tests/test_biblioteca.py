@@ -197,8 +197,8 @@ def _comp(ref, valor, lib, nomes, **campos):
     ("D1", "DB3", "Device:D_DIAC", ("A1", "A2"), None),
     ("Q1", "BC847BS", "Transistor_BJT:BC847BS", ("E1", "B1", "C2", "E2", "B2", "C1"), None),
     ("Q1", "2N7002DW", "Transistor_FET:2N7002DW", ("S1", "G1", "D2", "S2", "G2", "D1"), None),
-    ("R1", "10k", "Device:R_Potentiometer", ("1", "2", "3"), None),
-    ("RV1", "10k", "Device:R_Potentiometer", ("1", "2", "3"), None),
+    ("R1", "10k", "Device:R_Potentiometer", ("1", "2", "3"), "simbolo-potenciometro"),
+    ("RV1", "10k", "Device:R_Potentiometer", ("1", "2", "3"), "simbolo-potenciometro"),
     ("RS1", "0R01", "Device:R_Shunt", ("",) * 4, None),
     ("C1", "100nF", "Device:C_Feedthrough", ("1", "2", "3"), None),
     # Mais pinos, mas os da ficha estão lá pelo nome: é ela.
