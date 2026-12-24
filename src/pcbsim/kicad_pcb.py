@@ -175,7 +175,8 @@ HEIGHTS = [
     (r"USB", 3.0, "usb"),
     (r"SD|MicroSD|MICRO_SD", 1.9, "sd"),
     (r"BAT|JST|PH-|DW02", 4.5, "jst"),
-    (r"LED.*5mm|LED-5mm", 8.6, "led5"),
+    # LED de 5 mm (LED_D5.0mm, LED-5mm). Os "5mm" dos pads (LED_0603_…_Pad1.05x0.95mm) não contam.
+    (r"LED[^\d.]*(?<!W)5(?:\.0)?mm", 8.6, "led5"),
     (r"LED", 0.8, "led"),
     (r"SOT|SOD|DO-|SMA|SMB", 1.1, "smd"),
     (r"QFN|QFP|SO-?\d|SOIC|MSOP|TSSOP|SSOP", 1.2, "ic"),
