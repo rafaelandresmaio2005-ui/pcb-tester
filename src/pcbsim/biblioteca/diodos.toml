@@ -55,10 +55,12 @@ id = "schottky"
 tipo = "diodo"
 descricao = "Díodo Schottky (1N5817-9, SS1x, SS3x, 1N582x, BAT54)"
 prioridade = 90
-reconhecer.valor = ["1N581[789]", "1N582[0-2]", "SS[1-3]\\d", "B5819", "BAT54", "\\bSB\\d"]
+# SS12, SS14, SS34A... mas não SS12D00 ou SS22F02, que são interruptores deslizantes.
+reconhecer.valor = ["1N581[789]", "1N582[0-2]", "SS[1-3]\\d(?![DEFGL]\\d)", "B5819", "BAT54", "\\bSB\\d"]
 reconhecer.lib = ["Schottky"]
 pinos = { anodo = ["A", "2"], catodo = ["K", "1"] }
-eletrico = { vf_v = 0.3, if_a = 0.1, if_max_a = 1.0, n = 1.5 }
+# A corrente máxima, pela família (1N5820-22: 3 A, onsemi 1N5820/D).
+eletrico = { vf_v = 0.3, if_a = 0.1, if_max_a = { "1N582" = 3.0, "SS3\\d" = 3.0, "SS2\\d" = 2.0, "1N581|SS1\\d|B5819" = 1.0, "BAT54" = 0.2 }, n = 1.5 }
 
 [[peca]]
 id = "diodo"
@@ -66,21 +68,85 @@ tipo = "diodo"
 descricao = "Díodo genérico"
 prioridade = 5
 reconhecer.ref = ["^D\\d"]
-reconhecer.lib = ["(^|:)D(_|$)", "D_Small", "Diode"]
+reconhecer.lib = ["(^|:)D(_(?!DIAC)|$)", "D_Small", "Diode"]
 pinos = { anodo = ["A", "2"], catodo = ["K", "1"] }
-eletrico = { vf_v = 0.7, if_a = 0.01, if_max_a = 1.0, n = 1.9 }
+eletrico = { vf_v = 0.7, if_a = 0.01, n = 1.9 }
+
+# A tensão lê-se do valor ou do MPN (BZX84C3V3, 1N4733A, "5V1"). O modelo segura a tensão nominal à corrente de
+# teste (BZX84: 5 mA); um zener real de menos de 5 V cede mais com pouca corrente (95 Ω a 5 mA no BZX84C3V3).
+[[peca]]
+id = "zener"
+tipo = "diodo"
+descricao = "Díodo zener (tensão pelo valor)"
+prioridade = 95
+reconhecer.valor = ["^BZ[XTVDG]\\d", "^1N47[2-6]\\d", "^MM\\dZ\\d", "^MMBZ\\d", "^MMSZ\\d", "^PDZ\\d", "Zener"]
+reconhecer.lib = ["D_Zener", "Diode:BZ[XTVDG]"]
+pinos = { anodo = ["A", "2"], catodo = ["K", "1"] }
+eletrico = { vf_v = 0.7, if_a = 0.01, n = 1.9, zener = true }
+
+# Dois díodos num SOT-23, pelos números dos pinos: 3 é o comum (em série, 1 é o ânodo de um e 2 o cátodo do
+# outro; cátodo comum, 1 e 2 são os ânodos; ânodo comum, os cátodos). Símbolos BAT54S, BAT54C, BAV70 do KiCad.
+# BAT54: 0,22 V a 0,1 mA e 0,35 V a 10 mA típ., 200 mA máx. (onsemi BAT54CLT1/D, p. 1 e 2).
+# BAV70: 0,60 V a 1 mA e 0,72 V a 10 mA típ. (Vishay 86376, fig. 1; o máximo a 10 mA é 0,855 V).
 
 [[peca]]
-id = "clamp-duplo"
-tipo = "protecao"
-descricao = "Par de díodos em série a fazer de clamp a um sinal (BAT54S, BAV99): não conduz com o sinal dentro dos rails"
+id = "BAT54S"
+tipo = "diodo"
+descricao = "Dois Schottky em série (BAT54S, BAR43S): prende um sinal às alimentações"
 prioridade = 96
-reconhecer.valor = ["BAT54S", "BAT54C", "BAT54A", "BAV99", "BAV70", "BAW56", "BAR43S"]
+reconhecer.valor = ["BAT54S", "BAR43S"]
+unidades = [ { anodo = ["1"], catodo = ["3"] }, { anodo = ["3"], catodo = ["2"] } ]
+eletrico = { vf_v = 0.35, if_a = 0.01, if_max_a = 0.2, n = 1.1 }
+
+[[peca]]
+id = "BAT54C"
+tipo = "diodo"
+descricao = "Dois Schottky com o cátodo comum: junta duas alimentações"
+prioridade = 96
+reconhecer.valor = ["BAT54C"]
+unidades = [ { anodo = ["1"], catodo = ["3"] }, { anodo = ["2"], catodo = ["3"] } ]
+eletrico = { vf_v = 0.35, if_a = 0.01, if_max_a = 0.2, n = 1.1 }
+
+[[peca]]
+id = "BAT54A"
+tipo = "diodo"
+descricao = "Dois Schottky com o ânodo comum"
+prioridade = 96
+reconhecer.valor = ["BAT54A"]
+unidades = [ { anodo = ["3"], catodo = ["1"] }, { anodo = ["3"], catodo = ["2"] } ]
+eletrico = { vf_v = 0.35, if_a = 0.01, if_max_a = 0.2, n = 1.1 }
+
+[[peca]]
+id = "BAV99"
+tipo = "diodo"
+descricao = "Dois díodos de sinal em série: prende um sinal às alimentações"
+prioridade = 96
+reconhecer.valor = ["BAV99"]
+unidades = [ { anodo = ["1"], catodo = ["3"] }, { anodo = ["3"], catodo = ["2"] } ]
+eletrico = { vf_v = 0.72, if_a = 0.01, if_max_a = 0.2, n = 1.9 }
+
+[[peca]]
+id = "BAV70"
+tipo = "diodo"
+descricao = "Dois díodos de sinal com o cátodo comum"
+prioridade = 96
+reconhecer.valor = ["BAV70"]
+unidades = [ { anodo = ["1"], catodo = ["3"] }, { anodo = ["2"], catodo = ["3"] } ]
+eletrico = { vf_v = 0.72, if_a = 0.01, if_max_a = 0.2, n = 1.9 }
+
+[[peca]]
+id = "BAW56"
+tipo = "diodo"
+descricao = "Dois díodos de sinal com o ânodo comum"
+prioridade = 96
+reconhecer.valor = ["BAW56"]
+unidades = [ { anodo = ["3"], catodo = ["1"] }, { anodo = ["3"], catodo = ["2"] } ]
+eletrico = { vf_v = 0.72, if_a = 0.01, if_max_a = 0.2, n = 1.9 }
 
 [[peca]]
 id = "tvs-esd"
 tipo = "protecao"
 descricao = "Proteção ESD/TVS (não conduz em funcionamento normal)"
-prioridade = 95
+prioridade = 96  # acima do zener: um SMAJ33A desenha-se muitas vezes com o símbolo D_Zener
 reconhecer.valor = ["PRTR5V0", "USBLC6", "SMBJ", "SMAJ", "P6KE", "ESDS", "TPD\\d", "ESD\\d", "PESD", "NUP\\d{4}"]
 reconhecer.lib = ["TVS", "ESD"]

@@ -42,3 +42,10 @@ descricao = "Conector genérico (barra de pinos, terminal de parafuso, ...)"
 prioridade = 10
 reconhecer.ref = ["^(J|P|CN|X|CON|USB)\\d"]
 reconhecer.lib = ["Conn", "Connector", "Screw_Terminal", "CON\\d", "Header"]
+
+[[peca]]
+id = "conector-referencia"
+tipo = "conector"
+descricao = "Conector com símbolo próprio (reconhecido só pela referência: J1, CN2, CON3)"
+prioridade = 1
+reconhecer.ref = ["^(J|CN|CON)\\d"]

@@ -1,5 +1,8 @@
 from pathlib import Path
 
+import pytest
+
+from placas import ESP, J, LDO, LED, R, ambiente, mensagens, periferico
 from pcbsim import board, kicad
 from pcbsim.netlist import Component, Netlist, Pin
 
@@ -50,6 +53,32 @@ def test_led_ativo_baixo():
     amb = board.analyse(_nl("NA", "N1", [r]))
     p = amb.perifericos[0]
     assert (p.gpio, p.ativo) == (2, "baixo")
+
+
+@pytest.mark.parametrize("pecas, ativo", [
+    # A resistência em série tanto pode estar de um lado do LED como do outro.
+    ([LED("D1", "K", "GND"), R("R1", "330", "SINAL", "K")], "alto"),
+    ([LED("D1", "SINAL", "K"), R("R1", "330", "K", "GND")], "alto"),
+    ([LED("D1", "K1", "K2"), R("R1", "330", "SINAL", "K1"), R("R2", "100", "K2", "GND")], "alto"),
+    ([LED("D1", "K", "SINAL"), R("R1", "330", "+3V3", "K")], "baixo"),
+    ([LED("D1", "+3V3", "K"), R("R1", "330", "K", "SINAL")], "baixo"),
+])
+def test_led_com_a_resistencia_de_qualquer_lado(tmp_path, pecas, ativo):
+    amb = ambiente(tmp_path, J("J1", "+5V"), LDO(), ESP({4: "SINAL"}), *pecas)
+    d1 = periferico(amb, "D1")
+    assert (d1.gpio, d1.ativo, d1.detalhes["resistencia"]["ref"]) == (4, ativo, "R1")
+    aceso, apagado = ("1", "0") if ativo == "alto" else ("0", "1")
+    assert d1.detalhes["eletrico"][aceso]["i_ma"] > 1 and d1.detalhes["eletrico"][apagado]["i_ma"] < 0.1
+    assert not mensagens(amb, "erro")
+
+
+@pytest.mark.parametrize("valor, cor", [
+    ("LED_Red", "vermelho"), ("LED verde", "verde"), ("IR333", "infravermelho"), ("LED_IR", "infravermelho"),
+    ("Infrared 940nm", "infravermelho"), ("Infravermelho", "infravermelho"), ("LED_Circular_White", "branco"),
+    ("LED_Circular", "vermelho"),  # sem cor no valor: vermelho, e não infravermelho pelo "ir" de circular
+])
+def test_cor_do_led(valor, cor):
+    assert board._led_colour(valor) == cor
 
 
 def test_gpio_so_entrada():

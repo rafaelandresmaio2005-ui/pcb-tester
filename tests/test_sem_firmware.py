@@ -25,6 +25,12 @@ def _cards(s):
     return {c["ref"]: c for c in s.snapshot()["perifericos"]}
 
 
+def _sem_a_pasta_do_firmware(f):
+    texto = f.read_text(encoding="utf-8")
+    assert '[firmware]\npasta = "firmware"\n' in texto
+    f.write_text(texto.replace('[firmware]\npasta = "firmware"\n', ""), encoding="utf-8")
+
+
 def _esperar(cond, t=3.0):
     fim = time.monotonic() + t
     while time.monotonic() < fim:
@@ -125,6 +131,7 @@ def test_reconfigurar_guarda_o_estado_dos_pinos(amb):
 def test_simular_no_terminal_sem_firmware(tmp_path, capsys):
     d = tmp_path / "reles"
     shutil.copytree(RELES, d, ignore=shutil.ignore_patterns(".pcbsim", "firmware"))
+    _sem_a_pasta_do_firmware(d / "reles-4-canais.pcb_sim")
     assert cli.main([
         "simular", str(d / "reles-4-canais.pcb_sim"), "--sem-interface", "--sem-kicad-cli", "--duracao", "0.5",
         "--entrada", "U4.GPIO5=0@0.2",
@@ -139,6 +146,7 @@ def test_janela_sem_firmware_arranca_sem_compilar(tmp_path, monkeypatch):
     monkeypatch.setenv("PCBSIM_ESPACO", str(tmp_path / "placas"))
     d = tmp_path / "reles"
     shutil.copytree(RELES, d, ignore=shutil.ignore_patterns(".pcbsim", "firmware"))
+    _sem_a_pasta_do_firmware(d / "reles-4-canais.pcb_sim")
     monkeypatch.setattr(qemu, "find_qemu", lambda: None)  # nem é preciso o QEMU
     monkeypatch.setattr(cli, "_build_flash", lambda *a, **k: pytest.fail("não devia compilar"))
     app = janela.Aplicacao(janela.Opcoes(sem_kicad_cli=True))

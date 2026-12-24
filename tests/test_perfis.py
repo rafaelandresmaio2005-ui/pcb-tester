@@ -137,6 +137,8 @@ def test_escala_do_modelo_3d_tem_de_ser_positiva(tmp_path):
     (["--gpio", "2=x"], "usa G=0, G=1 ou G=z"),
     (["--gpio", "99=1"], "GPIO99 não é um pino do MCU"),
     (["--fechado", "NAOHA"], "não há nenhum NAOHA"),
+    (["--aberto", "NAOHA"], "não há nenhum NAOHA"),
+    (["--fechado", "R1"], "R1 não é um botão nem um interruptor"),
 ])
 def test_spice_recusa_gpios_e_botoes_que_nao_existem(blink, args, msg):
     with pytest.raises(SystemExit, match=msg):

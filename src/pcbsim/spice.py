@@ -285,6 +285,7 @@ class Ngspice:
         if self.cosim is not None:
             raise ErroSpice("o ngspice está ocupado com o osciloscópio analógico da simulação; tenta depois de o fechar")
         with self._cadeado:
+            self._coletor = None  # de uma corrida que falhou
             self._cmd("destroy all")  # os vetores da simulação anterior
             self._cmd("remcirc")  # e o circuito anterior (sem circuito, só avisa)
             self._saida.clear()

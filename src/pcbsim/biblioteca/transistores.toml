@@ -69,7 +69,7 @@ tipo = "pnp"
 descricao = "PNP genérico (valores conservadores)"
 prioridade = 10
 reconhecer.lib = ["Q_PNP", "PNP"]
-reconhecer.valor = ["BC55[789]", "BC85[678]", "2N3906", "S8550", "BC807"]
+reconhecer.valor = ["BC55[789]", "BC85[678]", "2N3906", "MMBT3906$", "S8550", "BC807"]
 pinos = { c = ["C"], b = ["B"], e = ["E"] }
 eletrico = { hfe_min = 100, hfe = 150, ic_max_a = 0.1, vbe_v = 0.7, vce_sat_v = 0.2 }
 
@@ -79,17 +79,19 @@ tipo = "nmos"
 descricao = "MOSFET N 50 V / 200 mA (nível lógico fraco)"
 prioridade = 100
 reconhecer.valor = ["BSS138", "2N7002"]
-pinos = { d = ["D"], g = ["G"], s = ["S"] }
+# SOT-23: 1 porta, 2 fonte, 3 dreno (símbolos BSS138 e 2N7002 do KiCad, `Q_NMOS_GSD`).
+pinos = { d = ["D", "3"], g = ["G", "1"], s = ["S", "2"] }
 eletrico = { vgs_th_v = 1.5, vgs_on_v = 4.5, rds_on_ohm = 3.5, id_max_a = 0.2 }
 
 [[peca]]
 id = "AO3400"
+# Id contínua a 25 °C: AO3400A 5,7 A (AOS), IRLML2502 4,2 A (Infineon); o SI2302 vai de 2,1 a 3 A conforme o fabricante.
 tipo = "nmos"
 descricao = "MOSFET N 30 V / 5 A, nível lógico"
 prioridade = 100
 reconhecer.valor = ["AO3400", "SI2302", "IRLML2502", "IRLML6344"]
 pinos = { d = ["D"], g = ["G"], s = ["S"] }
-eletrico = { vgs_th_v = 1.0, vgs_on_v = 2.5, rds_on_ohm = 0.05, id_max_a = 4.0 }
+eletrico = { vgs_th_v = 1.0, vgs_on_v = 2.5, rds_on_ohm = 0.05, id_max_a = { "AO3400" = 5.7, "SI2302" = 2.1, "IRLML2502" = 4.2 } }
 
 [[peca]]
 id = "BUK9M15-60E"
@@ -98,7 +100,7 @@ descricao = "MOSFET N 60 V LFPAK33, nível lógico (Nexperia BUK9Mxx)"
 prioridade = 100
 reconhecer.valor = ["BUK9M\\d+-\\d+"]
 pinos = { d = ["D", "5"], g = ["G", "4"], s = ["S", "1"] }
-eletrico = { vgs_th_v = 1.7, vgs_on_v = 5.0, rds_on_ohm = 0.015, id_max_a = 30.0 }
+eletrico = { vgs_th_v = 1.7, vgs_on_v = 5.0, rds_on_ohm = 0.015, id_max_a = { "BUK9M15-60" = 47.0 } }
 
 [[peca]]
 id = "pmos"
@@ -108,7 +110,7 @@ prioridade = 10
 reconhecer.lib = ["P-MOS", "PMOS", "Q_PMOS"]
 reconhecer.valor = ["WPM2015", "AO3401", "SI2301"]
 pinos = { d = ["D"], g = ["G"], s = ["S"] }
-eletrico = { vgs_th_v = -1.0, vgs_on_v = -2.5, rds_on_ohm = 0.1, id_max_a = 2.0 }
+eletrico = { vgs_th_v = -1.0, vgs_on_v = -2.5, rds_on_ohm = 0.1, id_max_a = { "AO3401" = 4.2, "SI2301" = 2.2 } }
 
 [[peca]]
 id = "nmos"
@@ -117,4 +119,4 @@ descricao = "MOSFET N genérico"
 prioridade = 10
 reconhecer.lib = ["N-MOS", "NMOS", "Q_NMOS"]
 pinos = { d = ["D"], g = ["G"], s = ["S"] }
-eletrico = { vgs_th_v = 2.0, vgs_on_v = 4.5, rds_on_ohm = 0.5, id_max_a = 0.5 }
+eletrico = { vgs_th_v = 2.0, vgs_on_v = 4.5, rds_on_ohm = 0.5 }

@@ -115,6 +115,20 @@ def _layer(node) -> str:
     return sx.value(node, "layer", "") or ""
 
 
+def _net_name(node, nets: dict[str, str] | None = None) -> str:
+    """A net de um pad, pista, via ou zona: `(net 3 "GND")` nos pads até ao KiCad 9, `(net 3)` no
+    resto (o nome está em `nets`, a lista do topo) e `(net "GND")` desde o KiCad 10."""
+    n = sx.child(node, "net")
+    if n is None:
+        return ""
+    if len(n) > 2:
+        return n[2]
+    v = n[1] if len(n) > 1 else ""
+    if re.fullmatch(r"\d+", v or ""):
+        return (nets or {}).get(v, "")
+    return v
+
+
 def _chain_loops(segments: list[list[tuple[float, float]]], tol=0.01) -> list[list[tuple[float, float]]]:
     """Junta segmentos soltos do Edge.Cuts em contornos fechados."""
     segs = [s for s in segments if len(s) >= 2]
@@ -256,7 +270,6 @@ def parse_pcb(path: str | Path) -> dict:
             layers = sx.child(p, "layers")
             layer_names = [v for v in (layers[1:] if layers else []) if isinstance(v, str)]
             ax, ay = to_abs(px, py)
-            net = sx.child(p, "net")
             pad = {
                 "n": p[1] if len(p) > 1 else "",
                 "tipo": p[2] if len(p) > 2 else "",
@@ -268,7 +281,7 @@ def parse_pcb(path: str | Path) -> dict:
                 "rot": prot,  # no ficheiro já inclui a rotação do componente
                 "furo": drill,
                 "camadas": layer_names,
-                "net": net[2] if net is not None and len(net) > 2 else "",
+                "net": _net_name(p),
             }
             pads.append(pad)
             if drill and pad["tipo"] in ("thru_hole", "np_thru_hole"):
@@ -316,7 +329,7 @@ def parse_pcb(path: str | Path) -> dict:
                 "tipo": kind,
                 "pads": pads,
                 "modelos": models,
-                "dnp": sx.has_flag(fp, "dnp") or "dnp" in (sx.value(fp, "attr", "") or ""),
+                "dnp": sx.has_flag(fp, "dnp") or sx.has_flag(sx.child(fp, "attr") or [], "dnp"),
             }
         )
 

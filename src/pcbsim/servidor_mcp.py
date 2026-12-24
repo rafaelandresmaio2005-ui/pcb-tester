@@ -173,14 +173,19 @@ def _resumo(cfg, sch, pcb, fw, usar_cobre) -> tuple[str, int]:
     return texto, erros
 
 
+def _doc_formato() -> str:
+    """docs/formato-pcb_sim.md, que também vai no pacote (`pcbsim/docs/` é uma ligação para lá)."""
+    f = Path(__file__).with_name("docs") / "formato-pcb_sim.md"
+    if not f.is_file():
+        raise ErroFerramenta("falta o formato-pcb_sim.md nesta instalação do pcbsim")
+    return f.read_text(encoding="utf-8")
+
+
 def t_formato(_: dict) -> str:
     """O formato do .pcb_sim e das fichas de peças."""
-    raiz = Path(__file__).resolve().parents[2]
-    partes = []
-    doc = raiz / "docs" / "formato-pcb_sim.md"
-    partes.append(doc.read_text(encoding="utf-8") if doc.exists() else "(docs/formato-pcb_sim.md não está instalado)")
     from importlib import resources
 
+    partes = [_doc_formato()]
     bib = resources.files("pcbsim").joinpath("biblioteca")
     partes.append(bib.joinpath("LEIA-ME.md").read_text(encoding="utf-8"))
     partes.append(bib.joinpath("perifericos").joinpath("LEIA-ME.md").read_text(encoding="utf-8"))
@@ -367,10 +372,12 @@ def t_criar_pcb_sim(a: dict) -> str:
     pasta = _caminho(a.get("projeto", ""))
     if pasta.is_file():
         pasta = pasta.parent
+    notas: list[str] = []
     try:
-        sch, fw = find_project(pasta, exigir_firmware=False)
+        sch, fw = find_project(pasta, exigir_firmware=False, notas=notas)
     except SystemExit as e:
         raise ErroFerramenta(str(e.code))
+    escolhas = "".join(f"\nAtenção: {n}" for n in notas)
     pcb = find_pcb(sch)
     nome = a.get("nome") or None
     if not a.get("destino"):
@@ -390,7 +397,7 @@ def t_criar_pcb_sim(a: dict) -> str:
                 raise ErroFerramenta(str(e))
             esp.guardar()
             f = Path(proj["placas"][0]["pcb_sim"])
-            return f"Criado {f} (espaço de trabalho do pcbsim; aparece no Início).\n\n```toml\n{f.read_text(encoding='utf-8')}```"
+            return f"Criado {f} (espaço de trabalho do pcbsim; aparece no Início).{escolhas}\n\n```toml\n{f.read_text(encoding='utf-8')}```"
     destino = Path(os.path.expanduser(a["destino"])).resolve()
     if destino.suffix != projeto_sim.EXTENSAO:
         destino = destino / f"{nome or pasta.name}{projeto_sim.EXTENSAO}"
@@ -398,6 +405,7 @@ def t_criar_pcb_sim(a: dict) -> str:
         raise ErroFerramenta(f"a pasta {destino.parent} não existe")
     _fora_das_origens(destino, pasta, sch.parent, pcb.parent if pcb else None, fw)
     cfg = projeto_sim.novo(destino.parent, sch, pcb, fw, nome or destino.stem)
+    cfg.notas = "\n".join([cfg.notas, *notas]).strip()
     cfg.caminho = destino
     if destino.exists() and not a.get("substituir"):
         raise ErroFerramenta(f"{destino} já existe: lê-o com ler_pcb_sim, ou passa substituir=true")
@@ -406,7 +414,7 @@ def t_criar_pcb_sim(a: dict) -> str:
     cfg.externos = projeto_sim.externos_para_criar(amb, fw)
     f = projeto_sim.guardar(cfg)
     componentes.registar_seguro(nl, sch, amb.pecas)
-    return f"Criado {f}.\n\n```toml\n{f.read_text(encoding='utf-8')}```"
+    return f"Criado {f}.{escolhas}\n\n```toml\n{f.read_text(encoding='utf-8')}```"
 
 
 def t_ler_pcb_sim(a: dict) -> str:
@@ -548,7 +556,7 @@ def t_guardar_ficha(a: dict) -> str:
             bib = biblioteca.Biblioteca.carregar(_pastas_biblioteca(cfg, sch), extras=cfg.pecas)
             usam = [c.ref for c in nl.components.values() if (r := bib.identificar(c)) and r.peca.id == f.id]
             if f.spice and usam:
-                linhas.append(_estado_spice(a["projeto"], usam))
+                linhas.append(_estado_spice(_caminho(a["projeto"]), usam))
             if any(p.get("id") == f.id for p in cfg.pecas):
                 linhas.append(f"O .pcb_sim tem uma [[peca]] com o id {f.id!r}, que ganha a esta: tira-a de lá com escrever_pcb_sim.")
         else:
@@ -615,7 +623,7 @@ def t_modelos_spice_em_falta(a: dict) -> str:
     """Peças que ficam fora da netlist SPICE (osciloscópio analógico) e o que é preciso para entrarem."""
     from .cli import spice_e_placa
 
-    ns, nl, bib = spice_e_placa(a["projeto"])
+    ns, nl, bib = spice_e_placa(_caminho(a["projeto"]))
     if not ns.omitidos:
         return "Todas as peças entram na netlist SPICE (com campos Sim.*, modelo do fabricante ou modelo pelo tipo)."
     blocos = []
@@ -761,18 +769,46 @@ def _solucao(a: dict):
     placa = amb.dc
     if placa is None:
         raise ErroFerramenta("não consegui montar o circuito da placa")
-    niveis = {}
-    for g, v in (a.get("gpios") or {}).items():
-        try:
-            niveis[int(str(g).upper().removeprefix("GPIO"))] = str(v).lower() if str(v).lower() in ("0", "1", "z") else "z"
-        except ValueError:
-            raise ErroFerramenta(f"GPIO inválido: {g}") from None
-    en = amb.energia
-    est = en.passo({g: niveis.get(g, "z") for g in en.consumo_gpio}) if en is not None else None
-    tensoes = est.tensoes if est is not None else None
+    niveis = _niveis(a)
+    fechados = _interruptores(a)
+    if mal := placa.interruptor_desconhecido(fechados):
+        raise ErroFerramenta(mal)
     if amb.alimentacao:
-        tensoes = {n: 0.0 for n in placa.rails}
-    return amb, placa, niveis, placa.resolver(niveis, tensoes, est)
+        return amb, placa, niveis, placa.resolver(niveis, {n: 0.0 for n in placa.rails}, None, fechados)
+    if amb.energia is None or not amb.energia.fontes:
+        return amb, placa, niveis, placa.resolver(niveis, None, None, fechados)
+    return amb, placa, niveis, amb.energia.situacao(placa, niveis, fechados)[1]
+
+
+def _interruptores(a: dict) -> dict[str, bool]:
+    """Os argumentos `fechados` e `abertos` das ferramentas: {"SW1": True, "SW2": False}."""
+    fechados, abertos = a.get("fechados") or [], a.get("abertos") or []
+    if not all(isinstance(x, list) and all(isinstance(ref, str) for ref in x) for x in (fechados, abertos)):
+        raise ErroFerramenta('fechados e abertos são listas de referências, ex.: ["SW1"]')
+    return {**dict.fromkeys(fechados, True), **dict.fromkeys(abertos, False)}
+
+
+def _nome_gpio(amb, g: int) -> str:
+    from .board import nome_gpio
+
+    return nome_gpio(amb.mcu.familia if amb.mcu else None, g)
+
+
+def _niveis(a: dict) -> dict[int, str]:
+    """O argumento `gpios` das ferramentas: {"2": "1"} -> {2: "1"}."""
+    try:
+        from .board import stm32_gpio
+
+        def numero(g: str) -> int:  # "2", "GPIO2" ou, num STM32, "PA5"
+            n = stm32_gpio(g) if g.startswith("P") else None
+            return n if n is not None else int(g.removeprefix("GPIO"))
+
+        niveis = {numero(str(g).strip().upper()): str(v).lower() for g, v in (a.get("gpios") or {}).items()}
+    except (ValueError, AttributeError):
+        raise ErroFerramenta('gpios é um objeto {"2": "1", "4": "0", "5": "z"}') from None
+    if any(v not in ("0", "1", "z") for v in niveis.values()):
+        raise ErroFerramenta('o nível de cada GPIO é "0", "1" ou "z"')
+    return niveis
 
 
 def t_temperaturas(a: dict) -> str:
@@ -786,7 +822,7 @@ def t_temperaturas(a: dict) -> str:
     temps = amb.termica.calcular(sol, float(ta) if isinstance(ta, (int, float)) else None)
     n = lambda x, c=1: f"{x:.{c}f}".replace(".", ",")  # noqa: E731
     linhas = [f"Ambiente {n(float(ta) if isinstance(ta, (int, float)) else amb.termica.t_ambiente)} °C · "
-              f"GPIOs: {', '.join(f'GPIO{g}={v}' for g, v in sorted(niveis.items())) or 'todos em entrada'}"]
+              f"GPIOs: {', '.join(f'{_nome_gpio(amb, g)}={v}' for g, v in sorted(niveis.items())) or 'todos em entrada'}"]
     for ref, d in sorted(temps.items(), key=lambda kv: -(kv[1].get("t_c") or 0)):
         if d.get("t_c") is None:
             linhas.append(f"{ref}: {n(d['p_w'] * 1000)} mW, sem ficha térmica")
@@ -812,14 +848,7 @@ def t_netlist_spice(a: dict) -> str:
     """Netlist SPICE da placa pelo cobre; com `analise`, o resultado do ngspice."""
     from .cli import spice_do_projeto
 
-    try:
-        niveis = {int(str(g).upper().removeprefix("GPIO")): str(v).lower() for g, v in (a.get("gpios") or {}).items()}
-    except (ValueError, AttributeError):
-        raise ErroFerramenta('gpios é um objeto {"2": "1", "4": "0", "5": "z"}') from None
-    if any(v not in ("0", "1", "z") for v in niveis.values()):
-        raise ErroFerramenta('o nível de cada GPIO é "0", "1" ou "z"')
-    fechados = {ref: True for ref in a.get("fechados") or []}
-    ns = spice_do_projeto(a["projeto"], niveis, fechados)
+    ns = spice_do_projeto(_caminho(a["projeto"]), _niveis(a), _interruptores(a))
     partes = [ns.texto]
     if ns.omitidos:
         partes.append("Fora da simulação (precisam de modelo SPICE na ficha [peca.spice] ou de campos Sim.* no esquemático): "
@@ -847,7 +876,8 @@ def t_medir(a: dict) -> str:
     amb, placa, niveis, sol = _solucao(a)
     modo = a.get("modo") or "v"
     try:
-        m = multimetro.medir(placa, sol, modo, a.get("vermelha") or "", a.get("preta") or None, a.get("ref") or "")
+        m = multimetro.medir(placa, sol, modo, a.get("vermelha") or "", a.get("preta") or None, a.get("ref") or "",
+                             _interruptores(a))
     except multimetro.ErroMedida as e:
         raise ErroFerramenta(str(e))
     if m.modo == "a":
@@ -859,13 +889,14 @@ def t_medir(a: dict) -> str:
     if m.nota:
         linha += f"\n{m.nota}"
     if m.modo in ("v", "a"):
-        linha += f"\nGPIOs: {', '.join(f'GPIO{g}={v}' for g, v in sorted(niveis.items())) or 'todos'}" + (" (os outros em entrada)" if niveis else " em entrada")
+        linha += f"\nGPIOs: {', '.join(f'{_nome_gpio(amb, g)}={v}' for g, v in sorted(niveis.items())) or 'todos'}" + (" (os outros em entrada)" if niveis else " em entrada")
         if amb.alimentacao:
             linha += f"\nA placa não tem energia: {amb.alimentacao}"
     return linha + "\n" + json.dumps(m.para_dict(), ensure_ascii=False)
 
 
 _P = lambda d: {"type": "string", "description": d}  # noqa: E731
+_REFS = lambda d: {"type": "array", "items": {"type": "string"}, "description": d}  # noqa: E731
 _TRES = lambda d: {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": d}  # noqa: E731
 
 FERRAMENTAS = {
@@ -961,7 +992,9 @@ FERRAMENTAS = {
          "preta": _P("Ponta preta: REF.pino ou net (por omissão, GND)"),
          "ref": _P("Modo a: a peça onde se mede a corrente, ex.: K1"),
          "gpios": {"type": "object", "additionalProperties": {"type": "string", "enum": ["0", "1", "z"]},
-                   "description": "Nível de cada GPIO para v e a, ex.: {\"2\": \"1\"} (os outros ficam em entrada)"}},
+                   "description": "Nível de cada GPIO para v e a, ex.: {\"2\": \"1\"}, ou {\"PA5\": \"1\"} num STM32 (os outros ficam em entrada)"},
+         "fechados": _REFS("Botões premidos e interruptores ligados (refs)"),
+         "abertos": _REFS("Interruptores desligados (refs); os que estão em série na alimentação começam ligados")},
         ["projeto"],
     ),
     "netlist_spice": (
@@ -972,7 +1005,8 @@ FERRAMENTAS = {
         {"projeto": _P("Pasta do projeto ou .pcb_sim"),
          "gpios": {"type": "object", "additionalProperties": {"type": "string", "enum": ["0", "1", "z"]},
                    "description": "Nível de cada GPIO de saída, ex.: {\"2\": \"1\"}"},
-         "fechados": {"type": "array", "items": {"type": "string"}, "description": "Botões/interruptores fechados (refs)"},
+         "fechados": _REFS("Botões/interruptores fechados (refs)"),
+         "abertos": _REFS("Interruptores abertos (refs); os que estão em série na alimentação começam fechados"),
          "analise": {"type": "string", "description": "Análise do ngspice, ex.: \"op\" ou \"tran 10u 5m\""}},
         ["projeto"],
     ),

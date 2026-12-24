@@ -45,6 +45,7 @@ Em desenvolvimento, só macOS (Apple Silicon). Simula placas com **ESP32** e
 | Saídas GPIO | sim | sim |
 | Entradas GPIO (botões, interruptores, reset) | sim¹ | sim¹ |
 | Interrupções de GPIO (`attachInterrupt`) | sim¹ | sim¹ |
+| PWM (LEDC: `ledcWrite`, `analogWrite`) | sim¹ | sim¹ |
 | ADC (`analogRead`, modo RTC) | sim¹ | sim¹, com a calibração do eFuse |
 | I2C: ecrã SSD1306 e sensor SHT3x | sim¹ | sim¹ (I2C0) |
 | SPI: ADC isolado AMC131M03 no GP-SPI2 | não | sim¹ |
@@ -200,8 +201,9 @@ Com as fichas, `src/pcbsim/eletrico.py`:
 - resolve o circuito de cada GPIO com o pino a 0 e a 1 (Newton-Raphson, modelos
   de díodo, Ebers-Moll para transístores, opto com CTR, bobina como resistência).
   O relé só fecha se a bobina chegar à tensão de operar;
-- verifica corrente nos LEDs e nos GPIO, corrente máxima dos transístores, e o
-  pior caso (hFE e CTR mínimos da datasheet).
+- verifica a corrente nos LEDs, díodos, transístores e GPIO contra os máximos das fichas,
+  e o pior caso (hFE e CTR mínimos da datasheet);
+- diz se o circuito põe um pino de strapping no nível errado no arranque.
 
 Peças sem ficha aparecem na verificação; na fase 1 é a IA que lhes escreve a
 ficha, uma vez, e fica guardada.
@@ -236,6 +238,10 @@ pcbsim importar examples/reles-4-canais/reles-4-canais.kicad_sch   # ver o que f
 pcbsim simular examples/reles-4-canais             # abre a janela, compila e corre
 pcbsim simular examples/blink --sem-interface --duracao 10 --esperar-transicoes 4
 ```
+
+Com `--sem-interface`, o código de saída é 0 se correu bem, 1 se a placa não arranca ou a
+simulação falhou, 2 se faltaram mudanças (`--esperar-transicoes`) e 3 se o MCU ficou sem
+tensão (`--falhar-com-brownout`).
 
 A primeira compilação demora (o PlatformIO descarrega o toolchain do ESP32); na
 janela, a saída do compilador aparece no Monitor série.
@@ -327,8 +333,11 @@ pull request, em Linux, com Python 3.11 e 3.14.
   tempos com pouca margem podem variar entre corridas.
 - Com `--deterministico`, quando os dois núcleos do ESP32 estão ocupados cada um
   corre a cerca de metade da velocidade de um núcleo real de 240 MHz.
-- O modelo elétrico é só DC (correntes e tensões em regime estável), sem
-  transitórios nem sinais analógicos.
+- As correntes, a energia e a térmica usam a solução DC (regime estável). Os
+  transitórios e os sinais analógicos vêm do ngspice (osciloscópio analógico, e o
+  circuito das placas sem MCU ou sem firmware), só para as peças com modelo SPICE.
+- O PWM entra no circuito pela média (LEDs, relés, correntes); no osciloscópio veem-se os
+  flancos.
 - Só macOS (Apple Silicon); a app é assinada ad hoc (ver [docs/app-mac.md](docs/app-mac.md)).
 
 ## Energia: consumos, reguladores e baterias

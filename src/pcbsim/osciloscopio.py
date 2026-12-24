@@ -35,6 +35,8 @@ from bisect import bisect_left, bisect_right
 from collections import deque
 from dataclasses import dataclass, field
 
+from . import pwm
+
 MAX_FLANCOS = 200_000  # por canal
 MAX_AMOSTRAS = 1_000_000  # por canal analógico (10 s com pontos de 10 µs)
 MAX_PONTOS = 2000  # pontos mandados à janela por canal (mín./máx. por coluna)
@@ -151,9 +153,8 @@ class Canal:
 
     def nivel_em(self, t: float) -> int | None:
         i = bisect_right(self.t, t) - 1
-        if i < 0:
-            return self.inicial
-        return self.v[i]
+        v = self.inicial if i < 0 else self.v[i]
+        return pwm.nivel_em(v, t) if isinstance(v, pwm.Onda) else v
 
 
 @dataclass
@@ -204,7 +205,7 @@ class Registo:
             c = self.canais[nome] = Canal(nome)
         return c
 
-    def registar(self, nome: str, nivel: int | None, t: float) -> None:
+    def registar(self, nome: str, nivel: int | pwm.Onda | None, t: float) -> None:
         with self._lock:
             c = self.canal(nome)
             ultimo = c.v[-1] if c.v else c.inicial
@@ -271,9 +272,10 @@ class Registo:
             c = self.canais.get(nome)
             if c is None:
                 return {"canal": nome, "inicial": None, "flancos": []}
-            i, j = bisect_right(c.t, t0), bisect_right(c.t, t1)
-            ts, vs = list(c.t), list(c.v)
-            out = {"canal": nome, "inicial": c.nivel_em(t0), "flancos": [[ts[k], vs[k]] for k in range(i, j)]}
+            inicial, flancos, k = pwm.expandir(list(c.t), list(c.v), c.inicial, t0, t1)
+            out = {"canal": nome, "inicial": inicial, "flancos": flancos}
+            if k > 1:
+                out["periodos_por_ciclo"] = k  # um PWM rápido numa janela grande: cada ciclo desenhado vale k
             if c.bytes_:
                 bs = list(c.bytes_)
                 k = bisect_left([b[1] for b in bs], t0)
@@ -295,7 +297,15 @@ class Registo:
         for k in range(fim - 1, -1, -1):
             if depois_de is not None and ts[k] < depois_de:
                 break
+            if isinstance(vs[k], pwm.Onda):  # o último flanco dentro da onda (até à mudança seguinte)
+                b = min(x for x in (ts[k + 1] if k + 1 < len(ts) else None, antes_de) if x is not None) if k + 1 < len(ts) or antes_de is not None else ts[k]
+                t = pwm.ultimo_flanco(vs[k], max(ts[k], depois_de if depois_de is not None else ts[k]), b, flanco)
+                if t is not None:
+                    return t
+                continue
             antes = vs[k - 1] if k > 0 else c.inicial
+            if isinstance(antes, pwm.Onda):
+                antes = pwm.nivel_em(antes, ts[k])
             if (flanco in ("subida", "qualquer") and vs[k] == 1 and antes == 0) or (flanco in ("descida", "qualquer") and vs[k] == 0 and antes == 1):
                 return ts[k]
         return None
@@ -333,6 +343,9 @@ class Registo:
             out["largura_alto_s"] = sum(larg_alto) / len(larg_alto)
         if larg_baixo:
             out["largura_baixo_s"] = sum(larg_baixo) / len(larg_baixo)
+        if k := f.get("periodos_por_ciclo"):  # os flancos desenhados valem k períodos cada um
+            out.update({x: out[x] * k for x in ("flancos", "subidas", "descidas", "frequencia_hz") if out.get(x)})
+            out.update({x: out[x] / k for x in ("periodo_s", "largura_alto_s", "largura_baixo_s") if out.get(x)})
         return out
 
     def ultimo_t(self) -> float:
@@ -414,7 +427,9 @@ def nets_can(placa, bib) -> tuple[set[str], set[str]]:
     tx: set[str] = set()
     if placa is None:
         return barramento, tx
-    for comp in placa.nl.components.values():
+    from .biblioteca import so_montadas
+
+    for comp in so_montadas(placa.nl).components.values():
         rec = bib.identificar(comp) if bib is not None else None
         h = _pino_de(rec, comp, ("canh",), ["CANH", "CAN_H"])
         lo = _pino_de(rec, comp, ("canl",), ["CANL", "CAN_L"])
@@ -467,7 +482,7 @@ def relogios(placa, bib) -> dict[str, tuple[str, float]]:
             if r.ref == comp.ref or len(r.pins) != 2:
                 continue
             rr = bib.identificar(r)
-            ohm = valor_si(r.value) if rr is not None and rr.tipo == "resistencia" else None
+            ohm = valor_si(r.value, "R") if rr is not None and rr.tipo == "resistencia" else None
             nets = [q.net for q in r.pins.values()]
             if ohm is not None and ohm < R_SERIE_RELOGIO and p.net in nets:
                 outra = nets[1] if nets[0] == p.net else nets[0]

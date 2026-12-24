@@ -62,10 +62,12 @@ def serve(sim, host: str = "127.0.0.1", port: int = 0, editor=None) -> Threading
     ctx = sim if hasattr(sim, "atual") else _Fixo(sim, editor)
     clients: list[queue.Queue] = []
     lock = threading.Lock()
+    enviados = [0]  # eventos já enviados: a janela sabe quais já estão no /estado que leu
 
     def broadcast(ev: Evento) -> None:
-        msg = json.dumps({"t": ev.t, "tipo": ev.tipo, "dados": ev.dados}, ensure_ascii=False)
         with lock:
+            enviados[0] += 1
+            msg = json.dumps({"n": enviados[0], "t": ev.t, "tipo": ev.tipo, "dados": ev.dados}, ensure_ascii=False)
             for q in clients:
                 q.put(msg)
 
@@ -127,19 +129,21 @@ def serve(sim, host: str = "127.0.0.1", port: int = 0, editor=None) -> Threading
                 else:
                     self._json(200, ctx.editor.estado())
             elif path == "/estado":
-                body = json.dumps(ctx.estado(), ensure_ascii=False).encode()
+                n = enviados[0]  # antes de ler o estado: um evento a mais não faz mal, um a menos perdia-se
+                body = json.dumps({**ctx.estado(), "n": n}, ensure_ascii=False).encode()
                 self._send(200, body, "application/json; charset=utf-8")
             elif path == "/placa":
                 self._send(200, json.dumps(ctx.placa() or {}, ensure_ascii=False).encode(), "application/json; charset=utf-8")
             elif path == "/eventos":
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream")
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
+                # Na lista antes de responder: com a ligação aberta, a janela pede o /estado e não perde nenhum evento.
                 q: queue.Queue = queue.Queue()
                 with lock:
                     clients.append(q)
                 try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
                     while True:
                         try:
                             msg = q.get(timeout=15)
@@ -190,7 +194,7 @@ def serve(sim, host: str = "127.0.0.1", port: int = 0, editor=None) -> Threading
                     v = {k: float(x) for k, x in v.items() if k in ("temperatura_c", "humidade", "carga_pct", "acelerar") and isinstance(x, (int, float))}
                 elif isinstance(v, str) and len(v) <= 200:
                     pass  # nó CAN ("100#01") e sistema de tração ("f2_aberto=1")
-                elif isinstance(v, list) and len(v) <= 16 and all(isinstance(x, str) and len(x) <= 40 for x in v):
+                elif isinstance(v, list) and len(v) <= 64 and all(isinstance(x, str) and len(x) <= 40 for x in v):
                     pass  # nó CAN: a lista das mensagens periódicas
                 elif not (isinstance(v, (int, float)) and not isinstance(v, bool)):
                     v = bool(v)
@@ -208,7 +212,8 @@ def serve(sim, host: str = "127.0.0.1", port: int = 0, editor=None) -> Threading
                 modo = str(body.get("modo") or "v")
                 try:
                     sol = atual.solucao_dc() if modo in ("v", "a") else None
-                    m = multimetro.medir(placa, sol, modo, str(body.get("vermelha") or ""), str(body.get("preta") or "") or None, str(body.get("ref") or ""))
+                    m = multimetro.medir(placa, sol, modo, str(body.get("vermelha") or ""), str(body.get("preta") or "") or None,
+                                         str(body.get("ref") or ""), atual.fechados())
                 except multimetro.ErroMedida as e:
                     self._json(400, {"erro": str(e)})
                     return
@@ -258,7 +263,8 @@ def serve(sim, host: str = "127.0.0.1", port: int = 0, editor=None) -> Threading
                     self._json(400, {"erro": "externos tem de ser uma lista de periféricos"})
                     return
                 try:
-                    amb = editor.aplicar(externos, body.get("caminho") or None, bool(body.get("guardar", True)))
+                    visto = body.get("versao")
+                    amb = editor.aplicar(externos, body.get("caminho") or None, bool(body.get("guardar", True)), visto if isinstance(visto, str) else None)
                 except ErroPcbSim as e:
                     self._json(400, {"erro": str(e)})
                     return

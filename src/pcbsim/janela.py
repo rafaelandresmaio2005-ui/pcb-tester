@@ -17,6 +17,10 @@ A janela passa de uma página à outra. O projeto aberto está numa de três fas
 
 Voltar ao Preparar para a simulação. Ir ao Início não fecha o projeto (a simulação
 continua); abrir outro projeto fecha o que estava aberto. Nada disto chama a IA.
+
+O projeto aberto acompanha o disco: quando o KiCad grava a placa, ou alguém muda o
+.pcb_sim ou uma ficha da biblioteca, o Preparar lê tudo outra vez sozinho, e Simular
+nunca corre com uma versão antiga. Com a simulação a correr só avisa.
 """
 
 from __future__ import annotations
@@ -30,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import quote
 
-from . import board, cli, espaco, estaticos, firmware, inicio, kicad, qemu, server
+from . import biblioteca, board, cli, espaco, estaticos, firmware, inicio, kicad, projeto_sim, qemu, renode, server
 from .sim import Evento, Preparacao, Simulacao
 
 api_atual: Api | None = None  # a da janela aberta (o app_mac abre nela os ficheiros do Finder)
@@ -38,6 +42,9 @@ api_atual: Api | None = None  # a da janela aberta (o app_mac abre nela os fiche
 
 class ErroJanela(Exception):
     """Pedido que a janela não consegue fazer (mensagem para mostrar)."""
+
+
+ESPERA_MUDANCAS_S = 1.0  # de quanto em quanto tempo se vê se os ficheiros do projeto mudaram no disco
 
 
 class _Cancelado(Exception):
@@ -81,10 +88,30 @@ class Projeto:
     flash: str | None = None  # --flash do terminal (só no projeto do arranque)
     env: str | None = None  # --env do terminal
     entradas: list = field(default_factory=list)  # --entrada do terminal (só na primeira simulação)
+    alvo: Path | None = None  # o que se abriu (sem .pcb_sim, a pasta do KiCad)
+    so_esquema: bool = False
+    fontes: list[Path] = field(default_factory=list)  # o esquemático com as folhas e a PCB
+    visto: dict[str, str] = field(default_factory=dict)  # ficheiro -> versão no disco quando se leu
 
     @property
     def nome(self) -> str:
         return self.cfg.nome or self.cfg.pasta.name
+
+    def no_disco(self) -> dict[str, str]:
+        """Os ficheiros de que o projeto depende (KiCad, .pcb_sim e fichas) e a versão de cada um agora."""
+        pastas = [Path(p) / biblioteca.PROJECT_DIR for p in cli._pastas_biblioteca(self.cfg, self.sch)] + [biblioteca.dir_utilizador()]
+        fichas = {f for d in pastas for padrao in ("*.toml", "*/*.toml", "modelos/*.lib") for f in d.glob(padrao)}
+        return {str(f): cli.versao(f) for f in [self.cfg.caminho, *self.fontes, *sorted(fichas)] if f is not None}
+
+    def mudou(self) -> list[str]:
+        """Os ficheiros que mudaram no disco desde que se leram."""
+        agora = self.no_disco()
+        return sorted({Path(f).name for f in agora.keys() | self.visto.keys() if agora.get(f, "") != self.visto.get(f, "")})
+
+    def gravado(self, *sufixos: str) -> None:
+        """A própria janela gravou o .pcb_sim ou um modelo 3D: não é uma mudança de fora."""
+        dela = lambda f: f.endswith(sufixos)  # noqa: E731
+        self.visto = {f: v for f, v in self.visto.items() if not dela(f)} | {f: v for f, v in self.no_disco().items() if dela(f)}
 
 
 def ler_projeto(alvo, *, so_esquema: bool = False, sem_kicad_cli: bool = False) -> Projeto:
@@ -96,19 +123,24 @@ def ler_projeto(alvo, *, so_esquema: bool = False, sem_kicad_cli: bool = False) 
         cfg, sch, pcb, fw, usar_cobre = cli.carregar_projeto(alvo, so_esquema)
     except SystemExit as e:
         raise ErroJanela(str(e.code)) from None
+    pcb_3d = pcb or cli.find_pcb(sch)
+    p = Projeto(cfg, sch, fw, None, None, None, alvo=Path(alvo).resolve(), so_esquema=so_esquema,
+                fontes=kicad.folhas(sch) + ([pcb_3d] if pcb_3d else []))
+    p.visto = p.no_disco()  # antes de ler: o que mudar durante a leitura também conta
     nl = kicad.load(sch, use_kicad_cli=False if sem_kicad_cli else None)
     amb, ver, _, usada = cli._build(nl, sch, usar_cobre, cfg, pcb)
     cli._print_ambiente(nl, amb, ver)
     cli._indexar(nl, sch, amb)
     if cfg.caminho and cfg.caminho.exists():
         cli._marcar_recente(cfg.caminho, nl, amb, ver)
-    aviso = qemu.aviso_patch(qemu.find_qemu())
+    no_renode = amb.mcu is not None and renode.e_stm32(amb.mcu.familia)
+    aviso = None if no_renode else qemu.aviso_patch(qemu.find_qemu())
     aviso_qemu = board.Aviso("aviso", aviso[0].upper() + aviso[1:], [], "qemu") if aviso else None
     if aviso:
         print(f"Aviso: {aviso}")
     editor = cli.Editor(cfg, nl, sch, pcb, usar_cobre, usada, amb)
+    editor.lido = p.visto.get(str(cfg.caminho), "")
     placa = None
-    pcb_3d = pcb or cli.find_pcb(sch)
     if pcb_3d:
         placa = kicad_pcb.parse_pcb(pcb_3d)
         print(f"Placa: {pcb_3d.name} ({len(placa['componentes'])} componentes)")
@@ -117,7 +149,8 @@ def ler_projeto(alvo, *, so_esquema: bool = False, sem_kicad_cli: bool = False) 
             print(f"Modelos 3D associados à mão: {len(assoc)} componente(s)")
     else:
         print("Aviso: não há .kicad_pcb ao lado do esquemático; a vista 3D fica vazia.")
-    return Projeto(cfg, sch, fw, nl, editor, placa, aviso_qemu)
+    p.nl, p.editor, p.placa, p.aviso_qemu = nl, editor, placa, aviso_qemu
+    return p
 
 
 class Aplicacao:
@@ -138,6 +171,11 @@ class Aplicacao:
         self.iniciais: list[tuple[str, object]] = []  # entradas escolhidas no Preparar
         self._geracao = 0  # muda quando a compilação em curso deixa de interessar
         self._compilar = threading.Lock()  # uma compilação de cada vez
+        self._ler = threading.Lock()  # uma leitura do projeto de cada vez
+        self._vigia: threading.Thread | None = None  # vê se os ficheiros do projeto mudam no disco
+        self._acordar = threading.Event()  # para a vigia ver já
+        self._fim = threading.Event()
+        self.espera_s = ESPERA_MUDANCAS_S
         self.url_inicio = ""
         self.url_projeto = ""
 
@@ -173,6 +211,8 @@ class Aplicacao:
         """Os periféricos editados na janela (o editor já refez o ambiente)."""
         with self.lock:
             sim = self.sim
+            if self.projeto is not None:
+                self.projeto.gravado(projeto_sim.EXTENSAO)
             copia = self._copia(amb) if self.projeto is not None else amb
         if sim is not None:
             sim.reconfigurar(copia)
@@ -213,6 +253,10 @@ class Aplicacao:
             self.registo = []
             self.erro = ""
             self._para_preparar()
+            if self._vigia is None:
+                self._fim.clear()
+                self._vigia = threading.Thread(target=self._vigiar, daemon=True, name="pcbsim-vigia")
+                self._vigia.start()
         return self.url_projeto
 
     def preparar(self) -> None:
@@ -230,6 +274,7 @@ class Aplicacao:
             self._para_preparar()
             dados = self._dados_fase()
         self._emitir("fase", dados)
+        self._acordar.set()  # o que mudou no disco com a simulação a correr
 
     def simular(self) -> None:
         """Compila o firmware (numa thread) e arranca o QEMU com o estado do Preparar."""
@@ -239,8 +284,8 @@ class Aplicacao:
                 raise ErroJanela("não há nenhum projeto aberto")
             if self.fase in ("a compilar", "simular"):
                 return
-            if p.editor.amb.mcu is None and not cli.so_circuito(p.editor.amb):
-                raise ErroJanela("a placa não tem um MCU que o pcbsim simule (ESP32 ou ESP32-S3) nem um circuito com entradas e saídas")
+            if not p.mudou():
+                self._simulavel(p)
             self._geracao += 1
             g = self._geracao
             self.fase = "a compilar"
@@ -248,16 +293,84 @@ class Aplicacao:
             self.registo = []
             dados = self._dados_fase()
         self._emitir("fase", dados)
-        threading.Thread(target=self._compilar_e_arrancar, args=(g, p), daemon=True, name="pcbsim-compilar").start()
+        threading.Thread(target=self._compilar_e_arrancar, args=(g,), daemon=True, name="pcbsim-compilar").start()
 
     def fechar(self) -> None:
         """A janela fechou: para tudo."""
+        self._fim.set()
+        self._acordar.set()
         with self.lock:
+            self._vigia = None
             self._geracao += 1
             self._parar()
             self.sim = None
             self.projeto = None
             self.fase = "inicio"
+
+    # --- o projeto no disco ------------------------------------------------------
+    @staticmethod
+    def _simulavel(p: Projeto) -> None:
+        if p.editor.amb.mcu is None and not cli.so_circuito(p.editor.amb):
+            raise ErroJanela("a placa não tem um MCU que o pcbsim simule (ESP32, ESP32-S3 ou STM32) nem um circuito com entradas e saídas")
+
+    def _reler(self, p: Projeto) -> Projeto:
+        """(com o _ler) Lê o projeto outra vez e põe-no no lugar de `p`, com as entradas escolhidas no Preparar.
+        Se entretanto se abriu outro, fica o que está. Levanta o erro da leitura, sem mudar nada."""
+        alvo = p.cfg.caminho if p.cfg.caminho and Path(p.cfg.caminho).exists() else p.alvo
+        novo = ler_projeto(alvo, so_esquema=p.so_esquema, sem_kicad_cli=self.opcoes.sem_kicad_cli)
+        novo.flash, novo.env, novo.entradas = p.flash, p.env, p.entradas
+        with self.lock:
+            if self.projeto is not p or not isinstance(self.sim, Preparacao):
+                return self.projeto
+            self.iniciais = list(self.sim.iniciais)
+            self.projeto = novo
+            self._para_preparar(self.fase)
+        self._emitir("placa", {"vista": novo.placa != p.placa, "erro": ""})
+        return novo
+
+    def _vigiar(self) -> None:
+        """(thread) Enquanto há um projeto aberto: no Preparar, lê-o outra vez quando os ficheiros dele mudam no
+        disco; a simular, avisa. Só conta uma mudança igual em duas vezes seguidas (o KiCad já acabou de gravar)."""
+        antes: dict | None = None
+        tratado: tuple | None = None  # já se avisou, ou não deu para ler: esperar por outra mudança
+        while not self._fim.is_set():
+            self._acordar.wait(self.espera_s)
+            self._acordar.clear()
+            with self.lock:
+                p, fase = self.projeto, self.fase
+            if p is None or self._fim.is_set():
+                continue
+            agora = p.no_disco()
+            igual, antes = agora == antes, agora
+            if agora == p.visto or not igual or (agora, fase) == tratado:
+                continue
+            tratado = agora, fase
+            if fase == "simular":
+                self._emitir("sistema", {"estado": "a placa mudou no disco", "aviso": True,
+                                         "motivo": f"{', '.join(p.mudou())}. Esta simulação corre com a versão anterior: Reiniciar usa a nova."})
+            elif fase == "preparar":
+                try:
+                    with self._ler:
+                        if self.projeto is p and p.mudou():
+                            print(f"Mudou no disco: {', '.join(p.mudou())}. A ler outra vez...")
+                            self._reler(p)
+                except Exception as e:  # noqa: BLE001 — a janela diz porquê e fica com o que tinha
+                    print(f"Erro: {inicio._mensagem(e)}", file=sys.stderr)
+                    self._emitir("placa", {"vista": False, "erro": f"mudou no disco, mas não deu para ler: {inicio._mensagem(e)}"})
+
+    def _projeto_atual(self, g: int) -> Projeto:
+        """O projeto como está agora no disco: a simulação nunca corre com uma placa antiga."""
+        with self._ler:
+            with self.lock:
+                self._vivo(g)
+                p = self.projeto
+            if mudou := p.mudou():
+                self._log(g, f"Mudou no disco: {', '.join(mudou)}. A ler outra vez...")
+                p = self._reler(p)
+        with self.lock:
+            self._vivo(g)
+        self._simulavel(p)
+        return p
 
     # --- por dentro ------------------------------------------------------------
     def _dados_fase(self) -> dict:
@@ -288,7 +401,7 @@ class Aplicacao:
             sim.listeners[:] = [fn for fn in sim.listeners if fn not in self.ouvintes]
             sim.stop()
 
-    def _para_preparar(self) -> None:
+    def _para_preparar(self, fase: str = "preparar") -> None:
         """(com o lock) Preparar novo, com as entradas escolhidas antes."""
         p = self.projeto
         prep = Preparacao(self._copia(p.editor.amb), None, placa=p.placa, nome=p.nome)
@@ -296,7 +409,7 @@ class Aplicacao:
             prep.entrada(ref, valor)
         prep.listeners.extend(self.ouvintes)
         self.sim = prep
-        self.fase = "preparar"
+        self.fase = fase
 
     def _vivo(self, g: int) -> None:
         """(com o lock) Levanta _Cancelado se esta compilação deixou de interessar."""
@@ -312,21 +425,28 @@ class Aplicacao:
         print(linha)
         self._emitir("compilacao", {"linha": linha})
 
-    def _compilar_e_arrancar(self, g: int, p: Projeto) -> None:
+    def _compilar_e_arrancar(self, g: int) -> None:
         try:
+            p = self._projeto_atual(g)
             if p.editor.amb.mcu is None:  # placa sem MCU: só o circuito, nada a compilar
                 self._log(g, "Placa sem MCU: simula-se só o circuito, sem firmware.")
                 self._arrancar(g, p, None, None)
                 return
-            if self.opcoes.sem_firmware or not self._tem_firmware(p):  # MCU sem firmware: os pinos põem-se à mão no painel
+            imagem, fw = (None, None) if self.opcoes.sem_firmware else cli.escolher_firmware(p.cfg, p.fw, p.flash)
+            if imagem is None and fw is None:  # MCU sem firmware: os pinos põem-se à mão no painel
                 self._log(g, "Sem firmware: o MCU não corre; os pinos dele põem-se à mão no painel (0, 1 ou solto).")
                 self._arrancar(g, p, None, None)
                 return
-            exe = qemu.find_qemu()
-            if exe is None:
+            exe = None
+            if renode.e_stm32(p.editor.amb.mcu.familia):
+                if renode.encontrar() is None:
+                    raise ErroJanela("falta o Renode, que corre o firmware dos STM32: descarrega o renode-<versão>.osx-arm64-portable.dmg em "
+                                     "https://github.com/renode/renode/releases e arrasta-o para Aplicações")
+            elif (exe := qemu.find_qemu()) is None:
                 raise ErroJanela("falta o QEMU da Espressif: corre `pcbsim instalar-qemu --compilar` no Terminal")
-            flash = self._flash(g, p)
-            self._arrancar(g, p, flash, exe)
+            if imagem is not None:
+                self._log(g, f"Imagem de flash: {imagem}")
+            self._arrancar(g, p, imagem or self._compilado(g, p, fw), exe)
         except _Cancelado:
             return
         except BaseException as e:  # noqa: BLE001 — tudo volta à janela
@@ -334,23 +454,9 @@ class Aplicacao:
                 traceback.print_exc()
             self._falhou(g, inicio._mensagem(e))
 
-    @staticmethod
-    def _tem_firmware(p: Projeto) -> bool:
-        cfg, fw = p.cfg, p.fw
-        return bool(p.flash or (cfg.flash and cfg.flash_path and cfg.flash_path.exists())
-                    or (fw is not None and ((fw / "platformio.ini").exists() or firmware.e_sketch(fw))))
-
-    def _flash(self, g: int, p: Projeto) -> Path:
-        """A imagem de flash: a do terminal (--flash), a do .pcb_sim, ou compilada agora."""
-        cfg, fw = p.cfg, p.fw
-        if p.flash:
-            return Path(p.flash)
-        if cfg.flash and cfg.flash_path and cfg.flash_path.exists():
-            self._log(g, f"Imagem de flash do .pcb_sim: {cfg.flash_path}")
-            return cfg.flash_path
-        if fw is None or not ((fw / "platformio.ini").exists() or firmware.e_sketch(fw)):
-            raise ErroJanela(f"não encontrei o firmware (platformio.ini ou sketch do Arduino) em {fw or cfg.pasta}")
-        amb = p.editor.amb
+    def _compilado(self, g: int, p: Projeto, fw: Path) -> Path:
+        """A imagem de flash (ou o ELF, num STM32) do firmware em `fw`, compilada agora."""
+        cfg, amb = p.cfg, p.editor.amb
         work = cfg.pasta / ".pcbsim"
         work.mkdir(exist_ok=True)
         (work / "ambiente.json").write_text(json.dumps(amb.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -377,7 +483,7 @@ class Aplicacao:
         sem_firmware = amb.mcu is not None and flash is None
         if amb.mcu is None or sem_firmware:
             passo_s = (o.passo_ms or cli.PASSO_SEM_MCU_MS) / 1000
-        elif not o.tempo_real and qemu.tem_relogio(exe):
+        elif renode.e_stm32(amb.mcu.familia) or not o.tempo_real and qemu.tem_relogio(exe):  # o Renode anda sempre por passos
             passo_s = (o.passo_ms or cli.passo_automatico_ms(amb)) / 1000
         if o.deterministico and passo_s is None:
             print("Aviso: --deterministico precisa do relógio do pcbsim no QEMU; a simulação corre em tempo real.")
@@ -409,7 +515,7 @@ class Aplicacao:
         with self.lock:
             if g != self._geracao:
                 return
-            if self.sim is not None and not isinstance(self.sim, Preparacao):
+            if self.projeto is not None and not isinstance(self.sim, Preparacao):
                 self._parar()
                 self._para_preparar()
             self.fase = "preparar"
@@ -488,6 +594,7 @@ class Api(inicio.Api):
                 return {"erro": f"o {ref} não tem footprint: guarda primeiro o projeto (.pcb_sim) para associar o modelo à referência"}
         except modelos3d.ErroModelo as e:
             return {"erro": str(e)}
+        p.gravado("modelos3d.toml")
         mudaram = cli._modelos_associados(placa, cfg, p.nl, p.sch, mostrar=False)
         print(f"Modelo 3D importado: {a.descrever()}")
         res = {"associacao": a.descrever(), "componentes": {c["ref"]: c["modelos"] for c in placa["componentes"] if c["ref"] in mudaram}}

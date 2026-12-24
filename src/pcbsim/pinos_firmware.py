@@ -68,6 +68,9 @@ class Resultado:
         if "analogico" in papeis and not papeis & SAIDAS:
             return "analogico"
         sai, ent = bool(papeis & SAIDAS), bool(papeis & ENTRADAS)
+        modos = {u.papel for u in self.usos if u.gpio == gpio and u.texto.startswith(("pinMode", "gpio_set_direction", "gpio_config"))}
+        if sai and ent and modos == {"saida"}:
+            return "saida"  # digitalWrite(LED, !digitalRead(LED)): lê o nível da própria saída
         if sai and ent:
             return "conflito"
         return "saida" if sai else "entrada" if ent else None
@@ -142,25 +145,78 @@ def _arrays(textos: dict[str, str]) -> dict[str, list[str]]:
     return out
 
 
-def _simbolos(textos: dict[str, str]) -> dict[str, str]:
-    sim: dict[str, str] = {}
-    for t in textos.values():
-        for m in _DEFINE.finditer(t):
-            sim.setdefault(m.group(1), m.group(2).strip())
-        for m in _CONST.finditer(t):
-            for parte in m.group(1).split(","):  # const int A = 4, B = 5;
-                d = _DECL.match(parte)
-                if d:
-                    sim.setdefault(d.group(1), d.group(2))
-        for m in _ENUM_GPIO.finditer(t):
-            sim.setdefault(m.group(1), m.group(2).strip())
+def _simbolos_de(t: str) -> dict[str, str | None]:
+    """Constantes de um ficheiro; None quando o mesmo nome tem dois valores (ex.: num #if de outra placa)."""
+    sim: dict[str, str | None] = {}
+
+    def por(nome: str, valor: str) -> None:
+        valor = valor.strip()
+        sim[nome] = valor if sim.get(nome, valor) == valor else None
+
+    for m in _DEFINE.finditer(t):
+        por(m.group(1), m.group(2))
+    for m in _CONST.finditer(t):
+        for parte in m.group(1).split(","):  # const int A = 4, B = 5;
+            d = _DECL.match(parte)
+            if d:
+                por(d.group(1), d.group(2))
+    firmes = set(sim)
+    for m in _ENUM_GPIO.finditer(t):
+        if m.group(1) not in firmes:
+            por(m.group(1), m.group(2))
     return sim
+
+
+def _simbolos(textos: dict[str, str]) -> dict[str, dict[str, str | None]]:
+    """As constantes que cada ficheiro vê: as suas e, para as outras, as dos outros ficheiros. Um nome com
+    valores diferentes em dois deles (um `static const` em cada .cpp) não se adivinha: fica None."""
+    por_ficheiro = {nome: _simbolos_de(t) for nome, t in textos.items()}
+    todos: dict[str, str | None] = {}
+    for sim in por_ficheiro.values():
+        for k, v in sim.items():
+            todos[k] = v if todos.get(k, v) == v else None
+    return {nome: {**todos, **sim} for nome, sim in por_ficheiro.items()}
+
+
+_COND = re.compile(r"^[ \t]*#[ \t]*(if|ifdef|ifndef|elif|else|endif)\b(.*)$")
+_ALVO = re.compile(r"(!?)\s*(?:defined\s*\(?\s*)?\bCONFIG_IDF_TARGET_(ESP32\w*)\b\s*\)?")
+
+
+def _alvo(cond: str, familia: str) -> bool | None:
+    """Uma condição só com CONFIG_IDF_TARGET_...: se vale para este chip. None = não se sabe."""
+    resto = _ALVO.sub("", cond)
+    if not _ALVO.search(cond) or re.sub(r"[\s()|]", "", resto):
+        return None
+    return any((m.group(2).lower() == familia) != bool(m.group(1)) for m in _ALVO.finditer(cond))
+
+
+def _so_deste_chip(texto: str, familia: str) -> str:
+    """Apaga (mantendo as linhas) o que está em `#if CONFIG_IDF_TARGET_...` de outro chip."""
+    pilha: list[list] = []  # por nível: [este ramo conta?, já houve um ramo certo?]
+    out = []
+    for linha in texto.split("\n"):
+        m = _COND.match(linha)
+        if m:
+            op, cond = m.groups()
+            if op in ("if", "ifdef", "ifndef"):
+                v = _alvo(cond, familia)
+                v = (not v) if op == "ifndef" and v is not None else v
+                pilha.append([v is not False, v is True])
+            elif op in ("elif", "else") and pilha:
+                v = _alvo(cond, familia) if op == "elif" else None
+                pilha[-1] = [not pilha[-1][1] and v is not False, pilha[-1][1] or v is True]
+            elif op == "endif" and pilha:
+                pilha.pop()
+            out.append("")
+            continue
+        out.append(linha if all(n[0] for n in pilha) else "")
+    return "\n".join(out)
 
 
 _CAST = re.compile(r"^\(\s*(?:gpio_num_t|int|uint8_t|uint32_t|pin_size_t|int8_t)\s*\)\s*")
 
 
-def _numero(expr: str, sim: dict[str, str], prof: int = 0) -> int | None:
+def _numero(expr: str, sim: dict[str, str | None], prof: int = 0) -> int | None:
     e = expr.strip()
     while True:
         e2 = _CAST.sub("", e).strip()
@@ -175,7 +231,7 @@ def _numero(expr: str, sim: dict[str, str], prof: int = 0) -> int | None:
     m = re.fullmatch(r"GPIO_NUM_(\d+)|GPIO(\d+)", e)
     if m:
         return int(next(x for x in m.groups() if x))
-    if prof < 6 and re.fullmatch(r"[A-Za-z_]\w*", e) and e in sim:
+    if prof < 6 and re.fullmatch(r"[A-Za-z_]\w*", e) and sim.get(e) is not None:
         return _numero(sim[e], sim, prof + 1)
     return None
 
@@ -291,18 +347,18 @@ def analisar(pasta: str | Path, familia: str = "esp32") -> Resultado:
     textos: dict[str, str] = {}
     for f in _fontes(pasta):
         try:
-            textos[f.relative_to(pasta).as_posix()] = _sem_comentarios(f.read_text(encoding="utf-8", errors="replace"))
+            textos[f.relative_to(pasta).as_posix()] = _so_deste_chip(_sem_comentarios(f.read_text(encoding="utf-8", errors="replace")), familia)
         except OSError:
             continue
     res.ficheiros = len(textos)
-    sim = _simbolos(textos)
+    simbolos = _simbolos(textos)
     tabelas = _arrays(textos)
 
     def linha_de(t: str, pos: int) -> int:
         return t.count("\n", 0, pos) + 1
 
     def juntar(expr: str, papel: str, nome: str, t: str, pos: int, chamada: str) -> None:
-        n = linha_de(t, pos)
+        n, sim = linha_de(t, pos), simbolos[nome]
         tab = re.fullmatch(r"\s*([A-Za-z_]\w*)\s*\[[^\]]*\]\s*", expr)
         if tab and tab.group(1) in tabelas:
             gs = [_numero(x, sim) for x in tabelas[tab.group(1)]]

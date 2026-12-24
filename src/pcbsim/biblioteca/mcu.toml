@@ -3,7 +3,7 @@ id = "ESP32-WROOM-32"
 tipo = "mcu"
 descricao = "Módulo ESP32 (ESP32-WROOM-32/32D/32E/32U, WROVER)"
 prioridade = 100
-reconhecer.valor = ["ESP32-WROOM", "ESP32-WROVER", "ESP-WROOM-32", "ESP32-DEVKIT"]
+reconhecer.valor = ["ESP32-WROOM", "ESP32-WROVER", "ESP-WROOM-32"]
 reconhecer.lib = ["ESP32-WROOM", "ESP32-WROVER", "ESP-WROOM"]
 pinos = { alimentacao = ["3V3", "VDD", "VCC", "3.3V"], massa = ["GND"] }
 # Saídas: 3,3 V com resistência de saída equivalente ~ 25 Ω (força 2, por omissão).
@@ -11,12 +11,56 @@ pinos = { alimentacao = ["3V3", "VDD", "VCC", "3.3V"], massa = ["GND"] }
 # VDD33: máximo absoluto 3,6 V (datasheet ESP32-WROOM-32E/32UE, 6.1, tabela 13).
 eletrico = { v_io_v = 3.3, r_saida_ohm = 25, i_rec_a = 0.02, i_max_a = 0.04, v_max_pino_v = 3.6, v_min_alim_v = 3.0, v_max_alim_v = 3.6, i_pico_a = 0.5, i_ativo_a = 0.05 }
 
+# Uma placa de desenvolvimento traz o regulador (do 5V/VIN para o 3V3), o USB e o pull-up do EN:
+# `regulador` tem os números dele, como numa ficha de regulador.
+[[peca]]
+id = "ESP32-DEVKIT"
+tipo = "mcu"
+descricao = "Placa de desenvolvimento ESP32 (DevKitC, DOIT DevKit V1), com regulador e USB"
+prioridade = 120
+reconhecer.valor = ["ESP32[-_ ]?DEV"]
+reconhecer.lib = ["ESP32[-_ ]?DEV"]
+pinos = { alimentacao = ["3V3", "VDD", "VCC", "3.3V"], massa = ["GND"], entrada = ["VIN", "5V", "EXT_5V", "5V0"] }
+# Regulador: AMS1117-3.3 (esquema do ESP32-DevKitC V4 da Espressif), com os números da ficha dele.
+[peca.eletrico]
+v_io_v = 3.3
+r_saida_ohm = 25
+i_rec_a = 0.02
+i_max_a = 0.04
+v_max_pino_v = 3.6
+v_min_alim_v = 3.0
+v_max_alim_v = 3.6
+i_pico_a = 0.5
+i_ativo_a = 0.05
+regulador = { vout_v = 3.3, dropout_v = 1.1, dropout_min_v = 1.0, i_max_a = 1.0, iq_a = 0.005 }
+
+[[peca]]
+id = "ESP32-S3-DEVKIT"
+tipo = "mcu"
+descricao = "Placa de desenvolvimento ESP32-S3 (DevKitC-1, DevKitM-1), com regulador e USB"
+prioridade = 120
+reconhecer.valor = ["ESP32[-_ ]?S3[-_ ]?DEV"]
+reconhecer.lib = ["ESP32[-_ ]?S3[-_ ]?DEV"]
+pinos = { alimentacao = ["3V3", "VDD", "VCC", "3.3V"], massa = ["GND"], entrada = ["VIN", "5V", "EXT_5V", "5V0"] }
+# Regulador: SGM2212-3.3 (ESP32-S3-DevKitC-1): 800 mA, queda de 420 mV a 800 mA (datasheet SGMicro).
+[peca.eletrico]
+v_io_v = 3.3
+r_saida_ohm = 25
+i_rec_a = 0.02
+i_max_a = 0.04
+v_max_pino_v = 3.6
+v_min_alim_v = 3.0
+v_max_alim_v = 3.6
+i_pico_a = 0.5
+i_ativo_a = 0.1
+regulador = { vout_v = 3.3, dropout_v = 0.42, i_max_a = 0.8 }
+
 [[peca]]
 id = "ESP32-S3-WROOM-1"
 tipo = "mcu"
-descricao = "Módulo ESP32-S3 (ESP32-S3-WROOM-1/1U, WROOM-2, DevKitC)"
+descricao = "Módulo ESP32-S3 (ESP32-S3-WROOM-1/1U, WROOM-2, MINI-1)"
 prioridade = 100
-reconhecer.valor = ["ESP32-S3-WROOM", "ESP32-S3-DEVKIT", "ESP32-S3-MINI"]
+reconhecer.valor = ["ESP32-S3-WROOM", "ESP32-S3-MINI"]
 reconhecer.lib = ["ESP32-S3"]
 pinos = { alimentacao = ["3V3", "VDD", "VCC", "3.3V"], massa = ["GND"] }
 # Saídas com a força 2 por omissão (~20 mA); 40 mA no máximo por pino (datasheet ESP32-S3, 5.3).

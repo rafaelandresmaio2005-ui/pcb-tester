@@ -45,6 +45,7 @@ import ctypes
 import threading
 from collections import deque
 
+from . import pwm
 from .netlist_spice import DESLIGADO_V, NetlistSpice
 from .spice import ErroSpice, Ngspice
 
@@ -71,7 +72,9 @@ class CoSim:
         self._no_de: dict[str, str] = {}  # net -> nó SPICE (minúsculas, como o ngspice os dá)
         for net in sondas:
             self.sondar(net)
-        self.valores: dict[str, float] = {}  # fonte external (minúsculas) -> valor
+        # fonte external (minúsculas) -> valor. As de alimentação e os interruptores começam como na netlist.
+        self.valores: dict[str, float] = {f.lower(): v for f, v in ns.fontes.values()} if ns.externo else {}
+        self.valores.update({f.lower(): 1.0 if ns.fechados.get(ref) else 0.0 for ref, f in ns.controlos.items()})
         self._nome_fonte: dict[int, str] = {}  # endereço do nome no ngspice -> nome (spice.Ngspice._fonte)
         self._ultimo: dict[str, float] = {}  # net -> última tensão
         self._t = 0.0  # tempo do último ponto calculado (s)
@@ -101,7 +104,16 @@ class CoSim:
         self.sondas.append(chave)
         self._indices = None  # refazer o mapa na próxima chamada
         if self._p is not None:
-            self._k_sonda[chave] = self._p.ponte_sonda(no.encode())
+            self._ponte_sonda(chave)
+
+    def _ponte_sonda(self, chave: str) -> None:
+        k = self._k_sonda[chave] = self._p.ponte_sonda(self._no_de[chave].encode())
+        if k < 0:
+            raise ErroSpice(f"sinais a mais para o circuito no tempo ({len(self.sondas)})")
+
+    def _ponte_fonte(self, nome: str, valor: float) -> None:
+        if self._p.ponte_fonte(nome.encode(), valor) < 0:
+            raise ErroSpice(f"fontes a mais para o circuito no tempo ({len(self.valores)})")
 
     def fonte(self, nome: str, valor: float) -> None:
         nome, valor = nome.lower(), float(valor)
@@ -109,15 +121,23 @@ class CoSim:
             self._fino_ate = max(self._fino_ate, self._limite + JANELA_FINA_S)
         self.valores[nome] = valor
         if self._p is not None:
-            self._p.ponte_fonte(nome.encode(), valor)
+            self._ponte_fonte(nome, valor)
 
     def pino(self, gpio: int, nivel: str | int | None, v_io: float = 3.3) -> None:
-        """Nível de um GPIO: "0"/"1" (saída) ou "z"/None (entrada: o pino solta-se)."""
+        """Nível de um GPIO: "0"/"1" (saída), "0.25" (PWM: a tensão média) ou "z"/None (entrada: o pino solta-se)."""
         fonte = self.ns.gpios.get(gpio)
         if fonte is None:
             return
         n = str(nivel)
-        self.fonte(fonte, v_io if n == "1" else 0.0 if n == "0" else DESLIGADO_V)
+        f = pwm.fracao(n)
+        self.fonte(fonte, v_io if n == "1" else 0.0 if n == "0" else DESLIGADO_V if f is None else f * v_io)
+
+    def alimentacao(self, net: str, v: float) -> None:
+        """Tensão de uma fonte de alimentação (`NetlistSpice.fontes`). Uma diferença de menos de um por mil
+        (a bateria a descarregar) espera pela seguinte: cada mudança pede passos finos ao ngspice."""
+        fonte = self.ns.fontes.get(net)
+        if fonte is not None and abs(v - self.valores.get(fonte[0].lower(), 0.0)) > max(1e-3 * abs(v), 1e-3):
+            self.fonte(fonte[0], v)
 
     def interruptor(self, ref: str, fechado: bool) -> None:
         fonte = self.ns.controlos.get(ref)
@@ -165,9 +185,9 @@ class CoSim:
                 p.ponte_iniciar(self.passo_max_s, JANELA_FINA_S, DESLIGADO_V, self.max_amostras)
                 self._p = p
                 for nome, v in self.valores.items():
-                    p.ponte_fonte(nome.encode(), v)
+                    self._ponte_fonte(nome, v)
                 for net in self.sondas:
-                    self._k_sonda[net] = p.ponte_sonda(self._no_de[net].encode())
+                    self._ponte_sonda(net)
             sp._cmd("bg_run")
             if not self._esperar_chegada(timeout):
                 raise ErroSpice("o ngspice não calculou o ponto de funcionamento a tempo")

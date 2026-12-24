@@ -1,7 +1,8 @@
 """Testes de regressão do patch do QEMU no ESP32-S3, por qtest (registos, sem firmware).
 
 Cobrem os modelos do pcbsim no S3: GP-SPI2 com o AMC131M03, o nó CAN no barramento
-do TWAI, a porta série do USB-Serial-JTAG e o ADC (bloco SENS).
+do TWAI, a porta série do USB-Serial-JTAG, o ADC (bloco SENS) e o PWM (LEDC, também o
+do ESP32 clássico).
 """
 
 import json
@@ -27,7 +28,7 @@ AMC, CAN = "/machine/soc/pcbsim-amc", "/machine/soc/pcbsim-can"
 
 
 class _QtestS3:
-    def __init__(self, exe, pasta):
+    def __init__(self, exe, pasta, maquina="esp32s3"):
         flash = pasta / "vazia.bin"
         flash.write_bytes(b"\xff" * (8 * 1024 * 1024))
         # No macOS o tmp_path do pytest é longo demais para um socket unix (104 bytes).
@@ -39,10 +40,10 @@ class _QtestS3:
         srv.listen(1)
         srv.settimeout(20)
         self.proc = subprocess.Popen(
-            [exe, "-machine", "esp32s3", "-accel", "qtest", "-qtest", f"unix:{qt_sock}", "-display", "none",
+            [exe, "-machine", maquina, "-accel", "qtest", "-qtest", f"unix:{qt_sock}", "-display", "none",
              "-nic", "none", "-drive", f"file={flash},if=mtd,format=raw",
              "-drive", f"file={efuse},if=none,format=raw,id=efuse",
-             "-global", "driver=nvram.esp32s3.efuse,property=drive,value=efuse",
+             *(["-global", "driver=nvram.esp32s3.efuse,property=drive,value=efuse"] if maquina == "esp32s3" else []),
              "-chardev", f"socket,id=pcbsim-usb,path={usb_sock},server=on,wait=off",
              "-qmp", f"unix:{qmp_sock},server=on,wait=off"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -389,3 +390,57 @@ def test_runner_do_s3_liga_o_i2c(tmp_path):
         assert r._qmp.cmd("qom-get", path=ECRA, property="pcbsim-ativo") is True
     finally:
         r.stop()
+
+
+# --- PWM (LEDC): canal, temporizador, INT_* e CONF em cada chip ------------------------------------
+
+LEDC = {  # base, canal usado, CONF do temporizador 0 dele, INT_RAW, bits da resolução, bit do fim do fade
+    "esp32": (0x3FF59000, 8, 0x160, 0x180, 5, 8 + 8),
+    "esp32s3": (0x60019000, 2, 0xA0, 0xC0, 4, 4 + 2),
+}
+
+
+@pytest.fixture(params=list(LEDC))
+def ledc(request, tmp_path):
+    if not qemu.tem_ledc(_QEMU):
+        pytest.skip("este QEMU ainda não tem o PWM do pcbsim (instalar-qemu --compilar)")
+    q = _QtestS3(_QEMU, tmp_path, request.param)
+    yield q, *LEDC[request.param]
+    q.fechar()
+
+
+def _ledc_1khz(q, base, canal, temp, geral, bits):
+    q.w(base + geral + 0x10, 1)  # APB, 80 MHz
+    conf = 8 | int(312.5 * 256) << bits | (1 << 25 if bits == 5 else 0)  # 8 bits, divisor 312,5: 1 kHz
+    q.w(base + temp, conf)
+    q.w(base + canal * 0x14, 0b100)  # temporizador 0, saída ligada
+    return conf
+
+
+def test_ledc_guarda_os_registos(ledc):
+    """O ESP-IDF lê o divisor que escreveu: com 0, o firmware reiniciava com uma divisão por zero."""
+    q, base, canal, temp, geral, bits, _ = ledc
+    conf = _ledc_1khz(q, base, canal, temp, geral, bits)
+    assert q.r(base + temp) == conf
+    c = base + canal * 0x14
+    q.w(c, 0b10100)  # PARA_UP limpa-se sozinho
+    assert q.r(c) == 0b100
+    q.w(c + 8, 64 << 4)
+    assert q.r(c + 0x10) == 0  # DUTY_R: só depois do DUTY_START
+    q.w(c + 0xC, 1 << 31)
+    assert q.r(c + 0x10) == 64 << 4 and q.r(c + 0xC) == 0
+
+
+def test_ledc_fade_demora_e_interrompe(ledc):
+    q, base, canal, temp, geral, bits, bit = ledc
+    _ledc_1khz(q, base, canal, temp, geral, bits)
+    c = base + canal * 0x14
+    q.w(base + geral + 8, 1 << bit)
+    q.w(c + 8, 0)
+    q.w(c + 0xC, 1 << 31 | 1 << 30 | 100 << 20 | 1 << 10 | 2)  # 100 passos de +2, um por período: 100 ms
+    q.passo(50_000_000)
+    assert abs(q.r(c + 0x10) - (100 << 4)) <= 32 and q.r(base + geral + 4) == 0
+    q.passo(51_000_000)
+    assert q.r(c + 0x10) == 200 << 4 and q.r(base + geral + 4) == 1 << bit
+    q.w(base + geral + 0xC, 1 << bit)
+    assert q.r(base + geral) == 0

@@ -656,15 +656,21 @@ index 5e25782..8ad31ae 100644
  
  static Property esp32_gpio_properties[] = {
 diff --git a/hw/xtensa/esp32.c b/hw/xtensa/esp32.c
-index c3cf32e..afb1407 100644
+index c3cf32e..cd1fd06 100644
 --- a/hw/xtensa/esp32.c
 +++ b/hw/xtensa/esp32.c
-@@ -423,6 +423,15 @@ static void esp32_soc_realize(DeviceState *dev, Error **errp)
+@@ -423,6 +423,21 @@ static void esp32_soc_realize(DeviceState *dev, Error **errp)
  
      qdev_realize(DEVICE(&s->gpio), &s->periph_bus, &error_fatal);
      esp32_soc_add_periph_device(sys_mem, &s->gpio, DR_REG_GPIO_BASE);
 +    /* pcbsim: interrupção dos GPIO e bloco SENS (ADC) */
 +    sysbus_connect_irq(SYS_BUS_DEVICE(&s->gpio), 0, qdev_get_gpio_in(intmatrix_dev, ETS_GPIO_INTR_SOURCE));
++    /* pcbsim: PWM com todos os registos e a interrupção do fade (pcbsim_ledc.c), por cima do da Espressif */
++    DeviceState *pwm = qdev_new("pcbsim-ledc");
++    object_property_add_child(OBJECT(s), "pcbsim-ledc", OBJECT(pwm));
++    sysbus_realize_and_unref(SYS_BUS_DEVICE(pwm), &error_fatal);
++    esp32_soc_add_periph_device(sys_mem, pwm, DR_REG_LEDC_BASE);
++    sysbus_connect_irq(SYS_BUS_DEVICE(pwm), 0, qdev_get_gpio_in(intmatrix_dev, ETS_LEDC_INTR_SOURCE));
 +    {
 +        MemoryRegion *sens = sysbus_mmio_get_region(SYS_BUS_DEVICE(&s->gpio), 2);
 +        MemoryRegion *sens_apb = g_new(MemoryRegion, 1);
@@ -675,7 +681,7 @@ index c3cf32e..afb1407 100644
  
      for (int i = 0; i < ESP32_UART_COUNT; ++i) {
          const hwaddr uart_base[] = {DR_REG_UART_BASE, DR_REG_UART1_BASE, DR_REG_UART2_BASE};
-@@ -612,6 +621,16 @@ static void esp32_soc_init(Object *obj)
+@@ -612,6 +627,16 @@ static void esp32_soc_init(Object *obj)
      object_property_add_alias(obj, "serial2", OBJECT(&s->uart[2]), "chardev");
  
      object_initialize_child(obj, "gpio", &s->gpio, TYPE_ESP32_GPIO);
@@ -692,12 +698,15 @@ index c3cf32e..afb1407 100644
  
      object_initialize_child(obj, "dport", &s->dport, TYPE_ESP32_DPORT);
  
-@@ -767,6 +786,14 @@ static void esp32_machine_init_i2c(Esp32SocState *s)
+@@ -765,8 +790,15 @@ static void esp32_machine_init_i2c(Esp32SocState *s)
+      */
+     DeviceState *i2c_master = DEVICE(&s->i2c[0]);
      I2CBus* i2c_bus = I2C_BUS(qdev_get_child_bus(i2c_master, "i2c"));
-     I2CSlave* tmp105 = i2c_slave_create_simple(i2c_bus, "tmp105", 0x48);
-     object_property_set_int(OBJECT(tmp105), "temperature", 25 * 1000, &error_fatal);
+-    I2CSlave* tmp105 = i2c_slave_create_simple(i2c_bus, "tmp105", 0x48);
+-    object_property_set_int(OBJECT(tmp105), "temperature", 25 * 1000, &error_fatal);
 +
-+    /* pcbsim: ecrã e sensor no I2C0, desligados até o pcbsim os ativar por QMP. */
++    /* pcbsim: ecrã e sensor no I2C0, desligados até o pcbsim os ativar por QMP. O TMP105 (0x48)
++     * que a Espressif punha aqui saiu: respondia por um sensor que a placa não tem. */
 +    I2CSlave *oled = i2c_slave_new("pcbsim-ssd1306", 0x3c);
 +    object_property_add_child(OBJECT(s), "pcbsim-ecra", OBJECT(oled));
 +    i2c_slave_realize_and_unref(oled, i2c_bus, &error_fatal);
@@ -707,7 +716,7 @@ index c3cf32e..afb1407 100644
  }
  
  static void esp32_machine_init_openeth(Esp32SocState *ss)
-@@ -806,6 +833,9 @@ static void esp32_machine_init_sd(Esp32SocState *ss)
+@@ -806,6 +838,9 @@ static void esp32_machine_init_sd(Esp32SocState *ss)
      }
  }
  
@@ -717,7 +726,7 @@ index c3cf32e..afb1407 100644
  static void esp32_machine_init(MachineState *machine)
  {
      BlockBackend* blk = NULL;
-@@ -847,6 +877,9 @@ static void esp32_machine_init(MachineState *machine)
+@@ -847,6 +882,9 @@ static void esp32_machine_init(MachineState *machine)
  
      esp32_machine_init_sd(ss);
  
@@ -728,7 +737,7 @@ index c3cf32e..afb1407 100644
       * so that ELF gets loaded into virtual addresses
       */
 diff --git a/hw/xtensa/esp32s3.c b/hw/xtensa/esp32s3.c
-index 5a60acf..d23c53f 100644
+index 5a60acf..96cd9b8 100644
 --- a/hw/xtensa/esp32s3.c
 +++ b/hw/xtensa/esp32s3.c
 @@ -68,6 +68,8 @@
@@ -824,7 +833,7 @@ index 5a60acf..d23c53f 100644
      }
  
      /* SPI1 controller (SPI Flash) */
-@@ -889,6 +940,44 @@ static void esp32s3_machine_init(MachineState *machine)
+@@ -889,6 +940,55 @@ static void esp32s3_machine_init(MachineState *machine)
          sysbus_realize(SYS_BUS_DEVICE(&ss->gpio), &error_fatal);
          MemoryRegion *mr = sysbus_mmio_get_region(SYS_BUS_DEVICE(&ss->gpio), 0);
          memory_region_add_subregion_overlap(sys_mem, DR_REG_GPIO_BASE, mr, 0);
@@ -841,6 +850,17 @@ index 5a60acf..d23c53f 100644
 +        pcbsim_spi2_liga_gpio(amc, &ss->gpio.parent);
 +        memory_region_add_subregion_overlap(sys_mem, DR_REG_SPI2_BASE,
 +                                            sysbus_mmio_get_region(SYS_BUS_DEVICE(amc), 0), 1);
++    }
++
++    {
++        /* pcbsim: PWM (pcbsim_ledc.c); o QEMU da Espressif não o tem no S3 */
++        DeviceState *pwm = qdev_new("pcbsim-ledc");
++        object_property_add_child(OBJECT(ss), "pcbsim-ledc", OBJECT(pwm));
++        qdev_prop_set_bit(pwm, "s3", true);
++        sysbus_realize_and_unref(SYS_BUS_DEVICE(pwm), &error_fatal);
++        memory_region_add_subregion_overlap(sys_mem, DR_REG_LEDC_BASE,
++                                            sysbus_mmio_get_region(SYS_BUS_DEVICE(pwm), 0), 1);
++        sysbus_connect_irq(SYS_BUS_DEVICE(pwm), 0, qdev_get_gpio_in(intmatrix_dev, ETS_LEDC_INTR_SOURCE));
 +    }
 +
 +    /* pcbsim: os dois controladores I2C (pcbsim_i2c_s3.c; o QEMU da Espressif não os
@@ -870,19 +890,20 @@ index 5a60acf..d23c53f 100644
  
      {
 diff --git a/hw/xtensa/meson.build b/hw/xtensa/meson.build
-index c1deccb..c936c45 100644
+index c1deccb..0c7d6f3 100644
 --- a/hw/xtensa/meson.build
 +++ b/hw/xtensa/meson.build
-@@ -3,6 +3,8 @@ xtensa_ss.add(files(
+@@ -3,6 +3,9 @@ xtensa_ss.add(files(
    'mx_pic.c',
    'pic_cpu.c',
    'xtensa_memory.c',
 +  'pcbsim_relogio.c',
 +  'pcbsim_i2c.c',
++  'pcbsim_ledc.c',
  ))
  xtensa_ss.add(when: 'CONFIG_XTENSA_SIM', if_true: files('sim.c'))
  xtensa_ss.add(when: 'CONFIG_XTENSA_VIRT', if_true: files('virt.c'))
-@@ -12,6 +14,10 @@ xtensa_ss.add(when: 'CONFIG_XTENSA_ESP32S3', if_true: files(
+@@ -12,6 +15,10 @@ xtensa_ss.add(when: 'CONFIG_XTENSA_ESP32S3', if_true: files(
    'esp32s3_clk.c',
    'esp32s3_intc.c',
    'esp32s3.c',
@@ -895,10 +916,10 @@ index c1deccb..c936c45 100644
  hw_arch += {'xtensa': xtensa_ss}
 diff --git a/hw/xtensa/pcbsim_can.c b/hw/xtensa/pcbsim_can.c
 new file mode 100644
-index 0000000..b37a2ea
+index 0000000..e236d45
 --- /dev/null
 +++ b/hw/xtensa/pcbsim_can.c
-@@ -0,0 +1,261 @@
+@@ -0,0 +1,264 @@
 +/*
 + * pcbsim: outro nó no barramento CAN do ESP32-S3 (TWAI), comandado por QMP.
 + *
@@ -926,7 +947,7 @@ index 0000000..b37a2ea
 +#define TYPE_PCBSIM_CAN "pcbsim-can-no"
 +OBJECT_DECLARE_SIMPLE_TYPE(PcbsimCan, PCBSIM_CAN)
 +
-+#define MAX_PER 8
++#define MAX_PER 64
 +#define MAX_RX 256
 +
 +typedef struct {
@@ -1040,7 +1061,10 @@ index 0000000..b37a2ea
 +        Periodico *p = &s->per[i];
 +        if (p->proximo_ns <= agora) {
 +            no_envia(s, &p->f);
-+            p->proximo_ns = agora + p->periodo_ns;
++            p->proximo_ns += p->periodo_ns; /* a partir do prazo: sem se atrasar aos poucos */
++            if (p->proximo_ns <= agora) {
++                p->proximo_ns = agora + p->periodo_ns;
++            }
 +        }
 +    }
 +    no_rearma(s);
@@ -1984,6 +2008,235 @@ index 0000000..d74fb8b
 +}
 +
 +type_init(i2c_s3_register_types)
+diff --git a/hw/xtensa/pcbsim_ledc.c b/hw/xtensa/pcbsim_ledc.c
+new file mode 100644
+index 0000000..982f13b
+--- /dev/null
++++ b/hw/xtensa/pcbsim_ledc.c
+@@ -0,0 +1,223 @@
++/*
++ * pcbsim: LEDC (PWM) do ESP32 clássico e do ESP32-S3.
++ *
++ * O modelo da Espressif para o clássico só guarda parte dos registos e o S3 não tem
++ * nenhum: lá, o ESP-IDF lê 0 no divisor que acabou de escrever e o firmware reinicia
++ * com uma divisão por zero no primeiro analogWrite. Aqui os registos guardam o que se
++ * escreve, DUTY_R dá o duty atual e a mudança gradual (fade) demora o tempo certo e
++ * acaba com a interrupção DUTY_CHNG_END. O pcbsim vê o PWM pelo rasto das escritas
++ * (qemu.py): aqui não se gera a forma de onda.
++ *
++ * Registos (TRM, cap. LED PWM Controller): canal n em n*0x14 (CONF0, HPOINT, DUTY, CONF1,
++ * DUTY_R), 16 canais no clássico (os 8 rápidos primeiro) e 8 no S3; depois os
++ * temporizadores (CONF, VALUE) e INT_RAW, INT_ST, INT_ENA, INT_CLR e CONF.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include "qemu/osdep.h"
++#include "qemu/timer.h"
++#include "qemu/module.h"
++#include "hw/sysbus.h"
++#include "hw/irq.h"
++#include "hw/qdev-properties.h"
++#include "qom/object.h"
++
++#define TYPE_PCBSIM_LEDC "pcbsim-ledc"
++OBJECT_DECLARE_SIMPLE_TYPE(PcbsimLedc, PCBSIM_LEDC)
++
++#define TAMANHO     0x200
++#define CANAIS_MAX  16
++#define CONF1_START (1u << 31)
++
++typedef struct {
++    PcbsimLedc *s;
++    int n;
++    QEMUTimer *fim;
++    int64_t t0, dur;     /* ns */
++    int64_t d0, d1;      /* duty no início e no fim (com os 4 bits da fração) */
++} Canal;
++
++struct PcbsimLedc {
++    SysBusDevice parent_obj;
++    MemoryRegion iomem;
++    qemu_irq irq;
++    bool s3;
++    uint32_t regs[TAMANHO / 4];
++    uint32_t raw;
++    Canal canal[CANAIS_MAX];
++};
++
++static int n_canais(PcbsimLedc *s) { return s->s3 ? 8 : 16; }
++static hwaddr base_temp(PcbsimLedc *s) { return s->s3 ? 0xa0 : 0x140; }
++static hwaddr base_int(PcbsimLedc *s) { return s->s3 ? 0xc0 : 0x180; }
++
++static void ledc_irq(PcbsimLedc *s)
++{
++    qemu_set_irq(s->irq, (s->raw & s->regs[(base_int(s) + 8) / 4]) != 0);
++}
++
++/* Período do temporizador do canal, em ns (0: por configurar) */
++static double periodo_ns(PcbsimLedc *s, int n)
++{
++    int t = (s->regs[n * 0x14 / 4] & 3) + (!s->s3 && n >= 8 ? 4 : 0);
++    uint32_t c = s->regs[(base_temp(s) + 8 * t) / 4];
++    uint32_t global = s->regs[(base_int(s) + 0x10) / 4];
++    int res = c & (s->s3 ? 0xf : 0x1f);
++    uint32_t div = (c >> (s->s3 ? 4 : 5)) & 0x3ffff;
++    double hz;
++
++    if (s->s3) {
++        static const double fonte[] = {80e6, 80e6, 17.5e6, 40e6};   /* APB, RC_FAST, XTAL */
++        hz = fonte[global & 3];
++    } else if (!(c & (1u << 25))) {
++        hz = 1e6;                                       /* REF_TICK */
++    } else {
++        hz = n < 8 || (global & 1) ? 80e6 : 8e6;        /* APB ou RC_FAST */
++    }
++    return res && div ? 1e9 * (div / 256.0) * (double)(1u << res) / hz : 0;
++}
++
++static uint32_t duty_agora(Canal *c)
++{
++    int64_t t = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - c->t0;
++    if (c->dur <= 0 || t >= c->dur) {
++        return c->d1;
++    }
++    return c->d0 + (int64_t)((double)(c->d1 - c->d0) * t / c->dur);
++}
++
++static void ledc_fim(void *opaque)
++{
++    Canal *c = opaque;
++    c->s->raw |= 1u << ((c->s->s3 ? 4 : 8) + c->n);
++    ledc_irq(c->s);
++}
++
++/* DUTY_START: o duty passa a valer; com DUTY_NUM e DUTY_SCALE, muda aos poucos */
++static void ledc_arranca(PcbsimLedc *s, int n, uint32_t conf1)
++{
++    Canal *c = &s->canal[n];
++    int64_t max = s->s3 ? 0x7ffff : 0x1ffffff;
++    int64_t escala = conf1 & 0x3ff, ciclos = (conf1 >> 10) & 0x3ff, passos = (conf1 >> 20) & 0x3ff;
++    int64_t delta = passos * escala * 16;
++
++    c->d0 = s->regs[(n * 0x14 + 8) / 4] & max;
++    c->d1 = MIN(MAX(c->d0 + (conf1 & (1u << 30) ? delta : -delta), 0), max);
++    c->t0 = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++    c->dur = (int64_t)(periodo_ns(s, n) * MAX(passos * ciclos, 1));
++    timer_mod(c->fim, c->t0 + MAX(c->dur, 1000));
++}
++
++static uint64_t ledc_read(void *opaque, hwaddr addr, unsigned size)
++{
++    PcbsimLedc *s = opaque;
++    hwaddr i = base_int(s);
++
++    if (addr < n_canais(s) * 0x14 && addr % 0x14 == 0x10) {
++        return duty_agora(&s->canal[addr / 0x14]);
++    }
++    if (addr == i) {
++        return s->raw;
++    }
++    if (addr == i + 4) {
++        return s->raw & s->regs[(i + 8) / 4];
++    }
++    return s->regs[addr / 4];
++}
++
++static void ledc_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
++{
++    PcbsimLedc *s = opaque;
++    hwaddr i = base_int(s);
++
++    if (addr < n_canais(s) * 0x14) {
++        switch (addr % 0x14) {
++        case 0x00:
++            value &= ~(1u << 4);                 /* PARA_UP: o hardware limpa-o sozinho */
++            break;
++        case 0x0c:
++            if (value & CONF1_START) {
++                ledc_arranca(s, addr / 0x14, value);
++                value &= ~CONF1_START;
++            }
++            break;
++        case 0x10:
++            return;
++        }
++    } else if (addr >= base_temp(s) && addr < i) {
++        if (addr % 8) {
++            return;
++        }
++        value &= ~(1u << (s->s3 ? 25 : 26));
++    } else if (addr == i || addr == i + 4) {
++        return;
++    } else if (addr == i + 0xc) {
++        s->raw &= ~(uint32_t)value;
++        ledc_irq(s);
++        return;
++    }
++    s->regs[addr / 4] = value;
++    if (addr == i + 8) {
++        ledc_irq(s);
++    }
++}
++
++static const MemoryRegionOps ledc_ops = {
++    .read = ledc_read,
++    .write = ledc_write,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++    .impl = { .min_access_size = 4, .max_access_size = 4 },
++};
++
++static void ledc_reset(DeviceState *dev)
++{
++    PcbsimLedc *s = PCBSIM_LEDC(dev);
++    memset(s->regs, 0, sizeof(s->regs));
++    s->raw = 0;
++    for (int n = 0; n < CANAIS_MAX; n++) {
++        timer_del(s->canal[n].fim);
++        s->canal[n].dur = s->canal[n].d0 = s->canal[n].d1 = 0;
++    }
++    ledc_irq(s);
++}
++
++static void ledc_init(Object *obj)
++{
++    PcbsimLedc *s = PCBSIM_LEDC(obj);
++    memory_region_init_io(&s->iomem, obj, &ledc_ops, s, TYPE_PCBSIM_LEDC, TAMANHO);
++    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->iomem);
++    sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irq);
++    for (int n = 0; n < CANAIS_MAX; n++) {
++        s->canal[n].s = s;
++        s->canal[n].n = n;
++        s->canal[n].fim = timer_new_ns(QEMU_CLOCK_VIRTUAL, ledc_fim, &s->canal[n]);
++    }
++}
++
++static Property ledc_props[] = {
++    DEFINE_PROP_BOOL("s3", PcbsimLedc, s3, false),
++    DEFINE_PROP_END_OF_LIST(),
++};
++
++static void ledc_class_init(ObjectClass *klass, void *data)
++{
++    DeviceClass *dc = DEVICE_CLASS(klass);
++    device_class_set_legacy_reset(dc, ledc_reset);
++    device_class_set_props(dc, ledc_props);
++}
++
++static const TypeInfo ledc_info = {
++    .name = TYPE_PCBSIM_LEDC,
++    .parent = TYPE_SYS_BUS_DEVICE,
++    .instance_size = sizeof(PcbsimLedc),
++    .instance_init = ledc_init,
++    .class_init = ledc_class_init,
++};
++
++static void ledc_register_types(void)
++{
++    type_register_static(&ledc_info);
++}
++
++type_init(ledc_register_types)
 diff --git a/hw/xtensa/pcbsim_relogio.c b/hw/xtensa/pcbsim_relogio.c
 new file mode 100644
 index 0000000..40051c0

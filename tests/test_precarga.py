@@ -2,6 +2,8 @@
 
 import math
 
+from types import SimpleNamespace
+
 import pytest
 
 from pcbsim import precarga
@@ -67,3 +69,16 @@ def test_no_can_muda_so_os_dados_da_mensagem():
     assert not m.set("100#01")
     assert m.set("300#02") and m.periodicos[-1] == "300#02@100"
     assert m.recebidas([(100, "101", "0100")]) and not m.recebidas([(200, "101", "0100")])
+
+
+def test_mensagens_can_mal_escritas():
+    m = CanModel(Periferico("can", "CAN", -1, "", "", {"periodicos": ["100#00@50"]}))
+    # Sem período, com período 0, um ID de 29 bits sem o x, dados a meio e texto: nada muda.
+    for mau in (["100#01"], ["100#01@0"], ["1ABCDEF0#01@50"], ["100#1@50"], ["ola"], ["100#01@50"] * 65, "zz#01"):
+        with pytest.raises(ValueError):
+            m.set(mau)
+        assert m.periodicos == ["100#00@50"]
+    amb = SimpleNamespace(avisos=[])
+    p = precarga.periferico_can("CAN", "J1", {"periodicos": ["100#01@50", "100#01", "x1ABCDEF0#0102@100"]}, {}, amb)
+    assert p.detalhes["periodicos"] == ["100#01@50", "x1ABCDEF0#0102@100"]
+    assert [a.gravidade for a in amb.avisos] == ["erro"] and "100#01" in amb.avisos[0].mensagem

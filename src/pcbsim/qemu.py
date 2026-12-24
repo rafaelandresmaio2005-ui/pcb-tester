@@ -27,9 +27,12 @@ import tempfile
 import threading
 import time
 import urllib.request
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
+
+from . import pwm
 
 QEMU_TAG = "esp-develop-9.2.2-20261109"
 QEMU_HOME = Path(os.environ.get("PCBSIM_HOME", Path.home() / ".pcbsim")) / "qemu"
@@ -68,6 +71,13 @@ SINAIS_REPOUSO_1 = {"esp32": {14: "U0TXD", 17: "U1TXD", 198: "U2TXD", 123: "TWAI
                     "esp32s3": {12: "U0TXD", 15: "U1TXD", 18: "U2TXD", 116: "TWAI_TX"}}
 TWAI_TX = "TWAI_TX"
 APB_HZ = 80e6
+# Sinais de saída de periféricos que não se simulam: (primeiro, último, nome). O pino fica parado.
+SINAIS_SEM_MODELO = {
+    "esp32": ((8, 13, "SPI (HSPI)"), (61, 62, "SPI (HSPI)"), (63, 70, "SPI (VSPI)"), (23, 28, "I2S"), (140, 189, "I2S"),
+              (32, 37, "MCPWM"), (108, 113, "MCPWM"), (87, 94, "RMT"), (100, 107, "sigma-delta")),
+    "esp32s3": ((66, 72, "SPI3"), (127, 127, "SPI3"), (21, 32, "I2S"), (128, 128, "I2S"), (133, 148, "LCD"),
+                (160, 171, "MCPWM"), (81, 84, "RMT"), (93, 100, "sigma-delta")),
+}
 
 # Máquina do QEMU e tipo do bloco GPIO para cada família
 MAQUINAS = {"esp32": ("esp32", "esp32.gpio", "timer.esp32.timg"), "esp32s3": ("esp32s3", "esp32s3.gpio", "timer.esp.timg")}
@@ -207,7 +217,7 @@ def compile_qemu(log=print, jobs: int | None = None) -> str:
         subprocess.run(["git", "-C", str(src), "checkout", "--", "."], check=True)
         # Ficheiros novos de um patch anterior (o build/ fica, para recompilar mais depressa).
         subprocess.run(["git", "-C", str(src), "clean", "-fdq", "--", "hw", "include"], check=True)
-    log("A aplicar o patch do pcbsim (entradas, ADC, I2C, SPI2, CAN, USB, relógio por passos)...")
+    log("A aplicar o patch do pcbsim (entradas, ADC, I2C, SPI2, CAN, USB, PWM, relógio por passos)...")
     subprocess.run(["git", "-C", str(src), "apply", "-"], input=patch, check=True)
     build = src / "build"
     build.mkdir(exist_ok=True)
@@ -245,6 +255,22 @@ def tem_usbjtag(exe: str | None) -> bool:
         except (OSError, subprocess.TimeoutExpired):
             _USBJTAG[exe] = False
     return _USBJTAG[exe]
+
+
+_LEDC: dict[str, bool] = {}
+
+
+def tem_ledc(exe: str | None) -> bool:
+    """Este QEMU tem o PWM do pcbsim (LEDC)? Sem ele, no ESP32-S3 o firmware reinicia no primeiro analogWrite."""
+    if not exe:
+        return False
+    if exe not in _LEDC:
+        try:
+            r = subprocess.run([exe, "-machine", "esp32s3", "-device", "pcbsim-ledc,help"], capture_output=True, text=True, timeout=10)
+            _LEDC[exe] = r.returncode == 0 and "s3=" in r.stdout
+        except (OSError, subprocess.TimeoutExpired):
+            _LEDC[exe] = False
+    return _LEDC[exe]
 
 
 _RELOGIO: dict[str, bool] = {}
@@ -314,6 +340,42 @@ class GpioState:
     enable1: int = 0
     familia: str = "esp32"
     sinal: dict = field(default_factory=dict)  # GPIO -> sinal do periférico na matriz (sem os de GPIO simples)
+    invertidos: set = field(default_factory=set)  # GPIO com a saída invertida na matriz (OUT_INV_SEL)
+    ledc: pwm.Ledc | None = None
+    t: float = 0.0  # tempo virtual da última atualização, para os fades do PWM
+
+    def __post_init__(self):
+        if self.ledc is None and self.familia in pwm.CHIPS:
+            self.ledc = pwm.Ledc(self.familia)
+
+    def onda(self, gpio: int) -> pwm.Onda | None:
+        """O PWM no pino, se tem um a correr (com o duty a 0 ou a 100 % é um nível parado)."""
+        x = self._pwm(gpio)
+        return x if isinstance(x, pwm.Onda) else None
+
+    def _pwm(self, gpio: int) -> pwm.Onda | int | None:
+        canal = self.ledc.canal_do_sinal(self.sinal.get(gpio)) if self.ledc is not None else None
+        if canal is None:
+            return None
+        x = self.ledc.saida(canal, self.t)
+        return pwm.inverter(x) if gpio in self.invertidos else x
+
+    def valor(self, gpio: int) -> pwm.Onda | int:
+        """O que está no pino de saída: 0, 1 ou a onda do PWM."""
+        x = self._pwm(gpio)
+        return self.level(gpio) if x is None else x
+
+    def nivel(self, gpio: int) -> str:
+        """O mesmo, como o circuito o quer: "0", "1", "z" (entrada) ou a fração do tempo a 1 ("0.25")."""
+        if not self.is_output(gpio):
+            return "z"
+        x = self.valor(gpio)
+        return f"{min(max(x.alto, 1e-4), 0.9999):.4f}" if isinstance(x, pwm.Onda) else str(x)
+
+    def sem_modelo(self, gpio: int) -> str | None:
+        """O periférico que comanda o pino, se é um dos que não se simulam ("RMT", "MCPWM"...)."""
+        s = self.sinal.get(gpio)
+        return next((nome for a, b, nome in SINAIS_SEM_MODELO.get(self.familia, ()) if s is not None and a <= s <= b), None)
 
     def periferico(self, gpio: int) -> str | None:
         """Nome do sinal de periférico no pino (ex.: "TWAI_TX"), se é um dos conhecidos."""
@@ -321,9 +383,12 @@ class GpioState:
         return SINAIS_REPOUSO_1.get(self.familia, {}).get(s) if s is not None else None
 
     def level(self, gpio: int) -> int:
-        if self.periferico(gpio):
-            return 1  # TX da UART/TWAI em repouso (os bits não estão no rasto)
-        return ((self.out >> gpio) & 1) if gpio < 32 else ((self.out1 >> (gpio - 32)) & 1)
+        x = self._pwm(gpio)
+        if x is not None:
+            return int(x.alto >= 0.5) if isinstance(x, pwm.Onda) else x
+        n = 1 if self.periferico(gpio) else (  # TX da UART/TWAI em repouso (os bits não estão no rasto)
+            ((self.out >> gpio) & 1) if gpio < 32 else ((self.out1 >> (gpio - 32)) & 1))
+        return 1 - n if gpio in self.invertidos else n
 
     def is_output(self, gpio: int) -> bool:
         return bool((self.enable >> gpio) & 1) if gpio < 32 else bool((self.enable1 >> (gpio - 32)) & 1)
@@ -336,6 +401,9 @@ class GpioTracker:
     state: GpioState = field(default_factory=GpioState)
     on_change: Callable[[GpioState, int, int], None] | None = None  # (estado, gpio, nível)
     btr: list = field(default_factory=lambda: [None, None])  # BUS_TIMING_0/1 do TWAI
+    por_passos: bool = False  # o relógio anda por passos: `tempo` chama-se no fim de cada um
+    _vistos: dict = field(default_factory=dict)  # GPIO -> (é saída, valor) da última mudança avisada
+    _pwm_por_ver: set = field(default_factory=set)  # pinos em que o PWM mexeu neste passo
 
     def feed_twai(self, line: str) -> bool:
         """Escritas nos registos do TWAI: só interessam os do bitrate."""
@@ -347,6 +415,61 @@ class GpioTracker:
             self.btr[(off - 0x18) // 4] = int(m.group(2), 16)
             return True
         return False
+
+    def feed_ledc(self, line: str, t: float = 0.0) -> bool:
+        """Escritas nos registos do PWM (LEDC)."""
+        m = _TRACE_RE.search(line)
+        s = self.state
+        if not m or s.ledc is None:
+            return False
+        off = int(m.group(1), 16) & 0xFFF
+        if off >= pwm.TAMANHO:
+            return False
+        s.t = max(s.t, t)
+        if s.ledc.escrever(off, int(m.group(2), 16), s.t, self.por_passos):
+            self._mexeu_pwm(self._pinos_pwm())
+        return True
+
+    def reiniciar(self) -> None:
+        """Reset do chip inteiro (EN): os pinos ficam em entrada, com os registos do GPIO e do PWM a zero."""
+        s = self.state
+        eram = [g for g in range(54) if s.is_output(g)]
+        s.enable = s.enable1 = s.out = s.out1 = 0
+        s.sinal.clear()
+        s.invertidos.clear()
+        if s.ledc is not None:
+            s.ledc = pwm.Ledc(s.familia)
+        self._pwm_por_ver.clear()
+        for g in eram:
+            self._avisar(g)
+
+    def tempo(self, t: float) -> None:
+        """Fim de um passo do relógio: o que o PWM mudou nele (e os fades, que seguem o tempo)."""
+        s = self.state
+        s.t = t
+        if s.ledc is not None and s.ledc.fades(t):
+            self._pwm_por_ver |= self._pinos_pwm()
+        for g in sorted(self._pwm_por_ver):
+            if (s.is_output(g), s.valor(g)) != self._vistos.get(g):
+                self._avisar(g)
+        self._pwm_por_ver.clear()
+
+    def _pinos_pwm(self) -> set[int]:
+        s = self.state
+        return {g for g, sinal in s.sinal.items() if s.ledc is not None and s.ledc.canal_do_sinal(sinal) is not None}
+
+    def _mexeu_pwm(self, pinos: set[int]) -> None:
+        """O analogWrite do Arduino refaz o canal em cada chamada (duty a 0, pino desligado e ligado): com o
+        relógio por passos só conta como fica no fim do passo, e não esses microssegundos."""
+        self._pwm_por_ver |= pinos
+        if not self.por_passos:
+            self.tempo(self.state.t)
+
+    def _avisar(self, g: int) -> None:
+        s = self.state
+        self._vistos[g] = (s.is_output(g), s.valor(g))
+        if self.on_change:
+            self.on_change(s, g, s.level(g))
 
     def bitrate_can(self) -> float | None:
         """bit/s pelos registos do TWAI (modo SJA1000): tq = 2·(BRP+1)/APB, bit = (3 + TSEG1 + TSEG2)·tq."""
@@ -369,14 +492,17 @@ class GpioTracker:
         base, n = FUNC_OUT_SEL.get(s.familia, FUNC_OUT_SEL["esp32"])
         if base <= offset < base + 4 * n and offset % 4 == 0:
             g = (offset - base) // 4
-            antes = s.level(g)
+            antes, tinha = s.valor(g), g in self._pinos_pwm()
             sel = value & 0x1FF
+            (s.invertidos.add if value & 0x200 else s.invertidos.discard)(g)
             if sel == SINAL_GPIO:
                 s.sinal.pop(g, None)
             else:
                 s.sinal[g] = sel
-            if s.level(g) != antes and self.on_change and s.is_output(g):
-                self.on_change(s, g, s.level(g))
+            if tinha or g in self._pinos_pwm():
+                self._mexeu_pwm({g})
+            elif s.valor(g) != antes and s.is_output(g) or s.sem_modelo(g):
+                self._avisar(g)
             return
         before = (s.out, s.out1, s.enable, s.enable1)
         if offset == GPIO_OUT:
@@ -411,10 +537,10 @@ class GpioTracker:
             changed1 = (before[1] ^ s.out1) | (before[3] ^ s.enable1)
             for g in range(32):
                 if changed >> g & 1:
-                    self.on_change(s, g, s.level(g))
+                    self._avisar(g)
             for g in range(22):
                 if changed1 >> g & 1:
-                    self.on_change(s, 32 + g, s.level(32 + g))
+                    self._avisar(32 + g)
 
 
 # ---------------------------------------------------------------------------
@@ -554,6 +680,8 @@ class QemuRunner:
         self.usb = familia == "esp32s3" and tem_usbjtag(self.qemu)
         self.usb_socket = os.path.join(self._tmp, "usb.sock")
         self._usb_sock: socket.socket | None = None
+        self._lock_linhas = threading.Lock()
+        self._linhas = {False: deque(maxlen=40), True: deque(maxlen=40)}  # à espera da cópia na outra porta (USB ou não)
         self._sock: socket.socket | None = None
         self.qmp_socket = os.path.join(self._tmp, "qmp.sock")
         self._qmp: Qmp | None = None
@@ -654,6 +782,7 @@ class QemuRunner:
                 if self.can and self.can_inicial:
                     self.set_can(**self.can_inicial)
             self.passos = bool(self.passo_s) and self._qom_existe(RELOGIO)
+            self.tracker.por_passos = self.passos
             if self.passos:
                 # Fica parado: quem corre o firmware é avancar(), um passo de cada vez.
                 self._qmp.cmd("qom-set", path=RELOGIO, property="passo-ns", value=max(1000, round(self.passo_s * 1e9)))
@@ -808,6 +937,7 @@ class QemuRunner:
         if self._qmp is not None:
             self.em_reset = False
             self._qmp.cmd("system_reset")
+            self.tracker.reiniciar()
             if not self.passos:  # no modo por passos é o próximo avancar() que o põe a correr
                 self._qmp.cmd("cont")
 
@@ -841,6 +971,13 @@ class QemuRunner:
         with self._cond_passo:
             self._cond_passo.wait_for(lambda: self.paragens >= alvo or not self.running(), timeout)
             ok = self.paragens >= alvo
+        if "RESET" in self._qmp.eventos:
+            self._qmp.esquecer_evento("RESET")
+            # O firmware reiniciou o chip: no modelo do S3 os registos voltam a zero; no do ESP32 clássico
+            # ficam (como no chip, em que o esp_restart só reinicia os núcleos).
+            if self.tracker.state.familia == "esp32s3":
+                self.tracker.reiniciar()
+        self.tracker.tempo(self.t_virtual)
         t3 = time.perf_counter()
         # Onde vai o tempo de cada passo (`pcbsim simular --perfil`).
         pf["cont"] += t1 - t0
@@ -881,9 +1018,22 @@ class QemuRunner:
             buf += chunk
             while b"\n" in buf:
                 line, buf = buf.split(b"\n", 1)
-                self.on_serial(line.decode("utf-8", "replace").rstrip("\r"))
+                self._linha(sock is self._usb_sock, line)
         if buf:
-            self.on_serial(buf.decode("utf-8", "replace").rstrip("\r"))
+            self._linha(sock is self._usb_sock, buf)
+
+    def _linha(self, usb: bool, dados: bytes) -> None:
+        """Uma linha da porta série. No S3 a ROM e o `abort` escrevem na UART0 e no USB: a segunda cópia não se mostra."""
+        texto = dados.decode("utf-8", "replace").rstrip("\r")
+        if self.usb and texto.strip():
+            with self._lock_linhas:
+                outra, minha = self._linhas[not usb], self._linhas[usb]
+                if texto in outra:
+                    while outra.popleft() != texto:  # as anteriores já não vão aparecer deste lado
+                        pass
+                    return
+                minha.append(texto)
+        self.on_serial(texto)
 
     def send_serial(self, data: bytes) -> None:
         if self._sock:
@@ -896,6 +1046,8 @@ class QemuRunner:
                 self.escritas_mmio += 1
                 if line.endswith("'esp32.gpio'\n"):  # filtro rápido antes da regex
                     self.tracker.feed_line(line)
+                elif line.endswith("ledc'\n"):  # o do patch (pcbsim_ledc.c) ou o do QEMU oficial
+                    self.tracker.feed_ledc(line, self.t_virtual if self.passos else self.elapsed())
                 elif line.endswith("twai'\n"):
                     self.tracker.feed_twai(line)
             elif line.startswith("pcbsim-passo "):

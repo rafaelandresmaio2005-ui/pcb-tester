@@ -5,6 +5,11 @@
 # v_max_entrada_v: máximo absoluto da entrada, por peça ({expressão do valor/MPN = V}),
 # porque cada ficha junta peças de fabricantes diferentes. Uma peça da ficha sem número
 # aqui não tem a entrada verificada.
+# O papel `massa` é preciso para regular: sem ele ligado à massa, o regulador não dá tensão.
+# O papel `enable`, com en_liga_v (liga de certeza acima disto) e en_desliga_v (desliga de
+# certeza abaixo disto): sem en_liga_v, a peça está sempre ligada. en_solto diz o que faz o
+# EN por ligar: 1 = ligado (pull-up interno), 0 = desligado (pull-down interno); sem número,
+# a datasheet não o diz e o pcbsim supõe-o ligado, com um aviso.
 
 [[peca]]
 id = "AMS1117-3.3"
@@ -12,7 +17,7 @@ tipo = "regulador"
 descricao = "LDO 3,3 V / 1 A"
 prioridade = 100
 reconhecer.valor = ["AMS1117-3\\.?3", "LM1117.*3\\.?3", "LD1117.*33", "AZ1117.*3\\.?3"]
-pinos = { entrada = ["VI", "VIN", "IN", "3"], saida = ["VO", "VOUT", "OUT", "2"], massa = ["GND", "ADJ", "1"] }
+pinos = { entrada = ["VI", "VIN", "IN", "3"], saida = ["VO", "VOUT", "OUT", "2"], massa = ["GND", "ADJ", "ADJ/GND", "1"] }
 # Entrada máx.: AMS1117 15 V (datasheet AMS, "Absolute Maximum Ratings"); LM1117 20 V
 # (TI SNOS412, 7.1); LD1117 15 V (ST, tabela 1).
 eletrico = { vout_v = 3.3, dropout_v = 1.1, dropout_min_v = 1.0, i_max_a = 1.0, iq_a = 0.005, v_max_entrada_v = { "AMS1117" = 15.0, "LM1117" = 20.0, "LD1117" = 15.0 } }
@@ -23,29 +28,58 @@ tipo = "regulador"
 descricao = "LDO 3,3 V / 600 mA"
 prioridade = 100
 reconhecer.valor = ["AP2112.*3\\.?3", "XC6220.*33", "ME6211.*33", "RT9013.*33", "HT7333", "MCP1700.*33"]
-pinos = { entrada = ["VIN", "IN", "VI"], saida = ["VOUT", "OUT", "VO"], massa = ["GND"] }
+pinos = { entrada = ["VIN", "IN", "VI"], saida = ["VOUT", "OUT", "VO"], massa = ["GND"], enable = ["EN", "CE"] }
+# EN: AP2112 liga acima de 1,5 V, desliga abaixo de 0,4 V, pull-down interno de 3 MΩ (datasheet
+# Diodes AP2112, características elétricas); XC6220 1,2 V / 0,4 V, com pull-down só nas séries C e
+# D (Torex XC6220, características elétricas); ME6211 1,0 V / 0,5 V (Microne ME6211); RT9013
+# 1,6 V / 0,6 V (Richtek DS9013-10). O HT7333 e o MCP1700 não têm EN.
 # Entrada máx.: AP2112 6,5 V (datasheet Diodes AP2112, p. 3, "Absolute Maximum Ratings").
-eletrico = { vout_v = 3.3, dropout_v = 0.4, dropout_min_v = 0.05, i_max_a = 0.6, iq_a = 0.00006, v_max_entrada_v = { "AP2112" = 6.5 } }
+[peca.eletrico]
+vout_v = 3.3
+dropout_v = 0.4
+dropout_min_v = 0.05
+i_max_a = 0.6
+iq_a = 0.00006
+en_liga_v = { "AP2112" = 1.5, "XC6220" = 1.2, "ME6211" = 1.0, "RT9013" = 1.6 }
+en_desliga_v = { "AP2112" = 0.4, "XC6220" = 0.4, "ME6211" = 0.5, "RT9013" = 0.6 }
+en_solto = { "AP2112" = 0, "XC6220[CD]" = 0 }
+v_max_entrada_v = { "AP2112" = 6.5 }
 
 [[peca]]
 id = "AMS1117-5.0"
 tipo = "regulador"
 descricao = "LDO 5 V / 1 A"
 prioridade = 100
-reconhecer.valor = ["AMS1117-5", "LM7805", "L7805", "78M05"]
-pinos = { entrada = ["VI", "VIN", "IN"], saida = ["VO", "VOUT", "OUT"], massa = ["GND"] }
-# Entrada máx.: AMS1117 15 V (datasheet AMS); L7805 35 V (ST L78, "Absolute maximum ratings").
-eletrico = { vout_v = 5.0, dropout_v = 1.3, dropout_min_v = 1.1, i_max_a = 1.0, iq_a = 0.005, v_max_entrada_v = { "AMS1117" = 15.0, "L7805" = 35.0 } }
+reconhecer.valor = ["AMS1117-5", "LM1117.*5\\.?0", "LD1117.*50", "LM7805", "L7805", "78M05"]
+pinos = { entrada = ["VI", "VIN", "IN", "3"], saida = ["VO", "VOUT", "OUT", "2"], massa = ["GND", "ADJ", "ADJ/GND", "1"] }
+# Entrada máx.: AMS1117 15 V (datasheet AMS); LM1117 20 V (TI SNOS412, 7.1); L7805 35 V (ST L78,
+# "Absolute maximum ratings").
+eletrico = { vout_v = 5.0, dropout_v = 1.3, dropout_min_v = 1.1, i_max_a = 1.0, iq_a = 0.005, v_max_entrada_v = { "AMS1117" = 15.0, "LM1117" = 20.0, "L7805" = 35.0 } }
 
 [[peca]]
 id = "TPS62933"
 tipo = "regulador"
-descricao = "Buck síncrono 3,8-30 V / 3 A (saída pelo divisor do FB; aqui 3,3 V pela bobine)"
+descricao = "Buck síncrono 3,8-30 V / 3 A (saída pelo divisor do FB)"
 prioridade = 100
 reconhecer.valor = ["TPS6293[3-8]"]
-pinos = { entrada = ["VIN"], saida = ["SW"], massa = ["GND"] }
+pinos = { entrada = ["VIN"], saida = ["SW"], massa = ["GND"], enable = ["EN"], fb = ["FB"] }
+# FB: 0,8 V (TI SLUSEA4, 8.5, VFB a 25 °C); a saída é VREF * (1 + RFBT / RFBB), com as resistências da
+# placa. O `vout_v` só serve quando o divisor tem uma peça que não se simula e a net não diz a tensão.
+# EN: liga acima de 1,28 V, desliga abaixo de 1,1 V, com um pull-up interno de 0,7 µA que o deixa
+# ligado quando está solto (TI SLUSEA4, 8.5 e 9.3.3).
 # Entrada máx.: TPS62933 32 V (TI SLUSEA4, 8.1; recomendado 3,8-30 V em 8.3).
-eletrico = { vout_v = 3.3, dropout_v = 0.5, dropout_min_v = 0.1, i_max_a = 3.0, iq_a = 0.000012, eficiencia = 0.88, v_max_entrada_v = { "TPS62933" = 32.0 } }
+[peca.eletrico]
+vref_v = 0.8
+vout_v = 3.3
+dropout_v = 0.5
+dropout_min_v = 0.1
+i_max_a = 3.0
+iq_a = 0.000012
+eficiencia = 0.88
+en_liga_v = { "TPS62933" = 1.28 }
+en_desliga_v = { "TPS62933" = 1.1 }
+en_solto = { "TPS62933" = 1 }
+v_max_entrada_v = { "TPS62933" = 32.0 }
 
 [[peca]]
 id = "L7805"

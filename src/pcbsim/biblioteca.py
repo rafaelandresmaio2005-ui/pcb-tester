@@ -10,10 +10,12 @@ from __future__ import annotations
 import os
 import re
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from importlib import resources
 from pathlib import Path
 
+from . import nomes
 from .netlist import Component, Netlist, Pin
 
 USER_DIR = Path.home() / ".pcbsim" / "biblioteca"  # sem PCBSIM_CASA; ver dir_utilizador()
@@ -22,6 +24,18 @@ TIPOS = ("resistencia", "condensador", "bobine", "fusivel", "led", "diodo", "npn
          "regulador", "mcu", "conector", "botao", "interruptor", "protecao", "ci", "buffer", "cristal", "mecanico", "jumper",
          "temporizador", "ampop", "comparador", "logica")
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
+DE_FABRICA = "pcbsim/biblioteca/"  # origem das fichas que vêm com o pcbsim
+# Ligações de cada tipo de peça simples: com mais pinos do que isto, é outra coisa (`Peca._serve`).
+TERMINAIS = {"resistencia": 2, "condensador": 2, "bobine": 2, "fusivel": 2, "led": 2, "diodo": 2,
+             "npn": 3, "pnp": 3, "nmos": 3, "pmos": 3}
+# Papéis sem os quais a peça não entra no circuito, com o nome deles para as mensagens.
+PAPEIS = {
+    "led": {"anodo": "ânodo", "catodo": "cátodo"}, "diodo": {"anodo": "ânodo", "catodo": "cátodo"},
+    "npn": {"c": "coletor", "b": "base", "e": "emissor"}, "pnp": {"c": "coletor", "b": "base", "e": "emissor"},
+    "nmos": {"d": "dreno", "g": "porta", "s": "fonte"}, "pmos": {"d": "dreno", "g": "porta", "s": "fonte"},
+    "opto": {"anodo": "ânodo", "catodo": "cátodo", "coletor": "coletor", "emissor": "emissor"},
+    "rele": {"bobina_a": "bobina", "bobina_b": "bobina"}, "regulador": {"entrada": "entrada", "saida": "saída"},
+}
 # Papéis de que o modelo comportamental do pcbsim precisa (netlist_spice.comportamental):
 # em `pinos` ou, nas peças com várias unidades, em cada unidade.
 PAPEIS_MODELO = {
@@ -60,7 +74,7 @@ class Peca:
 
     def pontua(self, comp: Component) -> int:
         """0 se não for esta peça; senão, a prioridade (mais alto ganha)."""
-        r = self._re
+        r, de_fabrica = self._re, self.origem.startswith(DE_FABRICA)
         if "ref" in r and not any(p.search(comp.ref) for p in r["ref"]):
             return 0
         textos = {
@@ -68,12 +82,34 @@ class Peca:
             "lib": [comp.lib_id],
             "footprint": [comp.footprint],
         }
+        if any(p.search(t) for p in r.get("nao_valor", []) for t in textos["valor"] if t):
+            return 0
+        if de_fabrica and self.tipo != "conector" and e_conector(comp):
+            textos["valor"] = []  # "TS- ACUMULADOR", "ESP32_PROG": o que lá se liga, não o que a peça é
         hit = any(p.search(t) for k in ("valor", "lib", "footprint") for p in r.get(k, []) for t in textos[k] if t)
         if not hit and any(k in r for k in ("valor", "lib", "footprint")):
             return 0
         if not hit and "ref" not in r:
             return 0
+        if de_fabrica and not self._serve(comp):
+            return 0
         return self.prioridade + (1 if hit else 0)
+
+    def _serve(self, comp: Component) -> bool:
+        """Uma peça com mais pinos do que o tipo da ficha tem (um WS2812B com o símbolo na biblioteca LED, uma
+        ponte retificadora, dois transístores num SOT-363, um potenciómetro) só é a da ficha se os papéis se
+        encontrarem pelo nome dos pinos, como num MOSFET com três pinos S. Pelos números, saía outra ligação."""
+        n = TERMINAIS.get(self.tipo)
+        if n is None or len(comp.pins) <= n or self.unidades:
+            return True
+        numeros = [int(x) for nomes in self.pinos.values() for x in nomes if x.isdigit()]
+        if numeros and max(numeros) > n:  # a ficha já é de um encapsulamento com mais pinos
+            return True
+        for nomes in self.pinos.values():
+            ha = [p for p in comp.pins.values() if any(p.name.upper() == x.upper() for x in nomes if not x.isdigit())]
+            if not ha or n == 2 and len(ha) > 1:  # dois ânodos são dois díodos
+                return False
+        return True
 
 
 @dataclass
@@ -93,6 +129,33 @@ class Reconhecido:
         mapas = self.peca.unidades or [self.peca.pinos]
         return [{papel: resolve_pin(self.comp, nomes) for papel, nomes in m.items()} for m in mapas]
 
+    def terminais(self) -> tuple[Pin, Pin] | None:
+        """Os dois lados de uma peça de dois terminais (resistência, bobine, fusível): os papéis `a` e `b`
+        da ficha (os pinos 1 e 4 de um shunt de quatro) ou, sem eles, os dois únicos pinos."""
+        a, b = self.pino("a"), self.pino("b")
+        if a is None or b is None or a is b:
+            if len(self.comp.pins) != 2:
+                return None
+            a, b = self.comp.pins.values()
+        return a, b
+
+    def contactos(self) -> list[tuple[str, Pin, Pin]]:
+        """Os contactos de um relé: (lado, comum, pino), com o lado "no" ou "nc" ("no2" e "nc2" no segundo polo)."""
+        out = []
+        for polo in ("", "2"):
+            com = self.pino("com" + polo)
+            out += [(lado + polo, com, p) for lado in ("no", "nc")
+                    if com is not None and (p := self.pino(lado + polo)) is not None and p is not com]
+        return out
+
+    def em_falta(self) -> list[str]:
+        """Os papéis de que o modelo precisa e que não se encontram nos pinos da peça."""
+        papeis = PAPEIS.get(self.tipo) or {x: x for x in PAPEIS_MODELO.get(self.tipo, ())}
+        comuns = self.peca.pinos
+        falta = [nome for u in self.peca.unidades or [comuns] for papel, nome in papeis.items()
+                 if resolve_pin(self.comp, u.get(papel) or comuns.get(papel, [])) is None]
+        return list(dict.fromkeys(falta))
+
     def limite(self, chave: str) -> float | None:
         """Um máximo do `eletrico` da ficha para esta peça (ex.: `v_max_entrada_v`).
 
@@ -110,9 +173,27 @@ class Reconhecido:
         return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
+def e_conector(comp: Component) -> bool:
+    """Pelo símbolo: das bibliotecas de conectores do KiCad ou um `Conn_...` copiado para outra."""
+    return bool(re.match(r"conn(ector)?[\w-]*:", comp.lib_id, re.I) or re.search(r":Conn_", comp.lib_id, re.I))
+
+
 def textos_valor(comp: Component) -> list[str]:
     """O valor e os campos com o número da peça (MPN, LCSC...), onde se reconhece a peça."""
     return [comp.value, *(v for k, v in comp.fields.items() if re.search(r"mpn|part|manufacturer_part|lcsc|pn$", k, re.I))]
+
+
+TENSOES_BOBINA = (3, 5, 6, 9, 12, 24, 48)
+_BOBINA = [re.compile(x, re.I) for x in (r"(?<![\d.])0?(3|5|6|9|12|24|48)\s?V(?!AC)", r"DC\s?-?0?(3|5|6|9|12|24|48)(?!\d)", r"0(05|06|09|12|24|48)(?!\d)")]
+
+
+def tensao_da_bobina(comp: Component) -> float | None:
+    """A tensão da bobina de um relé, pelo valor ou pelo MPN: 'SRD-05VDC' -> 5, 'G5LE-1-DC12' -> 12, 'RT314024' -> 24."""
+    for padrao in _BOBINA:
+        for t in textos_valor(comp):
+            if t and (m := padrao.search(t)):
+                return float(m[1])
+    return None
 
 
 def resolve_pin(comp: Component, nomes: list[str]) -> Pin | None:
@@ -130,7 +211,9 @@ def resolve_pin(comp: Component, nomes: list[str]) -> Pin | None:
 class Biblioteca:
     def __init__(self, pecas: list[Peca]):
         self.pecas = pecas
+        self.erros: list[str] = []  # fichas do utilizador ou do projeto que não se conseguem ler (não entram)
         self._cache: dict[tuple, Reconhecido | None] = {}
+        self._reles: dict[tuple, Peca] = {}
 
     @classmethod
     def carregar(cls, projeto: str | Path | list | tuple | None = None, extras: list[dict] | None = None,
@@ -147,19 +230,26 @@ class Biblioteca:
             if all(d.resolve() != x.resolve() for x, _ in dirs):
                 dirs.append((d, 20))
         dirs.append((dir_utilizador(), 10))
+        erros: list[str] = []
         for d, bonus in dirs:
             if d.is_dir():
                 for f in sorted(d.glob("*.toml")):
                     # Fichas do projeto e do utilizador ganham às do pcbsim com a mesma força.
-                    pecas += _load_file(f.read_bytes(), str(f), bonus=bonus)
+                    try:
+                        pecas += _load_file(f.read_bytes(), str(f), bonus=bonus)
+                    except Exception as e:  # noqa: BLE001 — uma ficha estragada não pode fechar todos os projetos
+                        erros.append(f"{f}: {type(e).__name__}: {e}")
         pkg = resources.files("pcbsim").joinpath("biblioteca")
         for f in sorted(pkg.iterdir(), key=lambda p: p.name):
             if f.name.endswith(".toml"):
                 pecas += _load_file(f.read_bytes(), f"pcbsim/biblioteca/{f.name}")
-        return cls(pecas)
+        bib = cls(pecas)
+        bib.erros = erros
+        return bib
 
     def identificar(self, comp: Component) -> Reconhecido | None:
-        key = (comp.ref, comp.value, comp.lib_id, comp.footprint)
+        # Com os campos (o MPN) e o número de pinos: a biblioteca serve para mais do que uma placa.
+        key = (comp.ref, comp.value, comp.lib_id, comp.footprint, len(comp.pins), *comp.fields.values())
         if key not in self._cache:
             best, score = None, 0
             for p in self.pecas:
@@ -168,7 +258,26 @@ class Biblioteca:
                     best, score = p, s
             self._cache[key] = Reconhecido(comp, best) if best else None
         hit = self._cache[key]
-        return Reconhecido(comp, hit.peca) if hit else None
+        if hit is None:
+            return None
+        peca = hit.peca
+        if peca.tipo == "rele" and "v_bobina_v" not in peca.eletrico:
+            peca = self._com_a_bobina(peca, comp)
+        return Reconhecido(comp, peca)
+
+    def _com_a_bobina(self, peca: Peca, comp: Component) -> Peca:
+        """Ficha genérica de um relé: a tensão da bobina vem do valor («G5LE-1-DC12») ou, se ele não a diz, da
+        alimentação a que a bobina está ligada; a resistência, da potência típica (`p_bobina_w`)."""
+        nets = tuple(p.net for x in ("bobina_a", "bobina_b") if (p := resolve_pin(comp, peca.pinos.get(x, []))) is not None)
+        chave = (peca.id, peca.origem, *textos_valor(comp), nets)
+        if chave not in self._reles:
+            v = tensao_da_bobina(comp)
+            alim = next((t for n in nets if (t := nomes.tensao(n))), None)
+            nominal = v or max((x for x in TENSOES_BOBINA if x <= 1.05 * (alim or 5.0)), default=TENSOES_BOBINA[0])
+            self._reles[chave] = replace(peca, eletrico={
+                **peca.eletrico, "v_bobina_v": float(nominal), "r_bobina_ohm": round(nominal**2 / peca.eletrico.get("p_bobina_w", 0.36), 1),
+                "bobina_suposta": v is None})
+        return self._reles[chave]
 
     def tipo(self, comp: Component) -> str | None:
         r = self.identificar(comp)
@@ -253,28 +362,59 @@ def _natural(ref: str):
 
 # --- valores --------------------------------------------------------------------
 
-_SI = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "m": 1e-3, "k": 1e3, "K": 1e3, "M": 1e6, "G": 1e9, "R": 1.0, "r": 1.0}
+_SI = {"f": 1e-15, "p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "m": 1e-3, "k": 1e3, "K": 1e3, "M": 1e6, "meg": 1e6, "G": 1e9}
+# Os prefixos que fazem sentido em cada grandeza, e as formas de escrever a unidade.
+_PREFIXOS = {"R": "uµμmkKMG", "F": "fpnuµμmPNU", "H": "pnuµμmPNU", "V": "uµμmkK", "A": "pnuµμmkK"}
+_UNIDADES = {"R": "RrΩΩ", "F": "Ff", "H": "Hh", "V": "Vv", "A": "Aa"}
+_ENCAPSULAMENTOS = {"0201", "0402", "0603", "0805", "1206", "1210", "1812", "2010", "2512"}
+# Número, prefixo e unidade; o prefixo (ou o R e o V) pode fazer de vírgula: 4k7, 0R01, 3V3.
+_RE_VALOR = {u: re.compile(
+    rf"(?<![\w.+\-])(?P<n>\d+(?:\.\d+)?|\.\d+)(?:\s?(?:(?P<mult>[Mm][Ee][Gg]|[{_PREFIXOS[u]}])(?P<u1>[{un}])?(?P<frac>\d+)?\s?(?P<u3>[{un}])?"
+    rf"|(?P<u2>[{un}]){'(?P<f2>[0-9]+)?' if u in 'RV' else '(?P<f2>(?!))?'})(?=$|[\s/();,_±\-])|(?=$|[\s/(]))") for u, un in _UNIDADES.items()}
 
 
-def valor_si(texto: str) -> float | None:
-    """'10k/R0603' -> 10000, '2K2' -> 2200, '4.7k' -> 4700, '330R' -> 330, '0R' -> 0, '22uF' -> 2.2e-5."""
+@lru_cache(maxsize=8192)
+def valor_si(texto: str, unidade: str = "") -> float | None:
+    """'10k/R0603' -> 10000, '2K2' -> 2200, '4.7k' -> 4700, '330R' -> 330, 'R010' e '10mR' -> 0.01,
+    '100nF 50V X7R' -> 1e-7, '3V3' -> 3.3; None se não se consegue ler.
+
+    `unidade`: "R", "F", "H", "V" ou "A"; sem ela, a primeira que servir. Só uma resistência ou uma tensão se
+    lê sem prefixo nem unidade: um condensador de "100" tanto pode ser de 100 pF como o código de 10 pF."""
     if not texto:
         return None
-    t = texto.strip().split("/")[0].split("(")[0].strip().replace(",", ".").replace("Ω", "").replace("ohm", "")
-    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([pnuµmkKMGRr]?)(\d*)\s*[FHAVfha]?", t)
-    if not m and " " in t:
-        # '330k 1%', '100nF 50V X7R', '2k 100W TO-247': o valor é a primeira palavra
-        m = re.fullmatch(r"(\d+(?:\.\d+)?)([pnuµmkKMGRr]?)(\d*)[FHAVfha]?", t.split()[0])
-    if not m:
-        return None
-    num, mult, frac = m.groups()
-    v = float(num + ("." + frac if frac and "." not in num else ""))
-    return v * _SI.get(mult, 1.0)
+    if not unidade:
+        return next((v for u in "RFHVA" if (v := valor_si(texto, u)) is not None), None)
+    t = re.sub(r"(?<=\d),(?=\d)", ".", texto.strip())
+    if unidade == "R":
+        t = re.sub(r"(?i)ohms?", "Ω", t)
+    simples = None
+    for m in _RE_VALOR[unidade].finditer(t):
+        n, mult, frac = m["n"], m["mult"], m["frac"] or m["f2"]
+        if frac and "." in n:
+            continue
+        v = float(f"{n}.{frac}" if frac else n)
+        if mult is None and not m["u2"]:
+            simples = v if m.start() == 0 else simples
+            continue
+        # "1N4148" não é 1,4 nF, nem "5u" uma resistência: aqui o prefixo só conta com a unidade escrita.
+        if mult and mult in ("uµμ" if unidade == "R" else "PNU") and not (m["u1"] or m["u3"]):
+            continue
+        return v * _SI[mult if mult in _SI else mult.lower()] if mult else v
+    if simples is None and unidade == "R" and (m := re.match(r"R(\d{2,4})(?=$|[\s/();,_±\-])", t)) and m[1] not in _ENCAPSULAMENTOS:
+        return float("0." + m[1])
+    return simples if unidade in ("R", "V") else None
 
 
 def nao_montado(comp: Component) -> bool:
     """DNP ou valor 'NA(...)' (convenção da Olimex)."""
     return comp.fields.get("dnp") == "yes" or bool(re.match(r"^(NA|DNP|NC)(\(|$)", comp.value or "", re.I))
+
+
+def so_montadas(nl: Netlist) -> Netlist:
+    """A netlist sem as peças por montar: na placa ficam só os pads, que não ligam nada."""
+    if not any(nao_montado(c) for c in nl.components.values()):
+        return nl
+    return Netlist({r: c for r, c in nl.components.items() if not nao_montado(c)}, nl.source)
 
 
 _DEFAULT: Biblioteca | None = None

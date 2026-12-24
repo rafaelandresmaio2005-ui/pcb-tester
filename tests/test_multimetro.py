@@ -81,6 +81,23 @@ def test_mcp_medir(tmp_path):
     assert "330" in r["result"]["content"][0]["text"]
 
 
+def test_mcp_medir_com_interruptores():
+    """`fechados` e `abertos` valem nos modos com e sem energia, e os nomes que não existem são recusados."""
+    def medir(**k):
+        r = servidor_mcp.tratar({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "medir", "arguments": {"projeto": str(EX / "sem-mcu" / "sem-mcu.pcb_sim"), **k}}})["result"]
+        return r["isError"], r["content"][0]["text"]
+
+    assert "· apita" in medir(modo="continuidade", vermelha="SW1.1", preta="SW1.2", fechados=["SW1"])[1]
+    assert "não apita" in medir(modo="continuidade", vermelha="SW1.1", preta="SW1.2", abertos=["SW1"])[1]
+    aberto, fechado = (medir(modo="v", vermelha="SW1.1", preta="SW1.2", **{k: ["SW1"]})[1] for k in ("abertos", "fechados"))
+    assert aberto != fechado
+    erro, texto = medir(modo="v", vermelha="+5V", fechados=["SW9"])
+    assert erro and "não há nenhum SW9 na placa (há: SW1, SW2)" in texto
+    erro, texto = medir(modo="v", vermelha="+5V", fechados="SW1")
+    assert erro and "listas de referências" in texto
+
+
 def test_janela_medir():
     _, amb = _amb_pot(EX / "blink" / "blink.pcb_sim")
     sim = Simulacao(amb, Path("/nao/existe.bin"), qemu="/bin/true")

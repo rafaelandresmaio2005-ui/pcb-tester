@@ -24,9 +24,10 @@ import math
 import re
 from dataclasses import dataclass, field
 
-from .biblioteca import valor_si
-from .board import GROUND_NETS, Aviso, Mcu, Periferico, _gpio_on_net, _is_resistor
+from .biblioteca import so_montadas, valor_si
+from .board import Aviso, Mcu, Periferico, _gpio_on_net, _is_resistor
 from .netlist import Netlist
+from .nomes import e_massa
 
 R_ENTRADA_AMC = 250e3  # impedância de entrada do AMC131M03 com f_MOD = 4,096 MHz (SBAS994)
 
@@ -47,11 +48,11 @@ def _resolve_divisor(nl: Netlist, fonte: str, ref: str, no: str, r_carga: float)
             if not _is_resistor(comp):
                 continue
             outro = next((p for p in comp.pins.values() if p.number != pin.number), None)
-            r = valor_si(comp.value) or 0.0
+            r = valor_si(comp.value, "R") or 0.0
             if outro is None or not outro.net or r <= 0:
                 continue
             ramos[comp.ref] = (n, outro.net, r)
-            if outro.net not in vistos and outro.net not in (fonte, ref) and not GROUND_NETS.match(outro.net.lstrip("/")):
+            if outro.net not in vistos and outro.net not in (fonte, ref) and not e_massa(outro.net):
                 vistos.add(outro.net)
                 fila.append(outro.net)
     idx = {n: i for i, n in enumerate(nos)}
@@ -112,6 +113,7 @@ def adc_isolados(nl: Netlist, mcu: Mcu | None, bib) -> list[Periferico]:
     """AMC131M03 na placa (só o ESP32-S3 os tem no QEMU do pcbsim)."""
     if mcu is None or mcu.familia != "esp32s3":
         return []
+    nl = so_montadas(nl)
     out = []
     for comp in sorted(nl.components.values(), key=lambda c: c.ref):
         if not re.search(r"AMC131M0[23]", f"{comp.value} {comp.lib_id}", re.I):
@@ -171,7 +173,7 @@ def resistencia_entre(nl: Netlist, a: str, b: str, fusiveis_ok: bool = True) -> 
             outro = next((p for p in comp.pins.values() if p.net and p.net != n), None)
             if outro is None or outro.net in vistos:
                 continue
-            rr = (valor_si(comp.value) or 0.0) if _is_resistor(comp) else 0.0
+            rr = (valor_si(comp.value, "R") or 0.0) if _is_resistor(comp) else 0.0
             pilha.append((outro.net, r + rr, refs + [comp.ref], vistos | {outro.net}))
     return melhor
 
@@ -305,11 +307,17 @@ def periferico_pre_carga(eid: str, conector: str, par: dict, det: dict, nl: Netl
     return Periferico("pre_carga", eid, -1, "", "", det, local="externo", conector=conector)
 
 
-def periferico_can(eid: str, conector: str, par: dict, det: dict) -> Periferico:
+def periferico_can(eid: str, conector: str, par: dict, det: dict, amb) -> Periferico:
     per = par.get("periodicos", det.get("periodicos", []))
     if isinstance(per, str):
         per = [x for x in per.split(";") if x]
-    det["periodicos"] = [str(x) for x in per]
+    per = [str(x).strip() for x in per] if isinstance(per, list) else [str(per)]
+    mal = [x for x in per if not valida_frame(x, True)]
+    if mal:  # o QEMU recusava-as e a simulação não arrancava
+        amb.avisos.append(Aviso("erro", f"{eid}: mensagens CAN mal escritas, que não se enviam: {', '.join(mal)}. Esperava "
+                                "ID#dados@ms em hexadecimal, com o período em ms (ex.: \"100#01@50\"; um ID de 29 bits leva um x antes).",
+                                [], "config"))
+    det["periodicos"] = [x for x in per if x not in mal]
     if par.get("descodificar"):
         det["descodificar"] = dict(par["descodificar"])
     return Periferico("can", eid, -1, "", "", det, local="externo", conector=conector)
@@ -319,5 +327,12 @@ _FRAME = re.compile(r"^(x?[0-9A-Fa-f]{1,8})#([0-9A-Fa-f]{0,16})(?:@(\d+))?$")
 
 
 def valida_frame(txt: str, periodo: bool) -> bool:
+    """`ID#dados` (com "@ms" se `periodo`): o que o nó do QEMU (pcbsim_can.c) aceita. O ID é de 11 bits,
+    ou de 29 com um "x" antes."""
     m = _FRAME.match(txt.strip())
-    return bool(m) and len(m.group(2)) % 2 == 0 and (bool(m.group(3)) == periodo)
+    if not m or len(m.group(2)) % 2 or bool(m.group(3)) != periodo:
+        return False
+    ident = m.group(1)
+    if int(ident.lstrip("x"), 16) > (0x1FFFFFFF if ident.startswith("x") else 0x7FF):
+        return False
+    return not periodo or 0 < int(m.group(3)) <= 3_600_000

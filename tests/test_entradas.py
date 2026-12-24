@@ -94,7 +94,7 @@ def test_qemu_com_patch_le_o_nivel_no_gpio_in(tmp_path):
 def test_qemu_oficial_arranca_sem_entradas(tmp_path):
     """Com o QEMU oficial continua tudo a funcionar; só as entradas não chegam ao firmware."""
     exe = qemu.find_qemu()
-    if _qemu_com_entradas() == exe:
+    if _qemu_com_entradas() == exe or qemu.tem_relogio(exe):
         pytest.skip("o QEMU encontrado já tem o patch")
     flash = tmp_path / "vazia.bin"
     flash.write_bytes(b"\xff" * (4 * 1024 * 1024))
@@ -177,7 +177,7 @@ def test_ecra_e_sensor_no_i2c():
         d = p[ref].detalhes
         assert p[ref].tipo == tipo and not d["avaria"] and (d["sda_gpio"], d["scl_gpio"]) == (21, 22)
     assert p["OLED1"].detalhes["endereco"] == 0x3C and p["SHT1"].detalhes["temperatura_c"] == 24.5
-    assert sum("pull-up" in a.mensagem for a in amb.avisos) == 2  # um por linha, não por módulo
+    assert sum("não tem pull-up na placa" in a.mensagem for a in amb.avisos) == 2  # um por linha, não por módulo
     sim = Simulacao(amb, Path("/nao/existe.bin"), qemu="/bin/true")
     r = _RunnerAdc()
     r.i2c, r.pedidos = True, []

@@ -43,3 +43,32 @@ def test_esp_idf(tmp_path):
     assert r.direcao(3) is None  # estava num comentário
     assert any("pinos[i]" in e for e, _, _ in r.nao_resolvidos)
     assert "GPIO16 [saida]" in r.texto()
+
+
+def _escreve(pasta, **ficheiros):
+    for nome, texto in ficheiros.items():
+        (pasta / f"{nome}.cpp").write_text(texto)
+
+
+def test_o_mesmo_nome_em_dois_ficheiros(tmp_path):
+    _escreve(tmp_path, a="static const int PINO = 4;\nvoid a() { pinMode(PINO, OUTPUT); }\n",
+             b="static const int PINO = 15;\nvoid b() { pinMode(PINO, INPUT); }\n", c="void c() { digitalWrite(PINO, 1); }\n")
+    r = pinos_firmware.analisar(tmp_path)
+    assert r.direcao(4) == "saida" and r.direcao(15) == "entrada"
+    assert [e for e, _, _ in r.nao_resolvidos] == ["digitalWrite(PINO, 1) → PINO"]
+
+
+def test_pinos_de_outro_chip_num_if(tmp_path):
+    _escreve(tmp_path, a="#if CONFIG_IDF_TARGET_ESP32S3\n#define LED 48\n#elif defined(CONFIG_IDF_TARGET_ESP32)\n#define LED 2\n#else\n"
+             "#define LED 7\n#endif\n#ifndef CONFIG_IDF_TARGET_ESP32S3\nvoid x() { pinMode(13, OUTPUT); }\n#endif\n"
+             "#ifdef VERSAO_B\n#define BUZ 4\n#else\n#define BUZ 5\n#endif\nvoid setup() { pinMode(LED, OUTPUT); pinMode(BUZ, OUTPUT); }\n")
+    assert set(pinos_firmware.analisar(tmp_path, "esp32s3").por_gpio()) == {48}
+    r = pinos_firmware.analisar(tmp_path, "esp32")
+    assert set(r.por_gpio()) == {2, 13} and any("BUZ" in e for e, _, _ in r.nao_resolvidos)  # VERSAO_B não se sabe: não se adivinha
+
+
+def test_ler_a_propria_saida_nao_e_conflito(tmp_path):
+    _escreve(tmp_path, a="void setup() { pinMode(2, OUTPUT); pinMode(4, OUTPUT); pinMode(4, INPUT); }\n"
+             "void loop() { digitalWrite(2, !digitalRead(2)); }\n")
+    r = pinos_firmware.analisar(tmp_path)
+    assert r.direcao(2) == "saida" and r.direcao(4) == "conflito"

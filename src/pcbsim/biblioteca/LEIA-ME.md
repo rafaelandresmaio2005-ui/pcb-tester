@@ -6,13 +6,21 @@ Cada ficheiro `.toml` tem uma ou mais `[[peca]]`. Uma peça diz:
 - `reconhecer`: como a encontrar num esquemático. Listas de expressões regulares
   para `valor` (valor e campos como MPN), `lib` (símbolo), `footprint` e `ref`
   (prefixo da referência). Basta um de `valor`/`lib`/`footprint` bater; se houver
-  `ref`, também tem de bater. `prioridade` desempata (peças concretas > genéricas);
+  `ref`, também tem de bater. `nao_valor` exclui valores que batiam por engano.
+  `prioridade` desempata (peças concretas > genéricas);
 - `pinos`: o papel de cada pino, por nome ou número (o primeiro que existir ganha).
-  Peças com várias unidades (ex.: dois transístores num chip) usam `unidades`;
+  Peças com várias unidades (ex.: dois transístores num chip) usam `unidades`. Uma peça
+  com mais pinos do que o tipo tem (um WS2812B com símbolo de LED) só é a da ficha do
+  pcbsim se os papéis se encontrarem pelo **nome** dos pinos, e um conector nunca é outra
+  coisa por causa do que o valor diz (`ESP32_PROG`);
 - `eletrico`: os valores usados na simulação elétrica (SI: V, A, Ω), com os mínimos
   da datasheet para a verificação de pior caso;
 - `datasheet` (opcional): o endereço da datasheet de onde vêm os valores. Num
   comentário ao lado de cada valor, a página ou a tabela (ex.: `# p. 5, tabela 7.5`).
+
+Uma ficha estragada (TOML inválido, um número escrito como texto) não impede de abrir a
+placa: fica de fora, com um aviso na verificação. Peças marcadas no KiCad como DNP não
+entram na simulação.
 
 ### Máximos absolutos (sobretensões)
 
@@ -24,7 +32,7 @@ tabela "Absolute Maximum Ratings" da datasheet, nunca de um palpite.
 | Tipo | Campo | O que se compara |
 |---|---|---|
 | `mcu` | `v_max_alim_v` | a net do pino `alimentacao` |
-| `mcu` | `v_max_pino_v` | cada GPIO ligado diretamente a um rail |
+| `mcu` | `v_max_pino_v` | cada GPIO ligado a um rail ou que o circuito leva acima do máximo |
 | `regulador` | `v_max_entrada_v` | a net do pino `entrada` |
 | `rele` | `v_max_bobina` (fração de `v_bobina_v`, ex.: 1.3) | a bobina, com o lado que não está num rail à massa |
 
@@ -36,12 +44,42 @@ verificada:
 eletrico = { vout_v = 3.3, v_max_entrada_v = { "AMS1117" = 15.0, "LM1117" = 20.0 } }
 ```
 
+### Correntes máximas
+
+Com estes campos (um número ou uma tabela por valor/MPN, como acima), uma corrente acima
+do máximo é um **erro**, calculada pela solução DC com a placa em repouso, cada saída a 0
+e a 1, cada botão fechado e a alimentação toda ligada (`dc.avisos_correntes`). Sem
+o campo não se verifica.
+
+| Tipo | Campo |
+|---|---|
+| `led`, `diodo` | `if_max_a` |
+| `npn`, `pnp` | `ic_max_a` |
+| `nmos`, `pmos` | `id_max_a` |
+
 Uma fonte externa com tensão negativa numa net que não é negativa pelo nome (`-12V`,
 `VEE`, `NEG`) também é um erro: polaridade invertida.
 
 Os valores vêm da datasheet, não de memória. A IA lê-a com as ferramentas MCP
 `procurar_componente` e `ler_datasheet` (índice local em `~/.pcbsim/componentes`,
 ver `src/pcbsim/componentes.py`).
+
+### Campos de cada tipo que convém conhecer
+
+- **Regulador**: os papéis são `entrada`, `saida`, `massa` e, se os houver, `enable` e `fb`.
+  Sem a `massa` ligada, não dá tensão. O EN precisa de `en_liga_v` (liga acima disto) e
+  `en_desliga_v` (desliga abaixo); `en_solto` diz o que faz por ligar (1 = ligado, 0 =
+  desligado; sem número supõe-se ligado, com um aviso). Num regulador ajustável, com o papel
+  `fb` e `vref_v`, a saída vem do divisor que está na placa; o `vout_v` só serve quando o
+  divisor não se consegue calcular.
+- **Placa de desenvolvimento** (DevKit): uma ficha `mcu` com o papel `entrada` (VIN, 5V) e
+  `regulador = { vout_v = ..., dropout_v = ..., i_max_a = ... }`.
+- **Relé**: `bobina_a`, `bobina_b`, `com`, `no`, `nc` e, num relé de dois polos, `com2`,
+  `no2`, `nc2`. Sem `v_bobina_v`, a tensão vem do valor da peça ou da alimentação da bobina e
+  a resistência de `p_bobina_w`. Fecha acima de `operar` e abre abaixo de `libertar` (frações
+  da tensão nominal). A polaridade da bobina não conta.
+- **Zener**: um `diodo` com `zener = true`; a tensão lê-se do valor ou do MPN (`BZX84C3V3`,
+  `1N4733A`, `5V1`).
 
 Ordem de procura: as fichas `[[peca]]` do próprio `.pcb_sim`, a biblioteca do projeto
 (`pcbsim-biblioteca/` ao lado do `.pcb_sim` e ao lado do esquemático), a do
