@@ -64,7 +64,7 @@ class Opcoes:
     serie: bool = False
     porta: int = 0
     sem_firmware: bool = False  # --sem-firmware: não compila; os pinos do MCU põem-se à mão
-    circuito_dc: bool = False  # --circuito-dc: placa sem MCU só com a solução DC (sem o ngspice)
+    circuito_dc: bool = False  # --circuito-dc: só a solução DC (sem o ngspice)
 
     @classmethod
     def de_args(cls, args) -> Opcoes:

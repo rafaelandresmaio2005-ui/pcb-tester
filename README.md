@@ -133,6 +133,15 @@ Exemplos:
   um LED; com a libngspice o circuito anda no tempo (`pcbsim simular
   examples/pisca-555/pisca-555.pcb_sim --sem-interface --duracao 3`).
 
+## A placa inteira em SPICE com o firmware
+
+Com a libngspice (`brew install libngspice`), a placa toda corre no ngspice a par do
+firmware no QEMU, passo a passo: os pinos do MCU comandam o circuito, e o que o firmware
+lê (níveis, ADC, reset pelo EN, queda da alimentação) é a tensão que o ngspice dá no pino.
+As peças sem modelo aparecem numa mensagem ao arrancar. Ficam de fora os parasitas das
+pistas, a ondulação dos conversores comutados e os bits dos barramentos (CAN, SPI, I2C,
+UART). `--circuito-dc` volta à solução DC.
+
 ## Instalar no Mac
 
 Atalho: `./scripts/instalar-mac.sh` faz os passos abaixo. À mão, na pasta do

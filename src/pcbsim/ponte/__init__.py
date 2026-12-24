@@ -64,7 +64,7 @@ def _definir(lib: ctypes.CDLL) -> ctypes.CDLL:
         ("ponte_iniciar", [d, d, d, i], None),
         ("ponte_desativar", [], None),
         ("ponte_parar", [], None),
-        ("ponte_fonte", [cp, d], i),
+        ("ponte_fonte", [cp, d, d, d, d], i),
         ("ponte_sonda", [cp], i),
         ("ponte_lancar", [d], None),
         ("ponte_esperar", [d], i),

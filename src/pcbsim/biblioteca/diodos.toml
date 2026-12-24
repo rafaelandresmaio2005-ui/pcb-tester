@@ -150,3 +150,38 @@ descricao = "Proteção ESD/TVS (não conduz em funcionamento normal)"
 prioridade = 96  # acima do zener: um SMAJ33A desenha-se muitas vezes com o símbolo D_Zener
 reconhecer.valor = ["PRTR5V0", "USBLC6", "SMBJ", "SMAJ", "P6KE", "ESDS", "TPD\\d", "ESD\\d", "PESD", "NUP\\d{4}"]
 reconhecer.lib = ["TVS", "ESD"]
+
+# Littelfuse SMAJ (tabela de características elétricas, p. 2): vbr_v é o meio entre o VBR mínimo e o máximo a
+# 1 mA; r_din_ohm = (VC - VBR) / IPP a 10/1000 µs. Um "CA" conduz igual nos dois sentidos.
+[[peca]]
+id = "SMAJ"
+tipo = "protecao"
+descricao = "TVS de 400 W (Littelfuse SMAJ): só conduz acima da tensão de rutura"
+prioridade = 97
+reconhecer.valor = ["SMAJ\\d"]
+pinos = { anodo = ["A", "A2", "2"], catodo = ["K", "A1", "1"] }
+[peca.eletrico]
+it_a = 0.001
+bidirecional = "SMAJ[\\d.]+CA"
+vbr_v = { "SMAJ7\\.5C?A" = 8.77, "SMAJ8\\.0C?A" = 9.36, "SMAJ8\\.5C?A" = 9.92, "SMAJ9\\.0C?A" = 10.55, "SMAJ10C?A" = 11.7, "SMAJ11C?A" = 12.85, "SMAJ12C?A" = 14, "SMAJ13C?A" = 15.15, "SMAJ14C?A" = 16.4, "SMAJ15C?A" = 17.6, "SMAJ16C?A" = 18.75, "SMAJ17C?A" = 19.9, "SMAJ18C?A" = 21.05, "SMAJ20C?A" = 23.35, "SMAJ22C?A" = 25.65, "SMAJ24C?A" = 28.1, "SMAJ26C?A" = 30.4, "SMAJ28C?A" = 32.75, "SMAJ30C?A" = 35.05, "SMAJ33C?A" = 38.65, "SMAJ36C?A" = 42.1, "SMAJ40C?A" = 46.75, "SMAJ43C?A" = 50.3, "SMAJ45C?A" = 52.65, "SMAJ48C?A" = 56.1, "SMAJ51C?A" = 59.7, "SMAJ54C?A" = 63.15, "SMAJ58C?A" = 67.8, "SMAJ60C?A" = 70.2, "SMAJ64C?A" = 74.85, "SMAJ70C?A" = 81.9, "SMAJ75C?A" = 87.7, "SMAJ78C?A" = 91.25, "SMAJ85C?A" = 99.2, "SMAJ110C?A" = 128.5, "SMAJ120C?A" = 140, "SMAJ130C?A" = 151.5, "SMAJ150C?A" = 176, "SMAJ160C?A" = 187.5, "SMAJ170C?A" = 199, "SMAJ180C?A" = 211.5, "SMAJ188C?A" = 220, "SMAJ200C?A" = 235.5 }
+r_din_ohm = { "SMAJ7\\.5C?A" = 0.13, "SMAJ8\\.0C?A" = 0.14, "SMAJ8\\.5C?A" = 0.16, "SMAJ9\\.0C?A" = 0.19, "SMAJ10C?A" = 0.23, "SMAJ11C?A" = 0.24, "SMAJ12C?A" = 0.29, "SMAJ13C?A" = 0.34, "SMAJ14C?A" = 0.4, "SMAJ15C?A" = 0.41, "SMAJ16C?A" = 0.47, "SMAJ17C?A" = 0.53, "SMAJ18C?A" = 0.59, "SMAJ20C?A" = 0.74, "SMAJ22C?A" = 0.87, "SMAJ24C?A" = 1.05, "SMAJ26C?A" = 1.23, "SMAJ28C?A" = 1.44, "SMAJ30C?A" = 1.61, "SMAJ33C?A" = 1.95, "SMAJ36C?A" = 2.32, "SMAJ40C?A" = 2.86, "SMAJ43C?A" = 3.29, "SMAJ45C?A" = 3.65, "SMAJ48C?A" = 4.1, "SMAJ51C?A" = 4.63, "SMAJ54C?A" = 5.21, "SMAJ58C?A" = 6, "SMAJ60C?A" = 6.49, "SMAJ64C?A" = 7.22, "SMAJ70C?A" = 8.89, "SMAJ75C?A" = 10.09, "SMAJ78C?A" = 10.86, "SMAJ85C?A" = 13.03, "SMAJ110C?A" = 21.09, "SMAJ120C?A" = 25.24, "SMAJ130C?A" = 30.26, "SMAJ150C?A" = 41.88, "SMAJ160C?A" = 47.67, "SMAJ170C?A" = 50.67, "SMAJ180C?A" = 57.5, "SMAJ188C?A" = 60, "SMAJ200C?A" = 73.75 }
+
+# onsemi NUP2105L/D (p. 2): VBR 26,2 a 32 V a 1 mA (o meio), 26 pF típ. de cada linha à massa.
+[[peca]]
+id = "NUP2105L"
+tipo = "protecao"
+descricao = "Proteção ESD de duas linhas CAN (onsemi NUP2105L)"
+prioridade = 97
+reconhecer.valor = ["NUP2105"]
+pinos = { l1 = ["1"], l2 = ["2"], gnd = ["3"] }
+spice = { ficheiro = "modelos/pcbsim.lib", modelo = "pcbsim_tvs_dupla", pinos = ["l1", "l2", "gnd"], extra = "vbr=29.1 it=1e-3 c_linha=26p" }
+
+# ST USBLC6-2, tabela 2 (p. 3): VBR >= 6 V a 1 mA entre o VBUS e a massa; 2,5 pF típ. de cada linha à massa.
+[[peca]]
+id = "USBLC6-2"
+tipo = "protecao"
+descricao = "Proteção ESD do USB (ST USBLC6-2)"
+prioridade = 97
+reconhecer.valor = ["USBLC6-2"]
+pinos = { io1 = ["1"], gnd = ["2"], io2 = ["3"], vbus = ["5"] }
+spice = { ficheiro = "modelos/pcbsim.lib", modelo = "pcbsim_esd_usb", pinos = ["io1", "gnd", "io2", "vbus"], extra = "vbr=6 it=1e-3 c_linha=2.5p" }

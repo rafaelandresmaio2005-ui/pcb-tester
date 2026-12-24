@@ -387,11 +387,15 @@ class Energia:
         return ordem
 
     # --- passo -----------------------------------------------------------------
-    def passo(self, niveis: dict[int, str], dt_s: float = 0.0, circuito: dict[str, float] | None = None) -> Estado:
+    def passo(self, niveis: dict[int, str], dt_s: float = 0.0, circuito: dict[str, float] | None = None,
+              medidas: dict[str, float] | None = None) -> Estado:
         """`circuito`: corrente (A) que a solução DC da placa tira a cada rail, em vez das tabelas por
-        GPIO (ver `correntes`)."""
+        GPIO (ver `correntes`). `medidas`: a corrente total da fonte ou do regulador de cada rail (do
+        ngspice, com o MCU e o que os reguladores tiram da entrada), em vez da soma pela árvore."""
         cargas = self.correntes(niveis, circuito)
         total = self._subir(cargas)
+        if medidas:
+            total.update({net: max(i, 0.0) for net, i in medidas.items()})
         tensoes: dict[str, float] = {}
         fontes: dict[str, dict] = {}
         avisos: list[str] = []

@@ -50,6 +50,9 @@ static struct {
     char nome_fonte[MAX_FONTES][MAX_NOME];
     const char *ptr_fonte[MAX_FONTES]; /* endereço do nome que o ngspice passa (cache) */
     double valor[MAX_FONTES];
+    /* PWM: com hz > 0 a fonte vale `valor` durante `alto` (0 a 1) de cada período, que começa em `fase`. */
+    double onda_hz[MAX_FONTES], onda_alto[MAX_FONTES], onda_fase[MAX_FONTES];
+    int nondas;             /* quantas fontes têm onda */
     /* sondas */
     int nsondas;
     char nome_sonda[MAX_SONDAS][MAX_NOME];
@@ -77,7 +80,8 @@ void ponte_iniciar(double passo_max, double janela_fina, double desligado, int c
     pthread_mutex_lock(&P.m);
     for (int k = 0; k < P.nsondas; k++) { free(P.amostras[k].t); free(P.amostras[k].v); }
     memset(P.amostras, 0, sizeof P.amostras);
-    P.nfontes = P.nsondas = 0;
+    P.nfontes = P.nsondas = P.nondas = 0;
+    memset(P.onda_hz, 0, sizeof P.onda_hz);
     P.parar = 0; P.chegou = 0;
     P.limite = 0; P.t = 0;
     P.passo_max = passo_max; P.janela_fina = janela_fina; P.desligado = desligado;
@@ -113,8 +117,15 @@ static int achar_fonte(const char *nome) {
     return -1;
 }
 
-/* Muda o valor de uma fonte (cria-a se for nova). Devolve 1 se mudou, -1 se já não cabe. */
-int ponte_fonte(const char *nome, double valor) {
+/* Valor de uma fonte no instante t. No próprio flanco ainda é o de antes (o passo acaba lá). */
+static double valor_em(int k, double t) {
+    if (P.onda_hz[k] <= 0) return P.valor[k];
+    double x = (t - 1e-12 - P.onda_fase[k]) * P.onda_hz[k];
+    return x - floor(x) < P.onda_alto[k] ? P.valor[k] : 0.0;
+}
+
+/* Muda o valor de uma fonte (cria-a se for nova), com PWM se hz > 0. Devolve 1 se mudou, -1 se já não cabe. */
+int ponte_fonte(const char *nome, double valor, double hz, double alto, double fase) {
     pthread_mutex_lock(&P.m);
     int k = achar_fonte(nome), mudou = 0;
     if (k < 0 && P.nfontes < MAX_FONTES && strlen(nome) < MAX_NOME) {
@@ -125,8 +136,10 @@ int ponte_fonte(const char *nome, double valor) {
         mudou = 1;
     }
     if (k >= 0) {
-        if (P.valor[k] != valor) mudou = 1;
+        if (P.valor[k] != valor || P.onda_hz[k] != hz || (hz > 0 && (P.onda_alto[k] != alto || P.onda_fase[k] != fase))) mudou = 1;
         P.valor[k] = valor;
+        P.nondas += (hz > 0) - (P.onda_hz[k] > 0);
+        P.onda_hz[k] = hz; P.onda_alto[k] = alto; P.onda_fase[k] = fase;
         if (mudou && P.fino_ate < P.limite + P.janela_fina) P.fino_ate = P.limite + P.janela_fina;
     }
     pthread_mutex_unlock(&P.m);
@@ -234,10 +247,10 @@ int ponte_get_vsrc(double *tensao, double t, char *nome, int id, void *user) {
      * as fontes só mudam entre passos, com o ngspice parado no GetSyncData. */
     int n = P.nfontes;
     for (int k = 0; k < n; k++)
-        if (P.ptr_fonte[k] == nome) { *tensao = P.valor[k]; return 0; }
+        if (P.ptr_fonte[k] == nome) { *tensao = valor_em(k, t); return 0; }
     pthread_mutex_lock(&P.m);
     int k = achar_fonte(nome ? nome : "");
-    if (k >= 0) { P.ptr_fonte[k] = nome; *tensao = P.valor[k]; }
+    if (k >= 0) { P.ptr_fonte[k] = nome; *tensao = valor_em(k, t); }
     else *tensao = P.desligado;
     pthread_mutex_unlock(&P.m);
     return 0;
@@ -258,6 +271,15 @@ int ponte_get_sync(double t, double *dt, double dt_antes, int refazer, int id, i
         pthread_cond_wait(&P.andar, &P.m);
     }
     if (t < P.fino_ate && *dt > P.passo_max) *dt = P.passo_max; /* perto de uma mudança: passo fino */
+    if (P.nondas > 0)
+        for (int k = 0; k < P.nfontes; k++) {
+            if (P.onda_hz[k] <= 0) continue;
+            /* PWM: um ponto em cada flanco, e passos finos logo a seguir a ele */
+            double per = 1 / P.onda_hz[k], x = (t + 1e-12 - P.onda_fase[k]) / per, f = (x - floor(x)) * per, sobe = P.onda_alto[k] * per;
+            double falta = (f < sobe ? sobe : per) - f, desde = f < sobe ? f : f - sobe;
+            if (desde < fmin(5 * P.passo_max, 0.1 * per)) *dt = fmin(*dt, fmin(P.passo_max, per / 50));
+            if (falta > 1e-12 && *dt > falta) *dt = falta;
+        }
     if (t + *dt > P.limite) { /* o último ponto do passo cai no fim dele */
         double d = P.limite - t;
         *dt = d > 1e-15 ? d : 1e-15;

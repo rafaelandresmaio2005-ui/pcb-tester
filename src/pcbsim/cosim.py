@@ -10,7 +10,7 @@ Tudo o que muda durante a simulação entra por fontes `external` da netlist
 (`netlist_spice.gerar(..., externo=True)`), a que a libngspice pede o valor em cada
 ponto (`GetVSRCData`):
 - os GPIO: tensão do nível de saída, puxada pela resistência do pino (`DESLIGADO_V`
-  quando o pino é entrada);
+  quando o pino é entrada); um PWM entra com os flancos dele;
 - os botões e interruptores da placa;
 - o que se liga nos conectores (fontes, botões externos).
 
@@ -42,6 +42,7 @@ Não chama a IA.
 from __future__ import annotations
 
 import ctypes
+import math
 import threading
 from collections import deque
 
@@ -50,6 +51,7 @@ from .netlist_spice import DESLIGADO_V, NetlistSpice
 from .spice import ErroSpice, Ngspice
 
 PASSO_MAX_S = 10e-6  # passo máximo do transitório perto de uma mudança: 10 µs (100 pontos por ms)
+PWM_MAX_HZ = 20e3  # até aqui um PWM entra no circuito com os flancos dele; acima, pela tensão média
 PASSO_GROSSO_S = 1e-3  # passo máximo quando nada mudou há JANELA_FINA_S (o ngspice escolhe, pelo erro)
 JANELA_FINA_S = 1e-4  # depois de uma fonte mudar, o passo fica <= PASSO_MAX_S durante este tempo (10 pontos)
 MAX_AMOSTRAS = 400_000  # por sonda, até se lerem
@@ -69,14 +71,20 @@ class CoSim:
         self.passo_max_s = passo_max_s
         self.sp = sp
         self.sondas: list[str] = []  # nets da placa
+        self._igual: dict[str, str] = {}  # sonda -> a primeira que lê o mesmo nó (guarda-se uma vez)
         self._no_de: dict[str, str] = {}  # net -> nó SPICE (minúsculas, como o ngspice os dá)
         for net in sondas:
             self.sondar(net)
         # fonte external (minúsculas) -> valor. As de alimentação e os interruptores começam como na netlist.
         self.valores: dict[str, float] = {f.lower(): v for f, v in ns.fontes.values()} if ns.externo else {}
         self.valores.update({f.lower(): 1.0 if ns.fechados.get(ref) else 0.0 for ref, f in ns.controlos.items()})
+        # Corrente do MCU, pull-ups internos e sistema de tração: a zero até alguém os mandar.
+        paradas = [ns.mcu, *ns.pulls.values(), ns.tracao.get("acumulador"), *ns.tracao.get("contactos", {}).values()]
+        self.valores.update({f.lower(): 0.0 for f in paradas if f})
+        self._ondas: dict[str, tuple[float, float, float]] = {}  # fonte com PWM -> (Hz, fração a 1, fase)
         self._nome_fonte: dict[int, str] = {}  # endereço do nome no ngspice -> nome (spice.Ngspice._fonte)
         self._ultimo: dict[str, float] = {}  # net -> última tensão
+        self._ultimo_de: tuple | None = None  # (tempo, sondas) a que o `_ultimo` corresponde
         self._t = 0.0  # tempo do último ponto calculado (s)
         self.erro: str | None = None
         self._amostras: dict[str, deque] = {}
@@ -100,8 +108,12 @@ class CoSim:
         if chave in self._no_de:
             return
         no = no.lower()
+        primeira = next((k for k, n in self._no_de.items() if n == no and k not in self._igual), None)
         self._no_de[chave] = no
         self.sondas.append(chave)
+        if primeira is not None:
+            self._igual[chave] = primeira
+            return
         self._indices = None  # refazer o mapa na próxima chamada
         if self._p is not None:
             self._ponte_sonda(chave)
@@ -112,21 +124,34 @@ class CoSim:
             raise ErroSpice(f"sinais a mais para o circuito no tempo ({len(self.sondas)})")
 
     def _ponte_fonte(self, nome: str, valor: float) -> None:
-        if self._p.ponte_fonte(nome.encode(), valor) < 0:
+        if self._p.ponte_fonte(nome.encode(), valor, *self._ondas.get(nome, (0.0, 0.0, 0.0))) < 0:
             raise ErroSpice(f"fontes a mais para o circuito no tempo ({len(self.valores)})")
 
-    def fonte(self, nome: str, valor: float) -> None:
+    def fonte(self, nome: str, valor: float, onda: tuple[float, float, float] | None = None) -> None:
+        """Muda uma fonte `external`. `onda` = (Hz, fração a 1, instante de uma subida): `valor` nessa fração
+        de cada período e 0 V no resto."""
         nome, valor = nome.lower(), float(valor)
-        if self.valores.get(nome) != valor:
+        if self.valores.get(nome) != valor or self._ondas.get(nome) != onda:
             self._fino_ate = max(self._fino_ate, self._limite + JANELA_FINA_S)
         self.valores[nome] = valor
+        if onda is None:
+            self._ondas.pop(nome, None)
+        else:
+            self._ondas[nome] = onda
         if self._p is not None:
             self._ponte_fonte(nome, valor)
 
-    def pino(self, gpio: int, nivel: str | int | None, v_io: float = 3.3) -> None:
-        """Nível de um GPIO: "0"/"1" (saída), "0.25" (PWM: a tensão média) ou "z"/None (entrada: o pino solta-se)."""
+    def pino(self, gpio: int, nivel: str | int | None, v_io: float = 3.3, onda: pwm.Onda | None = None, pull: int = 0) -> None:
+        """Nível de um GPIO: "0"/"1" (saída), "0.25" (PWM: a tensão média) ou "z"/None (entrada: o pino solta-se).
+        `onda`: o PWM com a fase no tempo da co-simulação, que até PWM_MAX_HZ entra com os flancos dele.
+        `pull`: 1 com o pull-up interno ligado, -1 com o pull-down (só conta com o pino solto)."""
         fonte = self.ns.gpios.get(gpio)
         if fonte is None:
+            return
+        if gpio in self.ns.pulls:
+            self.fonte(self.ns.pulls[gpio], pull)
+        if onda is not None and onda.hz <= PWM_MAX_HZ:
+            self.fonte(fonte, v_io, (onda.hz, onda.alto, onda.fase))
             return
         n = str(nivel)
         f = pwm.fracao(n)
@@ -165,7 +190,8 @@ class CoSim:
                 linhas.pop()
             linhas = [x for x in linhas if (x.split() or [""])[0].lower() not in (".tran", ".op", ".dc", ".ac")]
             p = f"{self.passo_max_s:g}"
-            linhas += [f".tran {p} 1e6 0 {max(PASSO_GROSSO_S, self.passo_max_s):g}{' uic' if self.uic else ''}", ".end"]
+            # Gear e não trapezoidal: com um contacto a abrir num condensador, o trapezoidal fica a oscilar (o EN ia a -1,3 V).
+            linhas += [".option method=gear", f".tran {p} 1e6 0 {max(PASSO_GROSSO_S, self.passo_max_s):g}{' uic' if self.uic else ''}", ".end"]
             sp._cmd("destroy all")
             sp._cmd("remcirc")
             sp._saida.clear()
@@ -186,7 +212,7 @@ class CoSim:
                 self._p = p
                 for nome, v in self.valores.items():
                     self._ponte_fonte(nome, v)
-                for net in self.sondas:
+                for net in (n for n in self.sondas if n not in self._igual):
                     self._ponte_sonda(net)
             sp._cmd("bg_run")
             if not self._esperar_chegada(timeout):
@@ -264,11 +290,15 @@ class CoSim:
     @property
     def ultimo(self) -> dict[str, float]:
         """net -> última tensão calculada."""
-        if self._p is not None:
-            v = ctypes.c_double()
-            for net, k in self._k_sonda.items():
-                if self._p.ponte_ultimo(k, ctypes.byref(v)):
-                    self._ultimo[net] = v.value
+        marca = (self.t, len(self.sondas))
+        if self._ultimo_de != marca:
+            if self._p is not None:
+                v = ctypes.c_double()
+                for net, k in self._k_sonda.items():
+                    if self._p.ponte_ultimo(k, ctypes.byref(v)):
+                        self._ultimo[net] = v.value
+            self._ultimo.update({k: self._ultimo[p] for k, p in self._igual.items() if p in self._ultimo})
+            self._ultimo_de = marca
         return self._ultimo
 
     def tensao(self, net: str) -> float | None:
@@ -296,11 +326,17 @@ class CoSim:
             out = {net: list(d) for net, d in self._amostras.items() if d}
             for d in self._amostras.values():
                 d.clear()
+        out.update({k: out[p] for k, p in self._igual.items() if p in out})
         return out
 
     # --- chamadas da libngspice (no fio de fundo dela) -----------------------------------
-    def _fonte(self, nome: str, _t: float) -> float:
-        return self.valores.get(nome, DESLIGADO_V)
+    def _fonte(self, nome: str, t: float) -> float:
+        v = self.valores.get(nome, DESLIGADO_V)
+        o = self._ondas.get(nome)
+        if o is None:
+            return v
+        x = (t - 1e-12 - o[2]) * o[0]  # no próprio flanco ainda é o valor de antes (o passo acaba lá)
+        return v if x - math.floor(x) < o[1] else 0.0
 
     def _sinc(self, t: float, dt) -> None:
         with self._cond:
@@ -313,12 +349,21 @@ class CoSim:
                 self._cond.wait()
             if t < self._fino_ate and dt[0] > self.passo_max_s:  # perto de uma mudança: passo fino
                 dt[0] = self.passo_max_s
+            for hz, alto, fase in self._ondas.values():  # PWM: um ponto em cada flanco e passos finos a seguir
+                per = 1 / hz
+                x = (t + 1e-12 - fase) / per
+                f, sobe = (x - math.floor(x)) * per, alto * per
+                falta, desde = (sobe if f < sobe else per) - f, f if f < sobe else f - sobe
+                if desde < min(5 * self.passo_max_s, 0.1 * per):
+                    dt[0] = min(dt[0], self.passo_max_s, per / 50)
+                if falta > 1e-12 and dt[0] > falta:
+                    dt[0] = falta
             if t + dt[0] > self._limite:  # o último ponto do passo cai no fim dele
                 dt[0] = max(self._limite - t, 1e-15)
 
     def _ponto(self, v) -> None:
         if self._indices is None:
-            nos = {no: net for net, no in self._no_de.items()}
+            nos = {no: net for net, no in self._no_de.items() if net not in self._igual}
             self._indices, self._i_tempo = {}, -1
             for k in range(v.veccount):
                 nome = (v.vecsa[k].contents.name or b"").decode().lower()

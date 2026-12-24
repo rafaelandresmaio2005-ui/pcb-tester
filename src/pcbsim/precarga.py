@@ -14,8 +14,11 @@ Três peças, todas opcionais:
   condensador do inversor que carrega pela resistência de pré-carga da placa. As
   bobinas são comandadas pelas saídas low-side da placa e alimentadas pelo SDC.
 
-O modelo do sistema corre numa thread da `Simulacao` (passo de 1 ms) e só fala
-com o firmware pelas entradas da placa (aux, ADC isolado): nunca lê o firmware.
+O modelo do sistema corre com a `Simulacao` (passo de 1 ms) e só fala com o
+firmware pelas entradas da placa (aux, ADC isolado): nunca lê o firmware. Com a placa
+inteira no ngspice, o acumulador, os contactos, as bobinas e o condensador estão no
+mesmo circuito (`no_circuito`, `netlist_spice._tracao`): daqui sai só quando cada
+contacto fecha (o atraso mecânico) e o ADC lê a tensão nos pinos dele.
 """
 
 from __future__ import annotations
@@ -29,6 +32,8 @@ from .board import Aviso, Mcu, Periferico, _gpio_on_net, _is_resistor
 from .netlist import Netlist
 from .nomes import e_massa
 
+R_CABOS_OHM = 0.05  # cabos e contactos do acumulador ao condensador do inversor (suposto)
+R_BOBINA_OHM = 1000.0  # bobina de um relé de fora da placa, sem `r_bobina_ohm` (suposto: a carga de teste)
 R_ENTRADA_AMC = 250e3  # impedância de entrada do AMC131M03 com f_MOD = 4,096 MHz (SBAS994)
 
 
@@ -136,7 +141,7 @@ def adc_isolados(nl: Netlist, mcu: Mcu | None, bib) -> list[Periferico]:
                 continue
             ganho = _resolve_divisor(nl, fonte, nref.net, p.net, R_ENTRADA_AMC)
             conectores = [f"{c.ref}.{q.number}" for c, q in nl.members(fonte) if c.ref.upper().startswith(("J", "P", "X", "CN"))]
-            canais.append({"canal": ch, "net": fonte, "ref": nref.net, "ganho": ganho, "conectores": conectores})
+            canais.append({"canal": ch, "net": fonte, "ref": nref.net, "no": p.net, "ganho": ganho, "conectores": conectores})
         det = {
             "nome": f"{comp.ref} {comp.value} (ADC isolado)",
             "drdy": g_drdy if g_drdy is not None else -1,
@@ -204,13 +209,23 @@ class SistemaTracao:
     nao_fecham: set[str] = field(default_factory=set)
     aux_partidos: set[str] = field(default_factory=set)
     f2_aberto: bool = False
+    r_bobina_ohm: float = R_BOBINA_OHM
+    l_bobina_mh: float = 0.0
     v_cap: float = 0.0
+    v_medida: float | None = None
     t: float = 0.0
 
-    def passo(self, dt: float, saidas: dict[str, bool], sdc_v: float) -> None:
+    def passo(self, dt: float, saidas: dict[str, bool], sdc_v: float, bobinas: dict[str, float] | None = None, v_cap: float | None = None,
+              v_medida: float | None = None) -> None:
+        """Anda `dt`. Com o circuito no ngspice, `bobinas` é a tensão em cada bobina, `v_cap` a do condensador
+        e `v_medida` a do lado do veículo contra o TS−."""
         self.t += dt
+        self.v_medida = v_medida
         for nome, r in self.reles.items():
-            bobina = saidas.get(r.saida, False) and sdc_v >= self.sdc_min_v and nome not in self.nao_fecham
+            if bobinas is not None and nome in bobinas:
+                bobina = abs(bobinas[nome]) >= self.sdc_min_v and nome not in self.nao_fecham
+            else:
+                bobina = saidas.get(r.saida, False) and sdc_v >= self.sdc_min_v and nome not in self.nao_fecham
             if bobina != r.bobina:
                 r.bobina = bobina
                 r.t_mudanca = self.t
@@ -219,10 +234,13 @@ class SistemaTracao:
                 espera = (self.t_fecho_ms if alvo else self.t_abertura_ms) / 1000
                 if self.t - r.t_mudanca >= espera:
                     r.fechado = alvo
+        if v_cap is not None:
+            self.v_cap = v_cap
+            return
         fechado = {n: r.fechado for n, r in self.reles.items()}
         c = max(self.c_uf, 1e-3) * 1e-6
         if fechado.get("air_menos") and fechado.get("air_mais"):
-            tau = 0.05 * c  # AIR+ fechado: só a resistência dos cabos (~50 mΩ)
+            tau = R_CABOS_OHM * c  # AIR+ fechado: só a resistência dos cabos (~50 mΩ)
             alvo = self.acumulador_v
         elif fechado.get("air_menos") and fechado.get("pre") and not self.f2_aberto:
             tau = self.r_pre_ohm * c
@@ -232,6 +250,14 @@ class SistemaTracao:
             alvo = 0.0
         self.v_cap = alvo + (self.v_cap - alvo) * math.exp(-dt / max(tau, 1e-9))
 
+    def contactos(self) -> dict[str, bool]:
+        """Os contactos no circuito: os dos relés (o F2 aberto corta o caminho da pré-carga) e a descarga do
+        inversor, que só liga sem nenhum caminho até ao acumulador."""
+        f = {n: r.fechado for n, r in self.reles.items()}
+        pre = f.get("pre", False) and not self.f2_aberto
+        mais, menos = f.get("air_mais", False), f.get("air_menos", False)
+        return {"pre": pre, "air_mais": mais, "air_menos": menos, "descarga": not (menos and (mais or pre))}
+
     def aux(self, nome: str) -> bool:
         """Contacto auxiliar lido pela placa (1 = fechado; um fio partido lê-se aberto)."""
         r = self.reles.get(nome)
@@ -240,12 +266,15 @@ class SistemaTracao:
     def v_veiculo(self) -> float:
         """Lado do veículo medido contra o TS− do acumulador: com o AIR− aberto, o
         barramento do veículo não está referido ao acumulador e lê-se ~0 V."""
+        if self.v_medida is not None:
+            return round(self.v_medida, 2) + 0.0  # sem "-0"
         r = self.reles.get("air_menos")
         return self.v_cap if r and r.fechado else 0.0
 
 
 PARAMS_NUM = {"acumulador_v": "acumulador_v", "c_uf": "c_uf", "r_pre_ohm": "r_pre_ohm", "descarga_s": "descarga_s",
-              "sdc_min_v": "sdc_min_v", "t_fecho_ms": "t_fecho_ms", "t_abertura_ms": "t_abertura_ms"}
+              "sdc_min_v": "sdc_min_v", "t_fecho_ms": "t_fecho_ms", "t_abertura_ms": "t_abertura_ms",
+              "r_bobina_ohm": "r_bobina_ohm", "l_bobina_mh": "l_bobina_mh"}
 NOMES_RELES = {"pre": "relé de pré-carga", "air_mais": "AIR+", "air_menos": "AIR−"}
 
 
@@ -260,6 +289,27 @@ def sistema_de(det: dict) -> SistemaTracao:
             s.reles[nome] = Rele(nome, str(saida), str(aux or ""))
     aplicar_falhas(s, det)
     return s
+
+
+def no_circuito(det: dict, sistema: SistemaTracao, nl: Netlist, canais: list[dict]) -> dict | None:
+    """As nets da placa onde o sistema de tração liga e os valores dele, para a netlist do ngspice; None
+    se falta alguma (o TS+ do acumulador, o TS− e o lado do veículo). O TS− é o `acumulador_menos` do
+    ficheiro ou a referência do ADC isolado que mede o acumulador."""
+    from .projeto_sim import _pino
+
+    def net(con) -> str:
+        p = _pino(nl, str(con))[1] if con else None
+        return p.net if p is not None and p.net else ""
+
+    mais, veiculo = net(det.get("acumulador")), net(det.get("veiculo"))
+    menos = net(det.get("acumulador_menos")) or next((c["ref"] for c in canais if mais and c["net"] == mais), "")
+    if not (mais and menos and veiculo):
+        return None
+    sdc, c_f = net(det.get("sdc")), max(sistema.c_uf, 1e-3) * 1e-6
+    bobinas = {nome: (sdc, saida, max(sistema.r_bobina_ohm, 1.0), max(sistema.l_bobina_mh, 0.0) * 1e-3)
+               for nome, r in sistema.reles.items() if sdc and (saida := net(r.saida))}
+    return {"mais": mais, "menos": menos, "veiculo": veiculo, "entrada": net(det.get("entrada_pre")), "c_f": c_f,
+            "r_cabos_ohm": R_CABOS_OHM, "r_descarga_ohm": max(sistema.descarga_s, 1e-6) / c_f, "bobinas": bobinas}
 
 
 def aplicar_falhas(s: SistemaTracao, det: dict) -> None:
@@ -284,7 +334,7 @@ def periferico_pre_carga(eid: str, conector: str, par: dict, det: dict, nl: Netl
             v = par.get(f"{papel}_{nome}")
             if v:
                 det[f"{papel}_{nome}"] = str(v)
-    for k in ("acumulador", "entrada_pre", "veiculo", "sdc"):
+    for k in ("acumulador", "acumulador_menos", "entrada_pre", "veiculo", "sdc"):
         if par.get(k):
             det[k] = str(par[k])
     # Resistência de pré-carga: o caminho na placa entre a saída do relé e o lado do veículo

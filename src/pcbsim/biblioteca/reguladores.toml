@@ -62,7 +62,7 @@ tipo = "regulador"
 descricao = "Buck síncrono 3,8-30 V / 3 A (saída pelo divisor do FB)"
 prioridade = 100
 reconhecer.valor = ["TPS6293[3-8]"]
-pinos = { entrada = ["VIN"], saida = ["SW"], massa = ["GND"], enable = ["EN"], fb = ["FB"] }
+pinos = { entrada = ["VIN"], saida = ["SW"], massa = ["GND"], enable = ["EN"], fb = ["FB"], ss = ["SS"] }
 # FB: 0,8 V (TI SLUSEA4, 8.5, VFB a 25 °C); a saída é VREF * (1 + RFBT / RFBB), com as resistências da
 # placa. O `vout_v` só serve quando o divisor tem uma peça que não se simula e a net não diz a tensão.
 # EN: liga acima de 1,28 V, desliga abaixo de 1,1 V, com um pull-up interno de 0,7 µA que o deixa
@@ -76,6 +76,8 @@ dropout_min_v = 0.1
 i_max_a = 3.0
 iq_a = 0.000012
 eficiencia = 0.88
+# Arranque suave: o pino SS carrega o condensador dele com 5,5 µA até aos 0,8 V (TI SLUSEA4, ISS típico e equação 6).
+i_ss_a = 5.5e-6
 en_liga_v = { "TPS62933" = 1.28 }
 en_desliga_v = { "TPS62933" = 1.1 }
 en_solto = { "TPS62933" = 1 }

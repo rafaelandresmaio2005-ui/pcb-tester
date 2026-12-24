@@ -80,6 +80,8 @@ SINAIS_SEM_MODELO = {
 }
 
 # Máquina do QEMU e tipo do bloco GPIO para cada família
+# IO_MUX do ESP32-S3 (0x6000_9000 + 4 + 4·GPIO): bits do pull-down e do pull-up (io_mux_reg.h do ESP-IDF).
+IO_MUX_FUN_WPD, IO_MUX_FUN_WPU = 1 << 7, 1 << 8
 MAQUINAS = {"esp32": ("esp32", "esp32.gpio", "timer.esp32.timg"), "esp32s3": ("esp32s3", "esp32s3.gpio", "timer.esp.timg")}
 
 _TRACE_RE = re.compile(
@@ -343,6 +345,7 @@ class GpioState:
     invertidos: set = field(default_factory=set)  # GPIO com a saída invertida na matriz (OUT_INV_SEL)
     ledc: pwm.Ledc | None = None
     t: float = 0.0  # tempo virtual da última atualização, para os fades do PWM
+    pull: dict = field(default_factory=dict)  # GPIO -> 1 (pull-up interno), -1 (pull-down); sem entrada = nenhum
 
     def __post_init__(self):
         if self.ledc is None and self.familia in pwm.CHIPS:
@@ -416,6 +419,22 @@ class GpioTracker:
             return True
         return False
 
+    def feed_iomux(self, line: str) -> bool:
+        """Escritas no IO_MUX do ESP32-S3 (um registo por GPIO): os pull-ups e pull-downs internos. O QEMU
+        não o tem (cai no `esp32s3.iomem`), mas a escrita vem no rasto."""
+        m = _TRACE_RE.search(line)
+        if not m or self.state.familia != "esp32s3":
+            return False
+        g = ((int(m.group(1), 16) & 0xFFF) - 4) // 4
+        if not 0 <= g <= 48:
+            return False
+        v = int(m.group(2), 16)
+        pull = (1 if v & IO_MUX_FUN_WPU else 0) - (1 if v & IO_MUX_FUN_WPD else 0)
+        if pull == self.state.pull.get(g, 0):
+            return False
+        self.state.pull[g] = pull
+        return True
+
     def feed_ledc(self, line: str, t: float = 0.0) -> bool:
         """Escritas nos registos do PWM (LEDC)."""
         m = _TRACE_RE.search(line)
@@ -436,6 +455,7 @@ class GpioTracker:
         eram = [g for g in range(54) if s.is_output(g)]
         s.enable = s.enable1 = s.out = s.out1 = 0
         s.sinal.clear()
+        s.pull.clear()
         s.invertidos.clear()
         if s.ledc is not None:
             s.ledc = pwm.Ledc(s.familia)
@@ -1048,6 +1068,8 @@ class QemuRunner:
                     self.tracker.feed_line(line)
                 elif line.endswith("ledc'\n"):  # o do patch (pcbsim_ledc.c) ou o do QEMU oficial
                     self.tracker.feed_ledc(line, self.t_virtual if self.passos else self.elapsed())
+                elif " addr 0x60009" in line:
+                    self.tracker.feed_iomux(line)
                 elif line.endswith("twai'\n"):
                     self.tracker.feed_twai(line)
             elif line.startswith("pcbsim-passo "):

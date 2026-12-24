@@ -106,7 +106,7 @@ Sem nenhum `[[externo]]`, o pcbsim usa o que encontra sozinho na placa. Com eles
 | `led` | `cor` (`vermelho`, `verde`, `azul`, `amarelo`, `laranja`, `branco`). |
 | `carga` | `rele` (o relé que a comanda), `carga` (texto: o que está ligado). |
 | `botao`, `interruptor` | `premido` (estado ao arrancar). |
-| `entrada` | `nivel` (0 ou 1 ao arrancar). |
+| `entrada` | `nivel` (0 ou 1 ao arrancar), `tensao_v` (tensão do nível alto; por omissão a do MCU, ou a da alimentação da placa quando o divisor não chega a 1 com a do MCU, e então o pcbsim avisa que a supôs). |
 | `analogico` | `tensao_v` (tensão ao arrancar), `tensao_max_v` (máximo do cursor, 3,3 por omissão). |
 | `ecra` | `endereco` (0x3C por omissão); `sda`/`scl` (pinos, se o nome do pino ou da net não disser SDA/SCL). |
 | `sensor` | `endereco` (0x44), `temperatura_c`, `humidade` (%), `sda`/`scl`. |
@@ -194,6 +194,11 @@ condensador carrega pela resistência de pré-carga que está no cobre entre
 `entrada_pre` e `veiculo` (ou `r_pre_ohm`). O ADC isolado mede `acumulador` e
 `veiculo` (contra o TS− do acumulador: com o AIR− aberto lê-se 0 V).
 
+Com a libngspice, tudo isto está no mesmo circuito da placa: o acumulador, os contactos
+dos relés, o condensador do inversor e as bobinas ligam aos nós dos conectores, por isso
+a carga passa pela resistência e pelo fusível da placa e o ADC mede a tensão que chega aos
+pinos dele. Sem o TS− conhecido fica o modelo simples (a carga por uma exponencial).
+
 ```toml
 [[externo]]
 id = "CAN"
@@ -222,6 +227,7 @@ aux_pre = "J1.13"         # entradas dos contactos auxiliares (1 = fechado)
 aux_air_mais = "J1.12"
 aux_air_menos = "J1.7"
 # opcionais: t_fecho_ms (20), t_abertura_ms (8), descarga_s (2), sdc_min_v (8),
+# r_bobina_ohm (1000, suposto), l_bobina_mh (0), acumulador_menos = "J6.1" (TS−; por omissão a referência do ADC isolado),
 # falhas: f2_aberto = true, colados = ["pre"], nao_fecham = ["air_mais"], aux_partidos = ["air_menos"]
 ```
 

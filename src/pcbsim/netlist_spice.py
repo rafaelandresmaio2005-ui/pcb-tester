@@ -14,7 +14,12 @@ isso uma pista em falta também falta aqui. Cada peça entra assim, por esta ord
 As peças que não se sabe simular (CIs sem modelo, cristais...) ficam de fora e são
 listadas. O MCU entra pelos GPIO: cada saída é uma fonte com a resistência do pino
 (`dc` com o nível, ou `external` para a co-simulação, em que a libngspice pede a tensão
-a cada passo); as entradas são alta impedância (`.option rshunt` evita nós soltos).
+a cada passo); as entradas são alta impedância (`.option rshunt` evita nós soltos). Na
+co-simulação, o MCU também gasta: a corrente dele e a que os pinos a 1 dão saem da net que o
+alimenta, e o nível alto de um pino é a tensão que essa net tem nesse instante.
+
+O que está fora da placa e troca corrente com ela também cabe aqui (só na co-simulação):
+as cargas das saídas com transístor (`cargas`) e o sistema de tração (`tracao`, `precarga.py`).
 
 Não chama a IA. Formato do `[peca.spice]` em `biblioteca/LEIA-ME.md`.
 """
@@ -27,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import alimentacao
-from .biblioteca import Biblioteca, Reconhecido, nao_montado, resolve_pin, valor_si
+from .biblioteca import Biblioteca, Reconhecido, nao_montado, resolve_pin, textos_valor, valor_si
 from .board import _led_colour
 from .energia import V_MASSA_MAX, Comando, Fonte, Ligacao
 from .eletrico import zener
@@ -40,6 +45,10 @@ R_CONTACTO = 0.05
 # contacto aberto fica perto de 0 V, e não à tensão do outro lado dele.
 R_ABERTO = 1e12
 RSHUNT = 1e10
+T_BOBINA_S = 1e-3  # filtro da tensão na bobina de um relé (suposto: um relé pequeno leva 5 a 10 ms a fechar)
+R_ISOL_TS = 1e11  # Ω: contacto de um relé de alta tensão aberto (suposto; com 1 GΩ o veículo via 0,9 V)
+R_PULL_MCU = 45e3  # pull-up e pull-down internos (ESP32-S3 Datasheet v2.2, tabela 5-4: 45 kΩ típ.)
+T_ARRANQUE_BUCK_S = 1e-3  # arranque suave de um regulador comutado cuja ficha não o diz (suposto)
 R_FUGA = 1e9  # um GPIO em entrada ou um conector sem nada ligado, à massa
 R_ENTRADA_REG = 1e7  # entrada e saída de um regulador à massa dele: sem tensão, não ficam soltas
 R_EN = 1e8  # um EN solto vai para onde a datasheet diz, sem mexer num divisor que lá esteja
@@ -71,12 +80,20 @@ class NetlistSpice:
     amperimetros: dict[str, str] = field(default_factory=dict)
     # Relé -> (nó do lado A da bobina, nó do lado B, tensão de operar, tensão de libertar) (V).
     bobinas: dict[str, tuple[str, str, float, float]] = field(default_factory=dict)
+    comandos: dict[str, str] = field(default_factory=dict)  # relé -> nó com a tensão da bobina filtrada (com MCU)
     # Rail -> vetor da corrente da fonte ou do regulador que o alimenta ("vj1#branch", "bu2#branch":
     # negativa quando dá corrente). A corrente à entrada de um regulador não entra na da fonte dele.
     rails_fonte: dict[str, str] = field(default_factory=dict)
     fontes: dict[str, tuple[str, float]] = field(default_factory=dict)  # net -> (fonte de alimentação, V)
     fechados: dict[str, bool] = field(default_factory=dict)  # como começa cada botão/interruptor de `controlos`
     externo: bool = False  # o que muda são fontes `external` (co-simulação)
+    # Nets em que manda a saída de um CI que só o ngspice corre -> resistência da saída (Ω).
+    saidas_ci: dict[str, float] = field(default_factory=dict)
+    mcu: str = ""  # fonte `external` da corrente que o MCU gasta (A), na net `mcu_net`
+    mcu_net: str = ""
+    pulls: dict[int, str] = field(default_factory=dict)  # GPIO -> fonte do pull interno (1 = up, -1 = down, 0 = nenhum)
+    cargas: dict[str, tuple[float, float]] = field(default_factory=dict)  # net de uma saída -> (V, Ω) da carga de fora
+    tracao: dict = field(default_factory=dict)  # sistema de tração dentro do circuito (`_tracao`)
 
     def no(self, net: str) -> str:
         return self.nos.get(net, _no(net))
@@ -118,13 +135,17 @@ DESLIGADO_V = -1e4  # valor de uma fonte external de GPIO/conector desligada (pi
 # Na netlist ficam `DC 0 EXTERNAL`: a libngspice soma o valor da netlist ao que a função devolve.
 
 
-def _puxar(nome: str, no: str, ctl: str, r_ohm: float) -> str:
-    """Fonte de corrente que puxa `no` para V(`ctl`) por `r_ohm`; com `ctl` desligado fica só uma
-    fuga de R_FUGA à massa (a net nunca fica sem caminho DC)."""
-    return f"{nome} {no} 0 I=(V({ctl}) > {DESLIGADO_V / 2:g}) ? (V({no})-V({ctl}))/{_num(r_ohm)} : V({no})/{R_FUGA:g}"
+def _puxar(nome: str, no: str, ctl: str, r_ohm: float, alvo: str = "", solto: str = "") -> str:
+    """Fonte de corrente que puxa `no` para V(`ctl`) (ou para a expressão `alvo`) por `r_ohm`; com `ctl`
+    desligado fica a corrente `solto`, ou só uma fuga de R_FUGA à massa (a net nunca fica sem caminho DC)."""
+    return (f"{nome} {no} 0 I=(V({ctl}) > {DESLIGADO_V / 2:g}) ? (V({no})-{alvo or f'V({ctl})'})/{_num(r_ohm)} : "
+            f"{solto or f'V({no})/{R_FUGA:g}'}")
 
 
 _RE_V = re.compile(r"(?i)\bv\(\s*([^,()\s]+)\s*(?:,\s*([^,()\s]+)\s*)?\)")
+
+
+_RE_CONSUMO = re.compile(r"BIMCU$|B\w+_in$")  # a corrente do MCU e a que um regulador tira da entrada
 
 
 def _nos_do_elemento(t: list[str]) -> list[str] | None:
@@ -163,6 +184,8 @@ def recortar(ns: NetlistSpice, nets: list[str] | set[str], fixas: dict[str, floa
         t = linha.split()
         if not t or t[0][0] in "*.+":
             continue
+        if _RE_CONSUMO.match(t[0]):
+            continue  # num recorte as alimentações são fontes ideais: o que se lhes tira não conta
         nos = _nos_do_elemento(t)
         if nos is None:
             return None
@@ -206,7 +229,8 @@ def recortar(ns: NetlistSpice, nets: list[str] | set[str], fixas: dict[str, floa
                      externas={k: v for k, v in ns.externas.items() if v.lower() in fontes},
                      avisos=list(ns.avisos), rigidas=set(ns.rigidas), recorte=set(nets),
                      amperimetros={k: v for k, v in ns.amperimetros.items() if v.split("#")[0] in fontes},
-                     bobinas=dict(ns.bobinas),
+                     bobinas=dict(ns.bobinas), saidas_ci=dict(ns.saidas_ci),
+                     pulls={k: v for k, v in ns.pulls.items() if v.lower() in fontes},
                      rails_fonte={k: v for k, v in ns.rails_fonte.items() if v.split("#")[0] in fontes},
                      fontes={**{k: v for k, v in ns.fontes.items() if v[0].lower() in fontes},
                              **{net_de[m]: (f"VFIXA_{m}", v) for m, v in v_fixa.items()}},
@@ -291,6 +315,7 @@ class _Gerador:
         self.includes: list[str] = []
         self.r = NetlistSpice("", {})
         self.externo = False
+        self.inercia = False  # os relés seguem a média da tensão na bobina (co-simulação com MCU)
         self.cobre = False  # as ligações são as da PCB (um jumper de solda está como o cobre o deixou)
         self.passagens: dict[str, Ligacao] = {}  # chave -> passagem da alimentação
         self.fechados: dict[str, bool] = {}
@@ -391,7 +416,8 @@ class _Gerador:
         if not sp or not sp.get("modelo"):
             return False
         papeis = sp.get("pinos", [])
-        nos = [self.no(p.net) if (p := r.pino(papel)) is not None else None for papel in papeis]
+        base_ref = re.sub(r"\W", "_", comp.ref)
+        nos = [(self.no(p.net) or f"{base_ref}_{papel}") if (p := r.pino(papel)) is not None else None for papel in papeis]
         if not papeis or any(n is None for n in nos):
             self.r.avisos.append(f"{comp.ref}: a ficha {r.peca.id} tem modelo SPICE mas faltam pinos ({', '.join(papeis)}).")
             return False
@@ -409,7 +435,12 @@ class _Gerador:
         letra = (sp.get("elemento") or "X").upper()
         extra = " " + sp["extra"] if sp.get("extra") else ""
         self.linhas.append(f"{letra}{comp.ref} {' '.join(nos)} {sp['modelo']}{extra}")
-        self.r.origem[comp.ref] = "fabricante"
+        # Os modelos do pcbsim.lib são do pcbsim, com os números da ficha.
+        self.r.origem[comp.ref] = "ficha" if sp.get("ficheiro") and f == MODELOS_PCBSIM.resolve() else "fabricante"
+        for papel in sp.get("saidas", []):
+            p = r.pino(papel)
+            if p is not None and p.net:
+                self.r.saidas_ci[p.net] = float(sp.get("r_saida_ohm", 100.0))
         return True
 
     # --- 3. modelo pelo tipo ---------------------------------------------------
@@ -505,7 +536,12 @@ class _Gerador:
             self.r.bobinas[ref] = (na, nb, op, lib)
             vt, vh = (op + lib) / 2, (op - lib) / 2
             contactos = [(x, com, p) for x, com, p in r.contactos() if com.net and p.net]
-            if contactos:
+            if self.inercia:
+                # Com um PWM na bobina a armadura segue a média: um filtro de T_BOBINA_S antes dos contactos.
+                self.linhas += [f"B{ref}_ctl {ref}_ctli 0 V=abs(V({na},{nb}))", f"R{ref}_ctl {ref}_ctli ctl_{ref} 1k",
+                                f"C{ref}_ctl ctl_{ref} 0 {_num(T_BOBINA_S / 1e3)}"]
+                self.r.comandos[ref] = f"ctl_{ref}"
+            elif contactos:
                 # A bobina não tem polaridade: os contactos seguem o módulo da tensão nela (ctl_<ref>).
                 self.linhas.append(f"B{ref}_ctl ctl_{ref} 0 V=abs(V({na},{nb}))")
             for x, com, p in contactos:  # o NC abre quando o NO fecha: o mesmo limiar, com o comando ao contrário
@@ -526,8 +562,21 @@ class _Gerador:
             vout = lig.vout if lig is not None else e.get("vout_v")
             if not vout:
                 return "sem vout_v na ficha"
-            self.regulador(ref, ent.net, sai.net, vout, alimentacao.dropout_min(e), lig.comando if lig else None)
-        elif t in ("temporizador", "ampop", "comparador", "logica"):
+            self.regulador(ref, ent.net, sai.net, vout, alimentacao.dropout_min(e), lig.comando if lig else None,
+                           float(e.get("eficiencia", 0) or 0), float(e.get("iq_a", 0) or 0), self.arranque_suave(comp, r))
+        elif t == "protecao" and (vbr := r.limite("vbr_v")):
+            a, k = r.pino("anodo"), r.pino("catodo")
+            if not (a and k and a.net and k.net):
+                return "pinos em falta"
+            rd, it = r.limite("r_din_ohm") or 0.5, e.get("it_a", 1e-3)
+            na, nk = self.no(a.net), self.no(k.net)
+            if (bi := e.get("bidirecional")) and (bi is True or any(re.search(bi, x, re.I) for x in textos_valor(comp) if x)):
+                self.modelos.append(f".model D_{ref} D(IS=1e-12 N=1 RS={_num(rd / 2)} BV={_num(vbr - 0.6)} IBV={_num(it)} NBV=1)")
+                self.linhas += [f"D{ref}_a {ref}_m {na} D_{ref}", f"D{ref}_b {ref}_m {nk} D_{ref}"]
+            else:
+                self.modelos.append(f".model D_{ref} D(IS=1e-12 N=1 RS={_num(rd)} BV={_num(vbr)} IBV={_num(it)} NBV=1)")
+                self.linhas.append(f"D{ref} {na} {nk} D_{ref}")
+        elif t in ("temporizador", "ampop", "comparador", "logica", "buffer"):
             porque = self.comportamental(comp, r)
             if porque:
                 return porque
@@ -555,10 +604,24 @@ class _Gerador:
             self.modelos.append(f".model SW_{nome} SW(VT={vt} VH=0.1 RON={R_CONTACTO} ROFF={R_ABERTO:g})")
             self.linhas.append(f"S{nome} {self.no(a)} {self.no(b)} {ctl} SW_{nome}")
 
-    def regulador(self, ref: str, entrada: str, saida: str, vout: float, queda: float, cmd: Comando | None) -> None:
-        """Fonte comandada: `vout` enquanto a entrada chega (a corrente dela não se conta). Com um pino EN,
-        ou com o de massa fora da massa da placa, há um interruptor em série para cada um, que abre quando
-        o regulador se desliga na solução DC (`energia.Ligacao.conduz`)."""
+    def arranque_suave(self, comp: Component, r: Reconhecido) -> float:
+        """Tempo que a saída leva a subir (s): o condensador do pino SS (carregado com `i_ss_a` até ao
+        `vref_v`), o `t_arranque_s` da ficha, ou o suposto para um comutado. 0 = sobe com a entrada."""
+        e = r.peca.eletrico
+        ss = r.pino("ss")
+        if ss is not None and ss.net and e.get("i_ss_a") and e.get("vref_v"):
+            c = sum(valor_si(c.value, "F") or 0.0 for c, _ in self.nl.members(ss.net)
+                    if not nao_montado(c) and self.bib.tipo(c) == "condensador")
+            if c > 0:
+                return c * float(e["vref_v"]) / float(e["i_ss_a"])
+        return float(e.get("t_arranque_s", 0) or 0) or (T_ARRANQUE_BUCK_S if e.get("eficiencia") else 0.0)
+
+    def regulador(self, ref: str, entrada: str, saida: str, vout: float, queda: float, cmd: Comando | None,
+                  eficiencia: float = 0.0, iq: float = 0.0, t_arranque: float = 0.0) -> None:
+        """Fonte comandada: `vout` enquanto a entrada chega. Com um pino EN, ou com o de massa fora da massa
+        da placa, há um interruptor em série para cada um, que abre quando o regulador se desliga na solução
+        DC (`energia.Ligacao.conduz`). Na co-simulação tira da entrada a corrente que dá (num comutado, a
+        potência a dividir pela `eficiencia`) e a saída sobe em `t_arranque` segundos."""
         ref = re.sub(r"\W", "_", ref)
         ni, no_ = self.no(entrada), self.no(saida)
         m = self.no(cmd.massa) if cmd is not None and cmd.massa else "0"
@@ -566,13 +629,31 @@ class _Gerador:
         if cmd is not None and cmd.sem_fb:  # não regula: a simulação deixa a saída sem tensão
             self.linhas += [f"R{ref}_i {ni} {m} {R_ENTRADA_REG:g}", f"R{ref}_d {no_} {m} {R_ENTRADA_REG:g}"]
             return
-        self.linhas += [f"B{ref} {ref}_o {m} V=min({_num(vout)}, max({vin}-{_num(queda)}, 0))",
+        com_en = cmd is not None and cmd.net and not cmd.suposto
+        subida = ""
+        if self.externo and t_arranque > 0:  # um nó de 0 a 1: sobe em t_arranque com a entrada (e o EN), cai logo sem ela
+            liga = f"V({ni},{m}) > 1" if m != "0" else f"V({ni}) > 1"
+            if com_en:
+                en = self.no(cmd.net)
+                liga = f"({liga} && {f'V({en},{m})' if m != '0' else f'V({en})'} > {_num(cmd.v_desliga)})"
+            self.linhas += [f"C{ref}_ss {ref}_ss 0 1u",
+                            f"B{ref}_ss 0 {ref}_ss I=({liga}) ? 1e-6*max(min((1-V({ref}_ss))*1e5, {_num(1 / t_arranque)}), 0) : -1e-2*V({ref}_ss)"]
+            subida = f"*V({ref}_ss)"
+        self.linhas += [f"B{ref} {ref}_o {m} V=min({_num(vout)}{subida}, max({vin}-{_num(queda)}, 0))",
                         f"R{ref}_i {ni} {m} {R_ENTRADA_REG:g}"]
         ultimo = f"{ref}_o"
+        if self.externo:
+            self.linhas.append(f"V{ref}_am {ref}_o {ref}_a DC 0")
+            ultimo = f"{ref}_a"
+            dado = f"max(I(V{ref}_am), 0)"
+            if eficiencia > 0:
+                tensao = f"V({ref}_o)" if m == "0" else f"V({ref}_o,{m})"
+                dado += f"*{tensao}/({_num(eficiencia)}*max({vin}, 1))"
+            self.linhas.append(f"B{ref}_in {ni} {m} I={dado}+{_num(iq)}*min(max({vin}, 0), 1)")
         portas: list[tuple[str, str, float]] = []  # (nome, comando, a partir de que tensão fecha)
         if m != "0":  # o pino de massa acima disto não está na massa
             portas.append(("m", f"0 {m}", -V_MASSA_MAX))
-        if cmd is not None and cmd.net and not cmd.suposto:
+        if com_en:
             en = self.no(cmd.net)
             self.linhas.append(f"R{ref}_en {en} {m if cmd.solto is False else ni} {R_EN:g}")
             portas.append(("en", f"{en} {m}", cmd.v_desliga + 2 * HISTERESE_EN_V))
@@ -597,7 +678,7 @@ class _Gerador:
         return self.no(p.net) if p.net else livre
 
     def comportamental(self, comp: Component, r: Reconhecido) -> str | None:
-        """555, ampop, comparador ou porta lógica pelo modelo do pcbsim com os números da ficha."""
+        """555, ampop, comparador, porta lógica ou buffer pelo modelo do pcbsim com os números da ficha."""
         e, t, ref = r.peca.eletrico, r.tipo, comp.ref
         base = re.sub(r"\W", "_", ref)
         unidades = list(range(len(r.peca.unidades))) if r.peca.unidades else [None]
@@ -610,7 +691,17 @@ class _Gerador:
         def comum(papel: str) -> str | None:
             return self._no_papel(r, papel, unidades[0], f"{base}_{papel}")
 
+        def manda(papel: str, u: int | None, r_ohm: str) -> None:
+            p = (r.pino(papel, u) if u is not None and r.peca.unidades else None) or resolve_pin(comp, r.peca.pinos.get(papel, []))
+            if p is not None and p.net:
+                self.r.saidas_ci[p.net] = float(r_ohm)
+
+        # Um buffer é uma porta lógica com outros nomes nos pinos.
+        vcc, gnd, y, letras = ("alimentacao", "massa", "saida", ("entrada",)) if t == "buffer" else ("vcc", "gnd", "y", ("a", "b", "c", "d"))
+        if t == "buffer" and not e.get("funcao"):
+            return "tipo buffer sem valores elétricos na ficha"
         if t == "temporizador":
+            manda("saida", None, num("r_saida_ohm", 10))
             nos = {papel: self._no_papel(r, papel, None, f"{base}_{papel}")
                    for papel in ("gnd", "disparo", "saida", "reset", "controlo", "limiar", "descarga", "vcc")}
             if not all(nos[x] for x in ("gnd", "vcc", "saida", "disparo", "limiar")):
@@ -633,6 +724,7 @@ class _Gerador:
                 mais, menos, saida = (self._no_papel(r, x, u, f"{nome}_{x}") for x in ("mais", "menos", "saida"))
                 if saida is None or saida == f"{nome}_saida":
                     continue  # unidade fora do esquemático ou sem nada na saída: não muda o circuito
+                manda("saida", u, num("r_saida_ohm" if t == "ampop" else "r_on_ohm", 50))
                 if mais is None or menos is None:
                     return f"faltam os pinos mais e menos{f' na unidade {i + 1}' if len(unidades) > 1 else ''}"
                 if t == "ampop":
@@ -650,16 +742,17 @@ class _Gerador:
             funcao = str(e.get("funcao", "")).lower()
             if funcao not in FUNCOES_LOGICAS:
                 return f"funcao {funcao or '(em falta)'} desconhecida (uma de: {', '.join(sorted(FUNCOES_LOGICAS))})"
-            n_vcc, n_gnd = comum("vcc"), comum("gnd")
+            n_vcc, n_gnd = comum(vcc), comum(gnd)
             if n_vcc is None or n_gnd is None:
-                return "faltam os pinos vcc e gnd"
+                return f"faltam os pinos {vcc} e {gnd}"
             schmitt = bool(e.get("schmitt"))
             for i, u in enumerate(unidades):
                 nome = f"{base}_{i + 1}" if len(unidades) > 1 else base
-                saida = self._no_papel(r, "y", u, f"{nome}_y")
+                saida = self._no_papel(r, y, u, f"{nome}_y")
                 if saida is None or saida == f"{nome}_y":
                     continue  # porta fora do esquemático ou sem nada na saída
-                entradas = [n for x in ("a", "b", "c", "d") if (n := self._no_papel(r, x, u, f"{nome}_{x}")) is not None]
+                manda(y, u, num("r_saida_ohm", 50))
+                entradas = [n for x in letras if (n := self._no_papel(r, x, u, f"{nome}_{x}")) is not None]
                 if not entradas:
                     return f"falta o pino a{f' na unidade {i + 1}' if len(unidades) > 1 else ''}"
                 niveis = []
@@ -688,7 +781,8 @@ class _Gerador:
 def gerar(nl: Netlist, bib: Biblioteca, amb, rails: dict[str, float] | None = None, niveis: dict[int, str] | None = None,
           fechados: dict[str, bool] | None = None, pasta: Path | None = None, externo: bool = False,
           titulo: str = "pcbsim", externas: dict[str, float] | None = None,
-          amperimetros: set[str] | list[str] | None = None) -> NetlistSpice:
+          amperimetros: set[str] | list[str] | None = None, cargas: dict[str, tuple[float, float]] | None = None,
+          tracao: dict | None = None) -> NetlistSpice:
     """Netlist SPICE da placa `nl` (as ligações usadas na simulação).
 
     `niveis`: GPIO -> "0", "1" ou "z" (z = entrada, alta impedância). `externo`: as saídas
@@ -708,12 +802,16 @@ def gerar(nl: Netlist, bib: Biblioteca, amb, rails: dict[str, float] | None = No
       botão externo) é a fonte `VEXT_<nó>`, da mesma forma (desligada = `DESLIGADO_V`).
 
     `amperimetros`: LEDs com uma fonte de 0 V em série (`VAM_<ref>`), para a co-simulação
-    ler a corrente de cada um (`NetlistSpice.amperimetros`)."""
+    ler a corrente de cada um (`NetlistSpice.amperimetros`).
+
+    `cargas` (net -> (V, Ω)): o que está ligado do lado de fora às saídas com transístor. `tracao`
+    (`precarga.no_circuito`): acumulador, contactos, bobinas e condensador do sistema de tração."""
     g = _Gerador(nl, bib, pasta)
     g.externo = g.r.externo = externo
     g.cobre = getattr(amb, "origem", "") == "cobre da PCB"
     g.fechados = dict(fechados or {})
     mcu_ref = amb.mcu.ref if getattr(amb, "mcu", None) else ""
+    g.inercia = externo and bool(mcu_ref)
     rails = dict(rails if rails is not None else getattr(amb, "rails", {}) or {})
     en = getattr(amb, "energia", None)
     ligs = en.ligacoes if en is not None else alimentacao.arvore(nl, bib, amb).ligacoes
@@ -738,7 +836,7 @@ def gerar(nl: Netlist, bib: Biblioteca, amb, rails: dict[str, float] | None = No
         if porque:
             g.r.omitidos[comp.ref] = porque
     if (kit := g.passagens.get(mcu_ref)) is not None and kit.tipo == "regulador":  # o de um DevKit
-        g.regulador(mcu_ref, kit.entrada, kit.saida, kit.vout, kit.dropout_min, kit.comando)
+        g.regulador(mcu_ref, kit.entrada, kit.saida, kit.vout, kit.dropout_min, kit.comando, kit.eficiencia, kit.iq)
         g.r.origem[mcu_ref] = "ficha"
     # Alimentação: as fontes e baterias ligadas. Com várias na mesma net, ganha a de tensão mais alta.
     fontes: dict[str, Fonte] = {}
@@ -775,6 +873,9 @@ def gerar(nl: Netlist, bib: Biblioteca, amb, rails: dict[str, float] | None = No
         drive = _gpio_drive(nl, bib, mcu_ref)
         mcu = nl.components[mcu_ref]
         usados: set[str] = set()
+        rail = getattr(en, "mcu_rail", None) if externo else None
+        vdd = g.no(rail) if rail and _no(rail) != "0" else ""
+        dos_pinos: list[str] = []  # a corrente que cada pino a 1 tira da alimentação do MCU
         if externo:
             # Um GPIO cuja net não chega a nenhuma peça (nem a um conector nem a outro GPIO)
             # não muda nada no circuito: sem as fontes dele, o ngspice chama menos o Python.
@@ -793,7 +894,16 @@ def gerar(nl: Netlist, bib: Biblioteca, amb, rails: dict[str, float] | None = No
             nivel = (niveis or {}).get(gp, "z")
             fonte = f"VGPIO{gp}"
             if externo:
-                g.linhas += [f"{fonte} gpio{gp} 0 DC 0 EXTERNAL", _puxar(f"BGPIO{gp}", g.no(p.net), f"gpio{gp}", drive["r"])]
+                no, alvo, solto = g.no(p.net), "", ""
+                g.linhas.append(f"{fonte} gpio{gp} 0 DC 0 EXTERNAL")
+                if vdd and no not in ("0", vdd):
+                    alvo = f"V(gpio{gp})*V({vdd})/{_num(drive['v'])}"
+                    solto = (f"(V(pull{gp}) > 0.5) ? (V({no})-V({vdd}))/{R_PULL_MCU:g} : "
+                             f"((V(pull{gp}) < -0.5) ? V({no})/{R_PULL_MCU:g} : V({no})/{R_FUGA:g})")
+                    g.linhas.append(f"VPULL{gp} pull{gp} 0 DC 0 EXTERNAL")
+                    g.r.pulls[gp] = f"VPULL{gp}"
+                    dos_pinos.append(f"((V(gpio{gp}) > 0) ? max({alvo}-V({no}), 0)/{_num(drive['r'])} : 0)")
+                g.linhas.append(_puxar(f"BGPIO{gp}", no, f"gpio{gp}", drive["r"], alvo, solto))
                 g.r.gpios[gp] = fonte
                 continue
             if nivel not in ("0", "1"):
@@ -801,7 +911,17 @@ def gerar(nl: Netlist, bib: Biblioteca, amb, rails: dict[str, float] | None = No
             valor = f"DC {_num(drive['v'] if nivel == '1' else 0.0)}"
             g.linhas += [f"{fonte} gpio{gp} 0 {valor}", f"RGPIO{gp} gpio{gp} {g.no(p.net)} {_num(drive['r'])}"]
             g.r.gpios[gp] = fonte
+        if vdd:
+            g.linhas += ["VIMCU imcu 0 DC 0 EXTERNAL",
+                         f"BIMCU {vdd} 0 I=V(imcu)*min(max(V({vdd}), 0), 1)" + "".join(f"+{x}" for x in dos_pinos)]
+            g.r.mcu, g.r.mcu_net = "VIMCU", rail
     if externo:
+        g.r.tracao = _tracao(g, tracao) if tracao else {}
+        for k, (net, (v, r_ohm)) in enumerate(sorted((cargas or {}).items())):
+            if net in g.r.tracao.get("nets", ()) or g.no(net) == "0":
+                continue  # a bobina do sistema de tração já lá está
+            g.linhas += [f"VCARGA{k} carga{k} 0 DC {_num(v)}", f"RCARGA{k} carga{k} {g.no(net)} {_num(r_ohm)}"]
+            g.r.cargas[net] = (v, r_ohm)
         for net, r_ohm in sorted((externas or {}).items()):
             no = g.no(net)
             if no == "0":
@@ -818,6 +938,33 @@ def gerar(nl: Netlist, bib: Biblioteca, amb, rails: dict[str, float] | None = No
         corpo.insert(1, "* fora da simulação: " + ", ".join(f"{k} ({v})" for k, v in sorted(g.r.omitidos.items())))
     g.r.texto = "\n".join(corpo) + "\n"
     return g.r
+
+
+def _tracao(g: _Gerador, t: dict) -> dict:
+    """O sistema de tração nos nós da placa: o acumulador entre `mais` e `menos`, os contactos (o relé de
+    pré-carga para `entrada`, o AIR+ para `veiculo`, o AIR− entre `menos` e o negativo do veículo), o
+    condensador do inversor com a descarga dele, e a bobina de cada relé entre o SDC e a saída low-side.
+    Quem fecha os contactos é o `precarga.SistemaTracao`, com a tensão que o ngspice dá em cada bobina."""
+    mais, menos, veiculo = g.no(t["mais"]), g.no(t["menos"]), g.no(t["veiculo"])
+    g.linhas += ["VTS ts_acc_i " + menos + " DC 0 EXTERNAL", f"RTS ts_acc_i {mais} {_num(t['r_cabos_ohm'])}",
+                 f"CTS {veiculo} ts_veic_menos {_num(t['c_f'])}", f"RTS_desc {veiculo} ts_desc {_num(t['r_descarga_ohm'])}",
+                 f".model SW_TS SW(VT=0.5 VH=0.1 RON={R_CONTACTO} ROFF={R_ISOL_TS:g})"]
+    contactos = {"air_mais": (mais, veiculo), "air_menos": ("ts_veic_menos", menos), "descarga": ("ts_desc", "ts_veic_menos")}
+    if t.get("entrada"):
+        contactos["pre"] = (mais, g.no(t["entrada"]))
+    out = {"acumulador": "VTS", "contactos": {}, "bobinas": {}, "nets": set(), "nos": {"veic_mais": veiculo, "veic_menos": "ts_veic_menos", "menos": menos}}
+    for nome, (a, b) in contactos.items():
+        g.linhas += [f"VTSC_{nome} ctl_ts_{nome} 0 DC 0 EXTERNAL", f"STS_{nome} {a} {b} ctl_ts_{nome} 0 SW_TS"]
+        out["contactos"][nome] = f"VTSC_{nome}"
+    for nome, (net_a, net_b, r_ohm, l_h) in t["bobinas"].items():
+        a, b = g.no(net_a), g.no(net_b)
+        if l_h > 0:
+            g.linhas += [f"RTSB_{nome} {a} tsb_{nome} {_num(r_ohm)}", f"LTSB_{nome} tsb_{nome} {b} {_num(l_h)}"]
+        else:
+            g.linhas.append(f"RTSB_{nome} {a} {b} {_num(r_ohm)}")
+        out["bobinas"][nome] = (a, b)
+        out["nets"].add(net_b)
+    return out
 
 
 def _amperimetro(g: _Gerador, ref: str) -> None:

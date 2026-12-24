@@ -343,6 +343,7 @@ def _montar(amb, usada, bib, sch: Path, pcb: Path | None, usar_cobre: bool, cfg)
 
     amb.energia = energia.construir(usada, bib, amb, res)
     amb.dc = dc.construir(usada, bib, amb, res.rails)
+    projeto_sim.niveis_altos(usada, amb)
     eletrico.apply(amb, usada, bib, res)
     if not amb.dc.resolver({}).convergiu:
         amb.avisos.append(board.Aviso("aviso", "A solução DC da placa não convergiu: as tensões e as correntes do circuito podem estar erradas.", [], "eletrico"))
@@ -1295,7 +1296,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--flash", help="usa esta imagem de flash em vez de compilar")
     s.add_argument("--duracao", type=_positivo, help="segundos a simular (por omissão, até Ctrl+C)")
     s.add_argument("--sem-interface", action="store_true", help="não abre a janela (só terminal)")
-    s.add_argument("--circuito-dc", action="store_true", help="placa sem MCU ou sem firmware: só a solução DC (sem o ngspice a correr o circuito no tempo)")
+    s.add_argument("--circuito-dc", action="store_true", help="só a solução DC: a placa não corre no ngspice a par do firmware")
     s.add_argument("--sem-firmware", action="store_true", help="não compila nem corre o firmware: os pinos do MCU põem-se à mão no painel (ou com --entrada U1.GPIO5=1@2)")
     s.add_argument("--preparar", action="store_true", help="abre a janela no Preparar (sem compilar nem arrancar o QEMU)")
     s.add_argument("--serie", action="store_true", help="mostra a porta série no terminal")

@@ -104,6 +104,9 @@ elemento = "Q"                   # Q, D, M, X (subcircuito, por omissão)...
 pinos = ["c", "b", "e"]          # papéis da ficha (pinos/unidades), pela ordem do modelo
 ```
 
+`saidas = ["rxd"]` diz que papéis o modelo comanda (o MCU lê-os) e `r_saida_ohm` a resistência deles.
+`extra = "vbr=6"` passa parâmetros ao subcircuito.
+
 Sem `[peca.spice]`, o pcbsim usa os campos `Sim.*` do esquemático do KiCad (se os
 houver) ou um modelo feito com os números do `eletrico` (Vf, hFE, Vgs(th), Rds(on),
 CTR, bobina e contactos do relé). Os ficheiros dos fabricantes guardam-se com as
@@ -118,15 +121,18 @@ fabricante ou comportamental, com a página de cada valor) em `guardar_ficha` co
 `modelo_spice`. O pcbsim confere o `.subckt`/`.model`, as portas contra os `pinos` e
 corre-o no ngspice (`netlist_spice.validar_modelo`) antes de o guardar ao lado da ficha.
 
+Uma `protecao` com `vbr_v` (tensão de rutura; número, ou tabela por expressão regular do valor),
+`r_din_ohm`, `it_a` e `bidirecional` entra como TVS. Um regulador com `i_ss_a` e o papel `ss` arranca em
+C·Vref/I (ou em `t_arranque_s`; sem nada, um comutado leva 1 ms, suposto) e tira da entrada a corrente que entrega.
+
 ## CIs com modelo comportamental do pcbsim (`temporizador`, `ampop`, `comparador`, `logica`)
 
 Um 555, um ampop, um comparador ou uma porta lógica não precisa de um modelo do fabricante:
 o pcbsim tem um modelo comportamental para cada um destes tipos (`modelos/pcbsim.lib`), com
 os números do `eletrico` da ficha. Um campo em falta fica com o valor de um componente
 ideal (a omissão na tabela); os números vêm da datasheet, como nos outros tipos. Só o
-ngspice corre estes modelos (osciloscópio analógico e o circuito no tempo das placas sem
-MCU): na solução DC (multímetro, câmara térmica, `pcbsim validar`) as saídas destes CIs
-ficam soltas.
+ngspice corre estes modelos: no `pcbsim validar` (só a solução DC) as saídas destes CIs
+ficam soltas; a simular, a solução DC do multímetro e da térmica recebe do ngspice a tensão delas.
 
 | Tipo | Papéis dos pinos | `eletrico` (omissão) |
 |---|---|---|
