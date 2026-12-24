@@ -214,7 +214,10 @@ isolado AMC131M03 e o sistema de tração. O resto foi ensaiado em 24 placas e e
 
 **Limites**: só tensões positivas; as massas isoladas contam como 0 V (uma ligação errada entre os dois lados
 não se nota); a resistência das pistas conta, a indutância e a capacidade não; o potenciómetro da placa fica
-a meio e um flip-flop começa com Q a 0; os bits do CAN, SPI e I2C não entram no circuito.
+a meio e um flip-flop começa com Q a 0; os bits do SPI e do I2C não entram no circuito,
+e os da porta série e do CAN só entram com uma ponta analógica do osciloscópio nessas nets ou até duas peças adiante
+(a simulação fica mais lenta enquanto ela lá estiver: na ELP, de 1,9 para 6,6 s reais por s simulado). O baud
+é sempre 115200 e a força do nó CAN no barramento é a nominal da ISO 11898-2, não a de um nó concreto.
 
 Com as fichas, `src/pcbsim/eletrico.py`:
 

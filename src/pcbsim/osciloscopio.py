@@ -445,6 +445,35 @@ def nets_can(placa, bib) -> tuple[set[str], set[str]]:
     return barramento, tx
 
 
+def pares_can(placa, bib) -> list[tuple[str, str]]:
+    """(net do CANH, net do CANL) de cada transcetor CAN da placa."""
+    from .biblioteca import so_montadas
+
+    out: list[tuple[str, str]] = []
+    for comp in so_montadas(placa.nl).components.values() if placa is not None else ():
+        rec = bib.identificar(comp) if bib is not None else None
+        h = _pino_de(rec, comp, ("canh",), ["CANH", "CAN_H"])
+        lo = _pino_de(rec, comp, ("canl",), ["CANL", "CAN_L"])
+        if h is not None and lo is not None and h.net and lo.net and (h.net, lo.net) not in out:
+            out.append((h.net, lo.net))
+    return out
+
+
+def transicoes(bits: list[int], t: float, bit: float) -> list[tuple[float, int]]:
+    """Os flancos de uma sequência de bits que começa em t, com a linha antes em repouso (1)."""
+    out, antes = [], 1
+    for k, x in enumerate(bits):
+        if x != antes:
+            out.append((t + k * bit, x))
+            antes = x
+    return out
+
+
+def bits_uart(dados: bytes) -> list[int]:
+    """8N1: start, 8 bits com o LSB primeiro e stop, por byte."""
+    return [x for b in dados for x in ([0] + [(b >> i) & 1 for i in range(8)] + [1])]
+
+
 # --- relógio de um oscilador ------------------------------------------------------------
 def frequencia_hz(texto: str) -> float | None:
     """'8.192MHz', '8,192 MHz', '32.768kHz' -> Hz."""

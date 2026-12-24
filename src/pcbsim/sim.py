@@ -24,10 +24,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import eletrico, netlist_spice, osciloscopio, pwm
+from . import eletrico, netlist_spice, nomes, osciloscopio, pwm
 from .biblioteca import so_montadas
 from .board import Ambiente, Periferico
 from .energia import MAX_ITER
+from .netlist_spice import DESLIGADO_V
 from .precarga import R_CABOS_OHM, no_circuito, valida_frame
 from .qemu import GpioState, GpioTracker, QemuError, QemuRunner, adc_gpio
 
@@ -39,6 +40,11 @@ R_IMPOE_OHM = 100e3
 CAN_MAX_PERIODICAS = 64  # as que o nó CAN do QEMU guarda (MAX_PER em pcbsim_can.c)
 CIRCUITO_MIN_S = 0.005  # com as saídas a mudar, o circuito resolve-se no máximo a cada 5 ms (virtuais)
 R_FONTE_EXTERNA_OHM = 100.0  # sinal, potenciómetro ou fonte num conector
+ATRASO_BITS_MAX_S = 0.5  # bits da UART e do CAN à espera de vez no circuito; o que passar disto não entra
+# O nó CAN do pcbsim no barramento, num bit dominante: 4 V e 1 V por 15 Ω, que com os 60 Ω das duas
+# terminações dão os 3,5 V e 1,5 V nominais da ISO 11898-2.
+V_NO_CAN = (4.0, 1.0)
+R_NO_CAN_OHM = 15.0
 COSIM_SEM_PEDIDO_S = 3.0  # a co-simulação com o ngspice para se a janela deixar de pedir canais analógicos
 # Placa sem MCU com o circuito no tempo (ngspice sempre a correr): sondas dos LEDs, das bobinas dos relés e
 # dos pinos (a ponte em C tem 1024; ficam algumas para as pontas do osciloscópio) e amostras guardadas por
@@ -860,6 +866,13 @@ class Simulacao:
         self._flancos: dict[int, list[tuple[float, str]]] = {}
         self._lock_flancos = threading.Lock()
         self._nivel_pino: dict[int, str] = {}
+        # Bits da UART e do CAN que vão para o ngspice, com uma ponta analógica por perto (`_quer_bits`):
+        # pino ou net -> [(t, 0 ou 1)] por correr; `_bits_fim`: quando a linha volta a ficar livre.
+        self._bits: dict[int | str, list[tuple[float, int]]] = {}
+        self._bits_v: dict[int | str, int] = {}
+        self._bits_fim: dict[str, float] = {}
+        self._perto_de: dict[str, set[str]] = {}
+        self._pares_can: list[tuple[str, str]] | None = None
         self._cosim_quer: set[str] = set()  # pontas do osciloscópio: nets, ou pads ("GND@J1.2")
         self._mm: dict[str, float] = {}  # pontas do multímetro -> quando se leram pela última vez
         self._cosim_pedido = 0.0  # quando foi o último pedido (relógio do Mac)
@@ -942,10 +955,53 @@ class Simulacao:
                 pass
 
     def _on_serial(self, line: str) -> None:
-        self.osc.uart((line + "\n").encode("utf-8", "replace"), self.tempo())
+        self._uart_no_osciloscopio((line + "\n").encode("utf-8", "replace"))
         with self._lock:
             self.serial = (self.serial + [line])[-500:]
         self._emit("serie", {"linha": line})
+
+    def _uart_no_osciloscopio(self, dados: bytes) -> None:
+        placa = getattr(self.ambiente, "dc", None)
+        tx = osciloscopio._gpio_tx(getattr(self.ambiente.mcu, "familia", None)) if self.ambiente.mcu is not None else None
+        net = placa.gpio_net.get(tx) if placa is not None and tx is not None else None
+        fim = self.tempo()
+        if net and self._quer_bits(net):
+            bit = 1.0 / self.osc.baud
+            with self._lock_flancos:
+                t = max(fim, self._bits_fim.get("uart", 0.0))
+                if t - fim <= ATRASO_BITS_MAX_S:  # com a linha entupida (o QEMU escreve sem esperar), o resto só no canal lógico
+                    bits = osciloscopio.bits_uart(dados)
+                    self._bits.setdefault(tx, []).extend(osciloscopio.transicoes(bits, t, bit))
+                    fim = self._bits_fim["uart"] = t + len(bits) * bit
+        self.osc.uart(dados, fim)
+
+    def _quer_bits(self, net: str) -> bool:
+        """Há uma ponta analógica nesta net ou no que ela comanda (até duas peças adiante)? Só então os bits
+        entram no ngspice: cada flanco custa-lhe uns 15 pontos da placa inteira."""
+        if self.cosim is None or not self._cosim_quer:
+            return False
+        if net not in self._perto_de:
+            from .biblioteca import so_montadas
+
+            placa, mcu = self.ambiente.dc, self.ambiente.mcu
+            pecas = [{p.net for p in c.pins.values() if p.net} for c in so_montadas(placa.nl).components.values()
+                     if mcu is None or c.ref != mcu.ref]
+            perto = {net}
+            for _ in range(2):
+                perto |= {n for ns in pecas if ns & perto for n in ns if n not in placa.rails and not nomes.e_massa(n)}
+            self._perto_de[net] = perto
+        return bool(self._perto_de[net] & self._nets_das_pontas(set(self._cosim_quer)))
+
+    def _tirar_bits(self, ate: float) -> dict[int | str, list[tuple[float, int]]]:
+        """Os bits até `ate`, por pino (UART e TXD do CAN) ou net (o nó CAN); os outros ficam."""
+        with self._lock_flancos:
+            out = {}
+            for k, fl in self._bits.items():
+                n = bisect_right(fl, ate + 1e-12, key=lambda x: x[0])
+                out[k], self._bits[k] = fl[:n], fl[n:]
+                if n:
+                    self._bits_v[k] = fl[n - 1][1]
+            return out
 
     def _on_gpio(self, state: GpioState, gpio: int, level: int) -> None:
         if self.ambiente.alimentacao:
@@ -1145,7 +1201,7 @@ class Simulacao:
                 if tem_tracao:
                     self._passo_tracao(agora - antes)
                 if r.can and agora >= prox_can and tem_can:
-                    prox_can = agora + 0.1
+                    prox_can = agora + (0.0 if self._bits_can() else 0.1)  # com os bits no circuito, a cada passo
                     self._ler_can()
                 if r.i2c and agora >= prox_ecra:
                     prox_ecra = agora + 1 / 15
@@ -1377,10 +1433,41 @@ class Simulacao:
                 except ValueError:
                     continue
         bitrate = self.bitrate_can()
+        if (fw or no) and (alvo := self._bits_can()):
+            fw, no = self._can_no_circuito(fw, no, bitrate, *alvo)
         if fw:
             self.osc.can(fw, bitrate, osciloscopio.CAN_TX)
         if fw or no:
             self.osc.can(sorted(fw + no, key=lambda x: x[0]), bitrate, osciloscopio.CAN)
+
+    def _bits_can(self) -> tuple[list[int], list[tuple[str, str]]] | None:
+        """(GPIOs do TXD, pares CANH/CANL) se os bits do CAN vão para o ngspice, senão None."""
+        if self.cosim is None or not self._cosim_quer:
+            return None
+        placa = self.ambiente.dc
+        if self._pares_can is None:
+            self._pares_can = osciloscopio.pares_can(placa, self.ambiente.bib)
+        _, tx = osciloscopio.nets_can(placa, self.ambiente.bib) if self._pares_can else (set(), set())
+        if not any(self._quer_bits(n) for n in tx | {h for h, _ in self._pares_can}):
+            return None
+        return [g for g, n in placa.gpio_net.items() if n in tx], self._pares_can
+
+    def _can_no_circuito(self, fw, no, bitrate: float, gpios, pares):
+        """Põe as tramas no ngspice, uma de cada vez no barramento e a partir de agora (o que já passou não se
+        refaz). Devolve-as com as horas a que passam, para o canal lógico bater certo com o analógico."""
+        agora, bit = self.tempo(), 1.0 / bitrate
+        novas: tuple[list, list] = ([], [])
+        with self._lock_flancos:
+            for t, k, resto in sorted([(x[0], 0, x[1:]) for x in fw] + [(x[0], 1, x[1:]) for x in no], key=lambda x: x[:2]):
+                t = max(t, agora, self._bits_fim.get("can", 0.0))
+                novas[k].append((t, *resto))
+                bits = osciloscopio.bits_can(*resto)
+                self._bits_fim["can"] = t + (len(bits) + 3) * bit
+                if t - agora > ATRASO_BITS_MAX_S:
+                    continue
+                for alvo in (gpios if k == 0 else [n for par in pares for n in par]):
+                    self._bits.setdefault(alvo, []).extend(osciloscopio.transicoes(bits, t, bit))
+        return novas
 
     def _i2c(self) -> dict[str, dict]:
         """O QEMU tem um ecrã e um sensor no I2C0: ativa os que a placa tem."""
@@ -1749,6 +1836,10 @@ class Simulacao:
             pino = placa.nl.components.get(ref).pins.get(num) if ref in placa.nl.components else None
             if pino is not None and pino.net:
                 out[pino.net] = self._r_externa(pino.net) if (m.analogico or m.p.tipo == "entrada") else R_BOTAO_EXTERNO_OHM
+        if any(isinstance(m, CanModel) for m in self.models):  # o nó CAN: só puxa o barramento nos bits dominantes
+            for par in osciloscopio.pares_can(placa, self.ambiente.bib):
+                for net in par:
+                    out.setdefault(net, R_NO_CAN_OHM)
         return out
 
     def _tirar_flancos(self, ate: float) -> tuple[dict[int, list[tuple[float, str]]], set[int]]:
@@ -1778,8 +1869,17 @@ class Simulacao:
             for g in cs.ns.so_pull & flancos.keys():
                 if placa.gpio_net.get(g) not in vistas:
                     del flancos[g]
+        bits = self._tirar_bits(agora)
+        if parado:  # em reset não se transmite: o que faltava perde-se
+            with self._lock_flancos:
+                for k in [k for k in self._bits if isinstance(k, int)]:
+                    del self._bits[k]
+                    self._bits_v.pop(k, None)
         for g in cs.ns.gpios:
             nivel, fl = niveis.get(g, "z"), [] if parado else flancos.get(g, [])
+            if g in bits and not parado:
+                cs.pino(g, str(self._bits_v.get(g, 1)), v_io, None, 0, [(t - self._cosim_t0, str(x)) for t, x in bits[g]])
+                continue
             if g in por_vir and not parado:  # escreveu-o já depois da paragem do relógio: é do passo seguinte
                 nivel = fl[-1][1] if fl else self._nivel_pino.get(g, nivel)
             elif fl and fl[-1][1] != nivel:  # mudou sem ser por uma escrita (o PWM, um reset): no fim do passo
@@ -1805,8 +1905,14 @@ class Simulacao:
         for net in cs.ns.fontes:
             cs.alimentacao(net, tensoes.get(net, placa.rails.get(net, 0.0)))
         ext = self.externas()
+        can = {net: v for par in self._pares_can or () for net, v in zip(par, V_NO_CAN)}
         for net in cs.ns.externas:
-            cs.externa(net, ext[net][0] if net in ext else None)
+            if net in can and (fl := bits.get(net)):
+                cs.eventos(cs.ns.externas[net], [(t - self._cosim_t0, DESLIGADO_V if x else can[net]) for t, x in fl])
+            elif net in can and net not in ext:
+                cs.externa(net, can[net] if self._bits_v.get(net) == 0 else None)
+            else:
+                cs.externa(net, ext[net][0] if net in ext else None)
 
     def _passo_cosim(self, agora: float) -> None:
         if self._tempo_spice:  # placa sem MCU: o ngspice corre sempre, com a placa inteira
@@ -2415,6 +2521,7 @@ class Simulacao:
         with self._lock:
             self.ambiente = ambiente
             self.models = models
+            self._perto_de, self._pares_can = {}, None
         self._manter_estado(antes)
         en = getattr(ambiente, "energia", None)
         if en is not None and en.fontes:
