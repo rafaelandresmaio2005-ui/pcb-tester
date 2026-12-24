@@ -2175,7 +2175,7 @@ function oscNome(id) {
   if (id === "can") return "CAN";
   if (id === "can_tx") return "CAN TX";
   if (id.startsWith("clk:")) return "relógio " + id.slice(4);
-  return id === "uart" ? "UART" : id.startsWith("V:") ? "V " + id.slice(2) : /^GPIO\d+$/.test(id) ? nomeGpio(+id.slice(4)) : id; }
+  return id === "uart" ? "UART" : id.startsWith("V:") ? "V " + id.slice(2).replace("@", " · ") : /^GPIO\d+$/.test(id) ? nomeGpio(+id.slice(4)) : id; }
 
 function oscCanal(i) { const p = osc.pontas[i]; return p ? p.canais[p.modo] || "" : ""; }
 function oscCanalTrigger() { const v = $("osc-trig").value; return v === "" ? "" : oscCanal(+v); }

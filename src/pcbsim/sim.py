@@ -42,6 +42,8 @@ COSIM_SEM_PEDIDO_S = 3.0  # a co-simulação com o ngspice para se a janela deix
 # Placa sem MCU com o circuito no tempo (ngspice sempre a correr): sondas dos LEDs, das bobinas dos relés e
 # dos pinos (a ponte em C tem 1024; ficam algumas para as pontas do osciloscópio) e amostras guardadas por
 # sonda entre duas leituras (lê-se em cada passo). O que não couber segue a solução DC, com um aviso.
+MULTIMETRO_S = 0.1  # o multímetro mostra a média deste tempo (s)
+MULTIMETRO_SEM_PEDIDO_S = 2.0  # sem leituras há este tempo, a ponta dele deixa de se seguir no ngspice
 TEMPO_MAX_SONDAS = 960
 PASSO_LIGAR_S, T_LIGAR_MAX_S = 5e-4, 1.0  # com a placa a ligar: de quanto em quanto se vê o EN, e até quando se espera
 PASSO_CI_V = 0.05  # V: a saída de um CI do ngspice só passa à solução DC quando muda disto
@@ -850,7 +852,8 @@ class Simulacao:
         # Co-simulação com o ngspice (osciloscópio analógico): só enquanto a janela a pede.
         self.cosim = None  # cosim.CoSim a correr
         self._cosim_t0 = 0.0  # tempo da simulação em que começou
-        self._cosim_quer: set[str] = set()  # nets pedidas
+        self._cosim_quer: set[str] = set()  # pontas do osciloscópio: nets, ou pads ("GND@J1.2")
+        self._mm: dict[str, float] = {}  # pontas do multímetro -> quando se leram pela última vez
         self._cosim_pedido = 0.0  # quando foi o último pedido (relógio do Mac)
         self._cosim_erro = ""
         self._cosim_erro_nets: set[str] = set()  # as pontas que se pediam quando o ngspice falhou
@@ -1625,9 +1628,13 @@ class Simulacao:
         Uma net que só liga a peças sem modelo SPICE (ex.: CAN_H/CAN_L com o transcetor e o
         TVS omitidos) não existe na netlist: o canal fica sem amostras."""
         cs = self.cosim
-        if cs is None or cs.ns.tem(net):
+        if cs is None:
             return None
-        placa = self.ambiente.dc
+        if cs.ns.no(net) == "0" and "@" in net:
+            return "é a massa do MCU, a referência do osciloscópio"
+        if cs.ns.tem(net):
+            return None
+        placa, net = self.ambiente.dc, net.rpartition("@")[0] or net
         pecas = sorted({c.ref for c in placa.nl.components.values() for p in c.pins.values()
                         if p.net and p.net.lstrip("/") == net.lstrip("/")})
         omitidas = [f"{r} {placa.nl.components[r].value} ({cs.ns.omitidos[r]})".replace("  ", " ")
@@ -1636,10 +1643,68 @@ class Simulacao:
             return "só liga a peças sem modelo SPICE: " + ", ".join(omitidas)
         return "não liga a nenhuma peça com modelo SPICE"
 
+    def ponta_v(self, texto: str) -> str | None:
+        """Uma ponta analógica como a simulação a conhece: a net ("/SDA") ou um pad dela ("GND@J1.2"); None se não existe."""
+        for net in self.nets_analogicas():
+            if net.lstrip("/") == texto.lstrip("/"):
+                return net
+        base, _, pad = texto.rpartition("@")
+        ref, _, num = pad.rpartition(".")
+        comp = self.ambiente.dc.nl.components.get(ref) if base else None
+        pino = comp.pins.get(num) if comp is not None else None
+        return f"{pino.net}@{pad}" if pino is not None and pino.net and pino.net.lstrip("/") == base.lstrip("/") else None
+
+    def ponta_do_pad(self, net: str, alvo: str) -> str | None:
+        """O que o osciloscópio analógico vê com a ponta em `alvo` ("J1.2"), que está nesta net: a net, ou só esse
+        pad quando a resistência das pistas o põe a outra tensão. None se não há nada para ver (a massa de referência)."""
+        cobre = getattr(self.ambiente, "quedas", None)
+        ref, _, num = alvo.rpartition(".")
+        if cobre is not None and self.resistencia_pistas and self.circuito_spice and net in cobre.redes and (ref, num) in cobre.redes[net].indice:
+            ns = self.cosim.ns if self.cosim is not None else self._netlist_pads()
+            if ns is not None and ns.nos_pino.get((ref, num), ns.no(net)) != ns.no(net):
+                return f"{net}@{alvo}"
+        return net if net in self.nets_analogicas() else None
+
+    def _netlist_pads(self):
+        """A netlist da placa só para saber que pads têm um nó seu, antes de o ngspice arrancar."""
+        try:
+            return self._netlist_tempo()
+        except Exception:  # noqa: BLE001 — o arranque do circuito dirá porquê
+            return None
+
+    def tensao_no_ngspice(self, ponta: str) -> float | None:
+        """A tensão média de uma ponta (uma net, ou "net@REF.pad") nos últimos `MULTIMETRO_S`, à massa do MCU, com a
+        placa a correr no ngspice; None se não está, ou se esta net não existe para ele."""
+        cs = self.cosim
+        if not self._tempo_spice or cs is None or not cs.ns.tem(ponta):
+            return None
+        if cs.ns.no(ponta) == "0":
+            return 0.0
+        canal, nova = osciloscopio.canal_v(ponta), ponta not in self._mm
+        with self._lock:
+            self._mm[ponta] = time.monotonic()
+        for _ in range(30 if nova else 1):  # a primeira leitura espera pelas primeiras amostras
+            agora = self.tempo()
+            m = self.osc.forma_analogica(canal, max(agora - MULTIMETRO_S, 0.0), agora)["medidas"]
+            if "v_media" in m:
+                return m["v_media"]
+            if not self.runner.running():
+                break
+            time.sleep(0.01)
+        return cs.ultimo.get(ponta)
+
+    def _pontas(self) -> set[str]:
+        """As nets e os pads que os instrumentos seguem agora: o osciloscópio e o multímetro."""
+        if not self._mm:
+            return self._cosim_quer
+        limite = time.monotonic() - MULTIMETRO_SEM_PEDIDO_S
+        with self._lock:
+            self._mm = {p: t for p, t in self._mm.items() if t > limite}
+            return self._cosim_quer | set(self._mm)
+
     def pedir_analogico(self, nets: list[str]) -> dict:
-        """A janela quer ver estas nets: a co-simulação arranca (ou continua) no próximo passo."""
-        conhecidas = {n.lstrip("/"): n for n in self.nets_analogicas()}
-        quer = {conhecidas[n.lstrip("/")] for n in nets if n.lstrip("/") in conhecidas}
+        """A janela quer ver estas pontas: a co-simulação arranca (ou continua) no próximo passo."""
+        quer = {p for n in nets if (p := self.ponta_v(n)) is not None}
         with self._lock:
             if self.cosim is None and time.monotonic() - self._cosim_pedido > COSIM_SEM_PEDIDO_S:
                 self._cosim_erro = ""  # o osciloscópio esteve fechado: tentar outra vez
@@ -1700,7 +1765,8 @@ class Simulacao:
             self._parar_cosim()
             self._cosim_quer = set()
             return
-        if not self._tempo_spice and self.cosim is not None and self.cosim.ns.recorte is not None and not self._cosim_quer <= self.cosim.ns.recorte:
+        nets = {p.rpartition("@")[0] if p not in self.ambiente.dc.nl.nets and "@" in p else p for p in self._cosim_quer}
+        if not self._tempo_spice and self.cosim is not None and self.cosim.ns.recorte is not None and not nets <= self.cosim.ns.recorte:
             self._parar_cosim()  # uma ponta nova fora do pedaço que se está a simular: recortar outra vez
         if self.cosim is None:
             # Depois de uma falha, volta a tentar-se quando se pedem outras pontas ou se volta a abrir o osciloscópio.
@@ -1719,7 +1785,7 @@ class Simulacao:
                 sol = self._ultima_sol or self.solucao_dc()
                 fixas = {n: (sol.nets.get(n) if sol is not None and sol.nets.get(n) is not None else placa.rails.get(n, 0.0))
                          for n in ns.rigidas}
-                ns = netlist_spice.recortar(ns, self._cosim_quer, fixas) or ns
+                ns = netlist_spice.recortar(ns, nets, fixas) or ns
                 cs = cosim.CoSim(ns)
                 for net in set(placa.gpio_net.values()) | self._cosim_quer:
                     cs.sondar(net)
@@ -1733,7 +1799,7 @@ class Simulacao:
         cs = self.cosim
         if not self._cosim_recolher():
             return
-        for net in self._cosim_quer:
+        for net in self._pontas():
             cs.sondar(net)
         self._cosim_entradas(cs)
         if not cs.lancar(agora - self._cosim_t0):
@@ -1753,9 +1819,9 @@ class Simulacao:
             self._cosim_falhou(cs)
             return False
         t0 = self._cosim_t0
-        amostras = cs.ler_amostras()
+        amostras, pontas = cs.ler_amostras(), self._pontas()
         for net, pts in amostras.items():
-            if net not in self._internas and (not self._tempo_spice or net in self._cosim_quer):  # só as pontas pedidas ocupam memória
+            if net not in self._internas and (not self._tempo_spice or net in pontas):  # só as pontas pedidas ocupam memória
                 self.osc.amostras(osciloscopio.canal_v(net), [(t0 + t, v) for t, v in pts])
         if self._tempo_spice:
             self._aplicar_tempo(cs, amostras)

@@ -5,7 +5,7 @@ from placas import CU_MM, ESP, LDO, NMOS, J, R, com_pcb, mensagens, netlist, pec
 
 np = pytest.importorskip("numpy")
 
-from pcbsim import biblioteca, netlist_spice, pistas, projeto_sim, quedas, spice  # noqa: E402
+from pcbsim import biblioteca, multimetro, netlist_spice, osciloscopio, pistas, projeto_sim, quedas, spice  # noqa: E402
 
 com_ngspice = pytest.mark.skipif(not spice.disponivel(), reason="sem libngspice")
 
@@ -129,3 +129,39 @@ def test_pads_que_sao_o_mesmo_metal():
     m = pistas.metal(esp, bib.identificar(esp), {"10", "11"})
     assert m["1"] == m["38"] and m["10"] != m["11"]
     assert netlist(ldo).components["U2"] is ldo
+
+
+def test_ohm_entre_dois_pads_da_mesma_net(tmp_path):
+    amb = _carga(tmp_path)
+    m = multimetro.medir(amb.dc, None, "ohm", "J1.1", "R1.1", redes=amb.quedas.redes)
+    assert m.valor == pytest.approx(r_pista(100, 0.2), rel=1e-6) and "cobre" in m.nota and m.texto == "0,251 Ω"
+    assert multimetro.medir(amb.dc, None, "ohm", "J1.1", "R1.1").valor == 0.0  # sem a PCB, uma net é um só ponto
+    assert multimetro.medir(amb.dc, None, "continuidade", "J1.1", "R1.1", redes=amb.quedas.redes).bip
+
+
+@com_ngspice
+def test_instrumentos_leem_no_pad(tmp_path):
+    """A massa do conector fica abaixo da do MCU: o multímetro e o osciloscópio veem-no com a ponta nesse pad."""
+    from test_placa_no_ngspice import correr
+
+    amb, visto = _sensor(tmp_path), {}
+    massa = amb.quedas.redes["GND"].resistencia(("J1", "2"), ("U1", "1"))
+
+    def programa(t, fw):
+        sim = fw.tracker.on_change.__self__
+        if t < 0.005:
+            return
+        visto["canal"] = osciloscopio.ponta(sim, "J1.2")["canais"]["analogico"]
+        sim.pedir_analogico([visto["canal"][2:]])
+        visto["mm"] = multimetro.medir(amb.dc, sim.solucao_dc(), "v", "J1.2", "U1.1", ler=sim.tensao_no_ngspice)
+        visto["fonte"] = multimetro.medir(amb.dc, sim.solucao_dc(), "v", "J1.1", "J1.2", ler=sim.tensao_no_ngspice)
+        visto["osc"] = sim.osc.forma_analogica(visto["canal"], 0.0, t)["medidas"]
+        with pytest.raises(osciloscopio.ErroPonta, match="massa"):
+            osciloscopio.ponta(sim, "U1.1")
+
+    correr(amb, programa, 0.02)
+    i = 3.3 / (10 + massa + 5 * massa / 100 + r_pista(105, 1.0)) + amb.energia.i_mcu
+    assert visto["canal"] == "V:GND@J1.2"
+    assert visto["mm"].valor == pytest.approx(-i * massa, rel=0.01)
+    assert visto["osc"]["v_media"] == pytest.approx(-i * massa, rel=0.05)
+    assert visto["fonte"].valor == pytest.approx(3.3, abs=1e-3)

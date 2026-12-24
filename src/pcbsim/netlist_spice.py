@@ -101,6 +101,11 @@ class NetlistSpice:
     nos_pino: dict[tuple[str, str], str] = field(default_factory=dict)
 
     def no(self, net: str) -> str:
+        """O nó de uma net, ou o de um pad dela ("+3V3@U2.2", as pontas dos instrumentos)."""
+        if net not in self.nos and "@" in net:
+            base, _, pad = net.rpartition("@")
+            ref, _, num = pad.rpartition(".")
+            return self.nos_pino.get((ref, num)) or self.no(base)
         return self.nos.get(net, _no(net))
 
     def no_pino(self, ref: str, pad: str, net: str) -> str:

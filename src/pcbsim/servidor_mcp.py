@@ -877,7 +877,7 @@ def t_medir(a: dict) -> str:
     modo = a.get("modo") or "v"
     try:
         m = multimetro.medir(placa, sol, modo, a.get("vermelha") or "", a.get("preta") or None, a.get("ref") or "",
-                             _interruptores(a))
+                             _interruptores(a), redes=getattr(getattr(amb, "quedas", None), "redes", None))
     except multimetro.ErroMedida as e:
         raise ErroFerramenta(str(e))
     if m.modo == "a":

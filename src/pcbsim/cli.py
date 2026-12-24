@@ -1045,8 +1045,7 @@ def _manter_pontas(sim, pontas: list[str]) -> None:
     import threading
 
     nets = [p.removeprefix("V:") for p in pontas]
-    conhecidas = {n.lstrip("/") for n in sim.nets_analogicas()}
-    fora = [n for n in nets if n.lstrip("/") not in conhecidas]
+    fora = [n for n in nets if sim.ponta_v(n) is None]
     if fora:
         print(f"Aviso: sem estas nets no circuito SPICE: {', '.join(fora)}")
 

@@ -336,8 +336,8 @@ def test_ponta_no_terminal_pede_a_net(capsys):
             def running():
                 return _Sim.vivo
 
-        def nets_analogicas(self):
-            return ["/CAN_H"]
+        def ponta_v(self, texto):
+            return "/CAN_H" if texto == "CAN_H" else None
 
         def pedir_analogico(self, nets):
             self.pedidos.append(list(nets))

@@ -580,8 +580,9 @@ def ponta(sim, alvo: str) -> dict:
     alvo: 'REF.pino' (ou o nome de uma net). Diz a net e os canais que se podem ver lá:
     lógico (o GPIO do MCU nessa net), UART (se a net é a do TX), CAN (nets de um transcetor:
     `can` no barramento e no RXD, `can_tx` no TXD), relógio (saída de um oscilador) e
-    analógico (V:<net>, ngspice). `padrao` é o que a janela escolhe primeiro: UART, CAN,
-    relógio, lógico e por fim analógico.
+    analógico (V:<net>, ngspice; V:<net>@REF.pino num pad que a resistência das pistas põe a outra
+    tensão, incluindo os de massa). `padrao` é o que a janela escolhe primeiro: UART, CAN, relógio,
+    lógico e por fim analógico.
     """
     from . import multimetro
 
@@ -604,8 +605,8 @@ def ponta(sim, alvo: str) -> dict:
     rel = relogios(placa, getattr(sim.ambiente, "bib", None)).get(net)
     if rel is not None:
         canais["relogio"] = PREFIXO_RELOGIO + rel[0]
-    if hasattr(sim, "nets_analogicas") and net in sim.nets_analogicas():
-        canais["analogico"] = canal_v(net)
+    if hasattr(sim, "ponta_do_pad") and (p := sim.ponta_do_pad(net, alvo)):
+        canais["analogico"] = canal_v(p)
     padrao = canais["uart"] or canais["can"] or canais["relogio"] or canais["logico"] or canais["analogico"]
     if padrao is None:
         if net in getattr(placa, "rails", {}) and placa.rails[net] == 0.0:
