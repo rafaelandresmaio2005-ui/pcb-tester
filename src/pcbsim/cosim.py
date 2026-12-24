@@ -18,10 +18,11 @@ O passo do ngspice é fino (`passo_max_s`) só durante `JANELA_FINA_S` depois de
 fonte mudar; com tudo parado, o ngspice escolhe o passo pelo erro até `PASSO_GROSSO_S`
 (a placa inteira a 10 µs fixos custava ~30 ms de cálculo por ms simulado).
 
-Os níveis dos GPIO só se sabem no fim de cada passo do QEMU (o rasto não traz o tempo
-de cada escrita): mudam no ngspice no início do passo seguinte. A resolução do tempo no
-circuito é a do ngspice (passo máximo `passo_max_s`), a dos flancos do firmware é a do
-relógio do pcbsim.
+O ngspice anda sempre um passo atrás do QEMU: quando calcula um, já se sabe o que o firmware
+fez nele. Com o QEMU do pcbsim, o rasto traz o tempo de cada escrita nos GPIO e os flancos
+entram no instante certo (`eventos`: um ponto em cada um e passos finos a seguir); com um
+QEMU sem isso, mudam no início do passo. O que o circuito impõe às entradas só chega ao
+firmware no fim do passo.
 
 Uso:
 
@@ -44,6 +45,7 @@ from __future__ import annotations
 import ctypes
 import math
 import threading
+from bisect import bisect_right
 from collections import deque
 
 from . import pwm
@@ -53,6 +55,10 @@ from .spice import ErroSpice, Ngspice
 PASSO_MAX_S = 10e-6  # passo máximo do transitório perto de uma mudança: 10 µs (100 pontos por ms)
 PWM_MAX_HZ = 20e3  # até aqui um PWM entra no circuito com os flancos dele; acima, pela tensão média
 PASSO_GROSSO_S = 1e-3  # passo máximo quando nada mudou há JANELA_FINA_S (o ngspice escolhe, pelo erro)
+DEPOIS_S = 1e-7  # o primeiro ponto a seguir a uma fonte que muda no início de um passo do relógio
+# O passo a seguir a um flanco: daí o ngspice cresce-o sozinho pelo erro dele. Num RC de 0,1 µs a 1 ms, com impulsos
+# de 1 µs a 1 ms, o erro fica abaixo de 1 %; com uma fração do impulso (1/50), um RC de 0,1 µs saía 20 % ao lado.
+PRIMEIRO_S = 1e-8
 JANELA_FINA_S = 1e-4  # depois de uma fonte mudar, o passo fica <= PASSO_MAX_S durante este tempo (10 pontos)
 MAX_AMOSTRAS = 400_000  # por sonda, até se lerem
 
@@ -82,6 +88,13 @@ class CoSim:
         paradas = [ns.mcu, *ns.pulls.values(), ns.tracao.get("acumulador"), *ns.tracao.get("contactos", {}).values()]
         self.valores.update({f.lower(): 0.0 for f in paradas if f})
         self._ondas: dict[str, tuple[float, float, float]] = {}  # fonte com PWM -> (Hz, fração a 1, fase)
+        # Sem a ponte: fonte -> (valor e PWM de antes, [(t, valor)]) das mudanças dentro do passo, as que se vão
+        # lançar e as do que está a correr, os instantes destas por ordem, e quando foi a última antes delas.
+        self._eventos: dict[str, tuple[float, tuple | None, list[tuple[float, float]]]] = {}
+        self._no_passo: dict[str, tuple[float, tuple | None, list[tuple[float, float]]]] = {}
+        self._t_eventos: list[float] = []
+        self._t_ev = -1e9
+        self._mudou: float | None = None  # quando mudou uma fonte no início de um passo
         self._nome_fonte: dict[int, str] = {}  # endereço do nome no ngspice -> nome (spice.Ngspice._fonte)
         self._ultimo: dict[str, float] = {}  # net -> última tensão
         self._ultimo_de: tuple | None = None  # (tempo, sondas) a que o `_ultimo` corresponde
@@ -133,6 +146,8 @@ class CoSim:
         nome, valor = nome.lower(), float(valor)
         if self.valores.get(nome) != valor or self._ondas.get(nome) != onda:
             self._fino_ate = max(self._fino_ate, self._limite + JANELA_FINA_S)
+            if self._limite > 0:
+                self._mudou = self._limite
         self.valores[nome] = valor
         if onda is None:
             self._ondas.pop(nome, None)
@@ -141,10 +156,38 @@ class CoSim:
         if self._p is not None:
             self._ponte_fonte(nome, valor)
 
-    def pino(self, gpio: int, nivel: str | int | None, v_io: float = 3.3, onda: pwm.Onda | None = None, pull: int = 0) -> None:
+    def eventos(self, nome: str, mudancas: list[tuple[float, float]]) -> None:
+        """Mudanças de uma fonte dentro do próximo passo, no instante certo: [(t, valor)], por ordem de tempo.
+        O último fica a ser o valor dela."""
+        nome, limite = nome.lower(), self._limite
+        antes = [v for t, v in mudancas if t <= limite]
+        if antes or nome not in self.valores:  # de antes deste passo: conta já
+            self.fonte(nome, antes[-1] if antes else DESLIGADO_V)
+        mudancas = [(t, v) for t, v in mudancas if t > limite]
+        if not mudancas:
+            return
+        antes = self.valores[nome], self._ondas.pop(nome, None)
+        self.valores[nome] = mudancas[-1][1]
+        if self._p is None:
+            self._eventos.setdefault(nome, (*antes, []))[2].extend(mudancas)
+            return
+        n = len(mudancas)
+        ts, vs = (ctypes.c_double * n)(*(t for t, _ in mudancas)), (ctypes.c_double * n)(*(v for _, v in mudancas))
+        if self._p.ponte_eventos(nome.encode(), ts, vs, n) < 0:
+            raise ErroSpice(f"não consegui pôr {n} mudanças na fonte {nome}")
+
+    @staticmethod
+    def _tensao_do_nivel(nivel: str | int | None, v_io: float) -> float:
+        n = str(nivel)
+        f = pwm.fracao(n)
+        return v_io if n == "1" else 0.0 if n == "0" else DESLIGADO_V if f is None else f * v_io
+
+    def pino(self, gpio: int, nivel: str | int | None, v_io: float = 3.3, onda: pwm.Onda | None = None, pull: int = 0,
+             flancos: list[tuple[float, str]] = ()) -> None:
         """Nível de um GPIO: "0"/"1" (saída), "0.25" (PWM: a tensão média) ou "z"/None (entrada: o pino solta-se).
         `onda`: o PWM com a fase no tempo da co-simulação, que até PWM_MAX_HZ entra com os flancos dele.
-        `pull`: 1 com o pull-up interno ligado, -1 com o pull-down (só conta com o pino solto)."""
+        `pull`: 1 com o pull-up interno ligado, -1 com o pull-down (só conta com o pino solto).
+        `flancos`: como o pino mudou dentro do passo que se vai correr, [(t, nível)] até ao `nivel`."""
         fonte = self.ns.gpios.get(gpio)
         if fonte is None:
             return
@@ -152,10 +195,10 @@ class CoSim:
             self.fonte(self.ns.pulls[gpio], pull)
         if onda is not None and onda.hz <= PWM_MAX_HZ:
             self.fonte(fonte, v_io, (onda.hz, onda.alto, onda.fase))
-            return
-        n = str(nivel)
-        f = pwm.fracao(n)
-        self.fonte(fonte, v_io if n == "1" else 0.0 if n == "0" else DESLIGADO_V if f is None else f * v_io)
+        elif flancos:
+            self.eventos(fonte, [(t, self._tensao_do_nivel(n, v_io)) for t, n in flancos])
+        else:
+            self.fonte(fonte, self._tensao_do_nivel(nivel, v_io))
 
     def alimentacao(self, net: str, v: float) -> None:
         """Tensão de uma fonte de alimentação (`NetlistSpice.fontes`). Uma diferença de menos de um por mil
@@ -191,7 +234,7 @@ class CoSim:
             linhas = [x for x in linhas if (x.split() or [""])[0].lower() not in (".tran", ".op", ".dc", ".ac")]
             p = f"{self.passo_max_s:g}"
             # Gear e não trapezoidal: com um contacto a abrir num condensador, o trapezoidal fica a oscilar (o EN ia a -1,3 V).
-            linhas += [".option method=gear", f".tran {p} 1e6 0 {max(PASSO_GROSSO_S, self.passo_max_s):g}{' uic' if self.uic else ''}", ".end"]
+            linhas += [".option method=gear trtol=1", f".tran {p} 1e6 0 {max(PASSO_GROSSO_S, self.passo_max_s):g}{' uic' if self.uic else ''}", ".end"]
             sp._cmd("destroy all")
             sp._cmd("remcirc")
             sp._saida.clear()
@@ -239,6 +282,10 @@ class CoSim:
             return True
         self._chegou.clear()
         with self._cond:
+            if self._t_eventos:
+                self._t_ev = self._t_eventos[-1]
+            self._no_passo, self._eventos = self._eventos, {}
+            self._t_eventos = sorted(t for _, _, m in self._no_passo.values() for t, _ in m)
             self._limite = max(t1, self._limite)
             self._cond.notify_all()
         return True
@@ -331,14 +378,15 @@ class CoSim:
 
     # --- chamadas da libngspice (no fio de fundo dela) -----------------------------------
     def _fonte(self, nome: str, t: float) -> float:
-        v = self.valores.get(nome, DESLIGADO_V)
-        o = self._ondas.get(nome)
+        v, o = self.valores.get(nome, DESLIGADO_V), self._ondas.get(nome)
+        if (m := self._no_passo.get(nome)) is not None:  # mudanças a meio do passo: a última antes de t, ou o que era
+            v, o = next(((x, None) for te, x in reversed(m[2]) if te < t - 1e-12), m[:2])
         if o is None:
             return v
         x = (t - 1e-12 - o[2]) * o[0]  # no próprio flanco ainda é o valor de antes (o passo acaba lá)
         return v if x - math.floor(x) < o[1] else 0.0
 
-    def _sinc(self, t: float, dt) -> None:
+    def _sinc(self, t: float, dt, refazer: int = 0, onde: int = 0) -> None:
         with self._cond:
             if t >= self._limite - 1e-12 and self.t < t - 1e-15 and not self._parar:
                 # O ngspice chama isto duas vezes por ponto, e o ponto de `t` só chega (SendData)
@@ -347,6 +395,12 @@ class CoSim:
             while t >= self._limite - 1e-12 and not self._parar:
                 self._chegou.set()
                 self._cond.wait()
+            flanco = math.inf  # o próximo instante em que uma fonte salta
+            if self._mudou is not None:  # mudaram no início deste passo: um ponto logo a seguir
+                if t > self._mudou + 1e-15:
+                    self._mudou = None
+                else:
+                    flanco = self._mudou + DEPOIS_S
             if t < self._fino_ate and dt[0] > self.passo_max_s:  # perto de uma mudança: passo fino
                 dt[0] = self.passo_max_s
             for hz, alto, fase in self._ondas.values():  # PWM: um ponto em cada flanco e passos finos a seguir
@@ -354,12 +408,30 @@ class CoSim:
                 x = (t + 1e-12 - fase) / per
                 f, sobe = (x - math.floor(x)) * per, alto * per
                 falta, desde = (sobe if f < sobe else per) - f, f if f < sobe else f - sobe
-                if desde < min(5 * self.passo_max_s, 0.1 * per):
-                    dt[0] = min(dt[0], self.passo_max_s, per / 50)
-                if falta > 1e-12 and dt[0] > falta:
-                    dt[0] = falta
+                if desde < 2e-12:
+                    dt[0] = min(dt[0], PRIMEIRO_S)
+                if falta > 1e-12:
+                    flanco = min(flanco, t + falta)
+            if self._t_eventos or t - self._t_ev < JANELA_FINA_S:  # mudanças a meio: um ponto em cada uma e passos finos a seguir
+                k = bisect_right(self._t_eventos, t + 1e-12)
+                ult = self._t_eventos[k - 1] if k else self._t_ev
+                prox = self._t_eventos[k] if k < len(self._t_eventos) else self._limite
+                if t - ult < JANELA_FINA_S:
+                    dt[0] = min(dt[0], self.passo_max_s)
+                if t - ult < 1e-12:
+                    dt[0] = min(dt[0], PRIMEIRO_S)
+                if k < len(self._t_eventos):
+                    flanco = min(flanco, prox)
             if t + dt[0] > self._limite:  # o último ponto do passo cai no fim dele
                 dt[0] = max(self._limite - t, 1e-15)
+            # Um ponto certo em cada salto. Com uma quebra já lá posta, o ngspice corta a meio o passo que lhe chega
+            # (e outra vez a meio o seguinte, até ao passo mínimo): esse vai até ao salto.
+            falta = flanco - t
+            salta = flanco <= self._limite and (dt[0] >= falta - 1e-15 or abs(2 * dt[0] - falta) < 1e-9 * falta)
+            if salta:
+                dt[0] = falta
+        if salta and (onde == 0 or refazer):  # o passo vai começar: na quebra o integrador esquece a derivada de antes
+            self.sp.lib.ngSpice_SetBkpt(t + dt[0])
 
     def _ponto(self, v) -> None:
         if self._indices is None:

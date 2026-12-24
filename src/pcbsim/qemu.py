@@ -65,6 +65,9 @@ OUT1_MASK = 0x3FFFFF  # GPIO32-53: o ESP32 usa 8 bits, o ESP32-S3 até ao GPIO48
 # periférico (OUT_SEL != 256) não segue o GPIO_OUT: o nível é o do periférico.
 FUNC_OUT_SEL = {"esp32": (0x530, 40), "esp32s3": (0x554, 49)}
 SINAL_GPIO = 256  # SIG_GPIO_OUT_IDX: o pino segue o GPIO_OUT
+# GPIO_PINn_REG (base): com o PAD_DRIVER a 1 a saída é de dreno aberto, e com o pino a 1 solta-o (gpio_reg.h do ESP-IDF).
+PIN_REG = {"esp32": 0x88, "esp32s3": 0x74}
+PAD_DRIVER = 1 << 2
 # Sinais de saída em repouso a 1 (gpio_sig_map.h do ESP-IDF): TX das UART e do TWAI. O QEMU
 # passa as tramas/bytes inteiros, por isso o pino fica no nível de repouso.
 SINAIS_REPOUSO_1 = {"esp32": {14: "U0TXD", 17: "U1TXD", 198: "U2TXD", 123: "TWAI_TX"},
@@ -84,8 +87,9 @@ SINAIS_SEM_MODELO = {
 IO_MUX_FUN_WPD, IO_MUX_FUN_WPU = 1 << 7, 1 << 8
 MAQUINAS = {"esp32": ("esp32", "esp32.gpio", "timer.esp32.timg"), "esp32s3": ("esp32s3", "esp32s3.gpio", "timer.esp.timg")}
 
+# Uma escrita do firmware num registo. O QEMU do pcbsim põe a hora dela no início ("t <ns>", tempo virtual).
 _TRACE_RE = re.compile(
-    r"memory_region_ops_write .*?addr (0x[0-9a-f]+) value (0x[0-9a-f]+) size \d+ name '([^']+)'"
+    r"memory_region_ops_write (?:t (\d+) )?.*?addr (0x[0-9a-f]+) value (0x[0-9a-f]+) size \d+ name '([^']+)'"
 )
 
 
@@ -343,6 +347,7 @@ class GpioState:
     familia: str = "esp32"
     sinal: dict = field(default_factory=dict)  # GPIO -> sinal do periférico na matriz (sem os de GPIO simples)
     invertidos: set = field(default_factory=set)  # GPIO com a saída invertida na matriz (OUT_INV_SEL)
+    dreno_aberto: set = field(default_factory=set)  # GPIO com a saída de dreno aberto (PAD_DRIVER)
     ledc: pwm.Ledc | None = None
     t: float = 0.0  # tempo virtual da última atualização, para os fades do PWM
     pull: dict = field(default_factory=dict)  # GPIO -> 1 (pull-up interno), -1 (pull-down); sem entrada = nenhum
@@ -369,11 +374,18 @@ class GpioState:
         return self.level(gpio) if x is None else x
 
     def nivel(self, gpio: int) -> str:
-        """O mesmo, como o circuito o quer: "0", "1", "z" (entrada) ou a fração do tempo a 1 ("0.25")."""
+        """O mesmo, como o circuito o quer: "0", "1", "z" (entrada, ou dreno aberto a 1) ou a fração do tempo
+        a 1 ("0.25")."""
         if not self.is_output(gpio):
             return "z"
         x = self.valor(gpio)
-        return f"{min(max(x.alto, 1e-4), 0.9999):.4f}" if isinstance(x, pwm.Onda) else str(x)
+        if isinstance(x, pwm.Onda):
+            return f"{min(max(x.alto, 1e-4), 0.9999):.4f}"
+        return "z" if x and gpio in self.dreno_aberto else str(x)
+
+    def solto(self, gpio: int) -> bool:
+        """O chip não manda no pino: uma entrada, ou uma saída de dreno aberto a 1. Quem manda é a placa."""
+        return not self.is_output(gpio) or gpio in self.dreno_aberto and self.level(gpio) == 1
 
     def sem_modelo(self, gpio: int) -> str | None:
         """O periférico que comanda o pino, se é um dos que não se simulam ("RMT", "MCPWM"...)."""
@@ -407,28 +419,46 @@ class GpioTracker:
     por_passos: bool = False  # o relógio anda por passos: `tempo` chama-se no fim de cada um
     _vistos: dict = field(default_factory=dict)  # GPIO -> (é saída, valor) da última mudança avisada
     _pwm_por_ver: set = field(default_factory=set)  # pinos em que o PWM mexeu neste passo
+    _fio: threading.local = field(default_factory=threading.local, repr=False)  # a hora é de quem está a ler o rasto
+
+    def hora(self) -> float | None:
+        """Quando foi a escrita que se está a ler (s de tempo virtual). None sem o relógio por passos, com um QEMU
+        que não a diz ou numa mudança que não vem de uma escrita (um reset, o fim de um passo)."""
+        return getattr(self._fio, "t", None)
+
+    def _escrita(self, line: str) -> tuple[int, int, str] | None:
+        """(endereço, valor, bloco) de uma linha do rasto; a hora dela fica em `hora()` até `_lida`."""
+        m = _TRACE_RE.search(line)
+        if m is None:
+            return None
+        self._fio.t = int(m[1]) / 1e9 if m[1] and self.por_passos else None
+        return int(m[2], 16), int(m[3], 16), m[4]
+
+    def _lida(self) -> None:
+        self._fio.t = None
 
     def feed_twai(self, line: str) -> bool:
         """Escritas nos registos do TWAI: só interessam os do bitrate."""
-        m = _TRACE_RE.search(line)
-        if not m:
+        e = self._escrita(line)
+        self._lida()
+        if e is None:
             return False
-        off = int(m.group(1), 16) & 0xFF
+        off = e[0] & 0xFF
         if off in (0x18, 0x1C):
-            self.btr[(off - 0x18) // 4] = int(m.group(2), 16)
+            self.btr[(off - 0x18) // 4] = e[1]
             return True
         return False
 
     def feed_iomux(self, line: str) -> bool:
         """Escritas no IO_MUX do ESP32-S3 (um registo por GPIO): os pull-ups e pull-downs internos. O QEMU
         não o tem (cai no `esp32s3.iomem`), mas a escrita vem no rasto."""
-        m = _TRACE_RE.search(line)
-        if not m or self.state.familia != "esp32s3":
+        e = self._escrita(line)
+        self._lida()
+        if e is None or self.state.familia != "esp32s3":
             return False
-        g = ((int(m.group(1), 16) & 0xFFF) - 4) // 4
+        g, v = ((e[0] & 0xFFF) - 4) // 4, e[1]
         if not 0 <= g <= 48:
             return False
-        v = int(m.group(2), 16)
         pull = (1 if v & IO_MUX_FUN_WPU else 0) - (1 if v & IO_MUX_FUN_WPD else 0)
         if pull == self.state.pull.get(g, 0):
             return False
@@ -436,16 +466,17 @@ class GpioTracker:
         return True
 
     def feed_ledc(self, line: str, t: float = 0.0) -> bool:
-        """Escritas nos registos do PWM (LEDC)."""
-        m = _TRACE_RE.search(line)
+        """Escritas nos registos do PWM (LEDC). `t`: o tempo delas, se a linha não o traz."""
+        e, hora = self._escrita(line), self.hora()
+        self._lida()
         s = self.state
-        if not m or s.ledc is None:
+        if e is None or s.ledc is None:
             return False
-        off = int(m.group(1), 16) & 0xFFF
+        off = e[0] & 0xFFF
         if off >= pwm.TAMANHO:
             return False
-        s.t = max(s.t, t)
-        if s.ledc.escrever(off, int(m.group(2), 16), s.t, self.por_passos):
+        s.t = max(s.t, t if hora is None else hora)
+        if s.ledc.escrever(off, e[1], s.t, self.por_passos):
             self._mexeu_pwm(self._pinos_pwm())
         return True
 
@@ -457,6 +488,7 @@ class GpioTracker:
         s.sinal.clear()
         s.pull.clear()
         s.invertidos.clear()
+        s.dreno_aberto.clear()
         if s.ledc is not None:
             s.ledc = pwm.Ledc(s.familia)
         self._pwm_por_ver.clear()
@@ -501,11 +533,14 @@ class GpioTracker:
         return APB_HZ / (2 * (brp + 1) * (3 + tseg1 + tseg2))
 
     def feed_line(self, line: str) -> bool:
-        m = _TRACE_RE.search(line)
-        if not m or m.group(3) != "esp32.gpio":
-            return False
-        self.write(int(m.group(1), 16) & 0xFFF, int(m.group(2), 16))
-        return True
+        e = self._escrita(line)
+        try:
+            if e is None or e[2] != "esp32.gpio":
+                return False
+            self.write(e[0] & 0xFFF, e[1])
+            return True
+        finally:
+            self._lida()
 
     def write(self, offset: int, value: int) -> None:
         s = self.state
@@ -522,6 +557,13 @@ class GpioTracker:
             if tinha or g in self._pinos_pwm():
                 self._mexeu_pwm({g})
             elif s.valor(g) != antes and s.is_output(g) or s.sem_modelo(g):
+                self._avisar(g)
+            return
+        pinos = PIN_REG.get(s.familia, PIN_REG["esp32"])
+        if pinos <= offset < pinos + 4 * n and offset % 4 == 0:
+            g, antes = (offset - pinos) // 4, s.solto((offset - pinos) // 4)
+            (s.dreno_aberto.add if value & PAD_DRIVER else s.dreno_aberto.discard)(g)
+            if s.solto(g) != antes:
                 self._avisar(g)
             return
         before = (s.out, s.out1, s.enable, s.enable1)

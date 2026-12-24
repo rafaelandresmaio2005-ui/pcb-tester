@@ -141,7 +141,7 @@ index 103cd02..162755c 100644
              fifo8_pop(&s->tx_fifo);
          } else {
 diff --git a/hw/gpio/esp32_gpio.c b/hw/gpio/esp32_gpio.c
-index 5e25782..8ad31ae 100644
+index 5e25782..95da818 100644
 --- a/hw/gpio/esp32_gpio.c
 +++ b/hw/gpio/esp32_gpio.c
 @@ -3,6 +3,9 @@
@@ -165,7 +165,7 @@ index 5e25782..8ad31ae 100644
  #include "hw/hw.h"
  #include "hw/sysbus.h"
  #include "hw/registerfields.h"
-@@ -19,7 +24,170 @@
+@@ -19,7 +24,173 @@
  #include "hw/qdev-properties.h"
  #include "hw/gpio/esp32_gpio.h"
  
@@ -228,14 +228,17 @@ index 5e25782..8ad31ae 100644
 +    uint32_t ext = (s->ext_in & s->ext_mask) | (s->gpio_pullup & ~s->ext_mask);
 +    uint32_t dm = (uint32_t)s->dev_mask;
 +    ext = (ext & ~dm) | ((uint32_t)s->dev_in & dm);
-+    return (s->gpio_out & s->gpio_enable) | (ext & ~s->gpio_enable);
++    /* pcbsim: uma saída de dreno aberto a 1 solta o pino, que lê o nível de fora */
++    uint32_t manda = s->gpio_enable & ~((uint32_t)s->dreno_aberto & s->gpio_out);
++    return (s->gpio_out & manda) | (ext & ~manda);
 +}
 +
 +static uint32_t esp32_gpio_in1(Esp32GpioState *s)
 +{
 +    uint32_t dm = (uint32_t)(s->dev_mask >> 32);
 +    uint32_t ext = (s->ext_in1 & s->ext_mask1 & ~dm) | ((uint32_t)(s->dev_in >> 32) & dm);
-+    return (s->gpio_out1 & s->gpio_enable1) | (ext & ~s->gpio_enable1);
++    uint32_t manda = s->gpio_enable1 & ~((uint32_t)(s->dreno_aberto >> 32) & s->gpio_out1);
++    return (s->gpio_out1 & manda) | (ext & ~manda);
 +}
 +
 +static void esp32_gpio_eval(Esp32GpioState *s);
@@ -336,7 +339,7 @@ index 5e25782..8ad31ae 100644
  
  static uint64_t esp32_gpio_read(void *opaque, hwaddr addr, unsigned int size)
  {
-@@ -33,9 +201,26 @@ static uint64_t esp32_gpio_read(void *opaque, hwaddr addr, unsigned int size)
+@@ -33,9 +204,26 @@ static uint64_t esp32_gpio_read(void *opaque, hwaddr addr, unsigned int size)
      } else if (s->enable_off && addr == s->enable_off) {
          r = s->gpio_enable;
      } else if (s->in_off && addr == s->in_off) {
@@ -366,7 +369,7 @@ index 5e25782..8ad31ae 100644
      }
  
      return r;
-@@ -58,7 +243,31 @@ static void esp32_gpio_write(void *opaque, hwaddr addr,
+@@ -58,7 +246,33 @@ static void esp32_gpio_write(void *opaque, hwaddr addr,
          s->gpio_enable |= (uint32_t)value;
      } else if (s->enable_w1tc_off && addr == s->enable_w1tc_off) {
          s->gpio_enable &= ~(uint32_t)value;
@@ -387,7 +390,9 @@ index 5e25782..8ad31ae 100644
 +        case GPIO_STATUS1_W1TC: s->status1 &= ~(uint32_t)value; break;
 +        default:
 +            if (addr >= gi->pin0 && addr < gi->pin0 + 4 * gi->pinos) {
-+                s->pin_regs[(addr - gi->pin0) / 4] = (uint32_t)value;
++                int pin = (addr - gi->pin0) / 4;
++                s->pin_regs[pin] = (uint32_t)value;
++                s->dreno_aberto = deposit64(s->dreno_aberto, pin, 1, extract32((uint32_t)value, 2, 1)); /* PAD_DRIVER */
 +            }
 +            break;
 +        }
@@ -398,7 +403,7 @@ index 5e25782..8ad31ae 100644
  }
  
  static const MemoryRegionOps gpio_ops = {
-@@ -98,8 +307,232 @@ static const MemoryRegionOps iomux_ops = {
+@@ -98,8 +312,233 @@ static const MemoryRegionOps iomux_ops = {
      .endianness = DEVICE_LITTLE_ENDIAN,
  };
  
@@ -621,6 +626,7 @@ index 5e25782..8ad31ae 100644
 +        /* Reset do chip: as interrupções e o ADC voltam ao estado inicial
 +         * (os níveis e tensões impostos de fora mantêm-se: são o mundo lá fora). */
 +        memset(s->pin_regs, 0, sizeof(s->pin_regs));
++        s->dreno_aberto = 0;
 +        memset(s->sens_regs, 0, sizeof(s->sens_regs));
 +        s->status = s->status1 = 0;
 +        s->gpio_out = s->gpio_enable = 0;
@@ -631,7 +637,7 @@ index 5e25782..8ad31ae 100644
  }
  
  static void esp32_gpio_realize(DeviceState *dev, Error **errp)
-@@ -123,7 +556,23 @@ static void esp32_gpio_init(Object *obj)
+@@ -123,7 +562,23 @@ static void esp32_gpio_init(Object *obj)
                            TYPE_ESP32_GPIO ".iomux", 0x200);
      sysbus_init_mmio(sbd, &s->iomux);
  
@@ -3071,7 +3077,7 @@ index 0000000..2ed4e33
 +
 +type_init(uj_register_types)
 diff --git a/include/hw/gpio/esp32_gpio.h b/include/hw/gpio/esp32_gpio.h
-index 39d8733..64ab90d 100644
+index 39d8733..7bfd11f 100644
 --- a/include/hw/gpio/esp32_gpio.h
 +++ b/include/hw/gpio/esp32_gpio.h
 @@ -16,6 +16,11 @@ REG32(GPIO_STRAP, 0x0038)
@@ -3086,7 +3092,7 @@ index 39d8733..64ab90d 100644
  /* IO_MUX register bit definitions */
  #define ESP_IOMUX_FUN_PD_BIT    7
  #define ESP_IOMUX_FUN_PU_BIT    8
-@@ -40,6 +45,32 @@ typedef struct Esp32GpioState {
+@@ -40,6 +45,33 @@ typedef struct Esp32GpioState {
      uint32_t enable_w1ts_off;
      uint32_t enable_w1tc_off;
      uint32_t in_off;        /* GPIO_IN_REG offset */
@@ -3109,6 +3115,7 @@ index 39d8733..64ab90d 100644
 +    uint32_t gpio_out1;                     /* GPIO_OUT1_REG (GPIO32+) */
 +    uint32_t gpio_enable1;                  /* GPIO_ENABLE1_REG */
 +    uint32_t pin_regs[PCBSIM_GPIO_PINOS];   /* GPIO_PINn_REG (tipo e destino da interrupção) */
++    uint64_t dreno_aberto;                  /* pinos com o PAD_DRIVER a 1 no GPIO_PINn_REG */
 +    uint32_t status;                        /* GPIO_STATUS_REG (GPIO0-31) */
 +    uint32_t status1;                       /* GPIO_STATUS1_REG (GPIO32-39 no ESP32, -53 no S3) */
 +    uint64_t last_level;                    /* nível de cada pino na última avaliação */
@@ -3119,10 +3126,47 @@ index 39d8733..64ab90d 100644
  
      /* IO_MUX state */
      uint32_t iomux_regs[ESP_GPIO_MAX_PINS];
-@@ -49,3 +80,6 @@ typedef struct Esp32GpioState {
+@@ -49,3 +81,6 @@ typedef struct Esp32GpioState {
  typedef struct Esp32GpioClass {
      SysBusDeviceClass parent_class;
  } Esp32GpioClass;
 +
 +/* pcbsim: nível de um pino comandado por um periférico (0/1), ou -1 para o largar */
 +void esp32_gpio_set_dev_level(Esp32GpioState *s, int pin, int level);
+diff --git a/system/memory.c b/system/memory.c
+index 85f6834..5928892 100644
+--- a/system/memory.c
++++ b/system/memory.c
+@@ -491,7 +491,8 @@ static MemTxResult memory_region_write_accessor(MemoryRegion *mr,
+         trace_memory_region_subpage_write(get_cpu_index(), mr, addr, tmp, size);
+     } else if (trace_event_get_state_backends(TRACE_MEMORY_REGION_OPS_WRITE)) {
+         hwaddr abs_addr = memory_region_to_absolute_addr(mr, addr);
+-        trace_memory_region_ops_write(get_cpu_index(), mr, abs_addr, tmp, size,
++        /* pcbsim: com a hora (tempo virtual, ns), para os flancos dos pinos */
++        trace_memory_region_ops_write(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), get_cpu_index(), mr, abs_addr, tmp, size,
+                                       memory_region_name(mr));
+     }
+     mr->ops->write(mr->opaque, addr, tmp, size);
+@@ -512,7 +513,8 @@ static MemTxResult memory_region_write_with_attrs_accessor(MemoryRegion *mr,
+         trace_memory_region_subpage_write(get_cpu_index(), mr, addr, tmp, size);
+     } else if (trace_event_get_state_backends(TRACE_MEMORY_REGION_OPS_WRITE)) {
+         hwaddr abs_addr = memory_region_to_absolute_addr(mr, addr);
+-        trace_memory_region_ops_write(get_cpu_index(), mr, abs_addr, tmp, size,
++        /* pcbsim: com a hora (tempo virtual, ns), para os flancos dos pinos */
++        trace_memory_region_ops_write(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), get_cpu_index(), mr, abs_addr, tmp, size,
+                                       memory_region_name(mr));
+     }
+     return mr->ops->write_with_attrs(mr->opaque, addr, tmp, size, attrs);
+diff --git a/system/trace-events b/system/trace-events
+index 5bbc3fb..ea9ba3a 100644
+--- a/system/trace-events
++++ b/system/trace-events
+@@ -17,7 +17,7 @@ cpu_out(unsigned int addr, char size, unsigned int val) "addr 0x%x(%c) value %u"
+ 
+ # memory.c
+ memory_region_ops_read(int cpu_index, void *mr, uint64_t addr, uint64_t value, unsigned size, const char *name) "cpu %d mr %p addr 0x%"PRIx64" value 0x%"PRIx64" size %u name '%s'"
+-memory_region_ops_write(int cpu_index, void *mr, uint64_t addr, uint64_t value, unsigned size, const char *name) "cpu %d mr %p addr 0x%"PRIx64" value 0x%"PRIx64" size %u name '%s'"
++memory_region_ops_write(int64_t ns, int cpu_index, void *mr, uint64_t addr, uint64_t value, unsigned size, const char *name) "t %"PRId64" cpu %d mr %p addr 0x%"PRIx64" value 0x%"PRIx64" size %u name '%s'"
+ memory_region_subpage_read(int cpu_index, void *mr, uint64_t offset, uint64_t value, unsigned size) "cpu %d mr %p offset 0x%"PRIx64" value 0x%"PRIx64" size %u"
+ memory_region_subpage_write(int cpu_index, void *mr, uint64_t offset, uint64_t value, unsigned size) "cpu %d mr %p offset 0x%"PRIx64" value 0x%"PRIx64" size %u"
+ memory_region_ram_device_read(int cpu_index, void *mr, uint64_t addr, uint64_t value, unsigned size) "cpu %d mr %p addr 0x%"PRIx64" value 0x%"PRIx64" size %u"

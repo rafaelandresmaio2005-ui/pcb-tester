@@ -95,6 +95,7 @@ class NetlistSpice:
     mcu: str = ""  # fonte `external` da corrente que o MCU gasta (A), na net `mcu_net`
     mcu_net: str = ""
     pulls: dict[int, str] = field(default_factory=dict)  # GPIO -> fonte do pull interno (1 = up, -1 = down, 0 = nenhum)
+    so_pull: set[int] = field(default_factory=set)  # GPIO em cuja net só há resistências a um rail ou à massa (`_so_pull`)
     cargas: dict[str, tuple[float, float]] = field(default_factory=dict)  # net de uma saída -> (V, Ω) da carga de fora
     tracao: dict = field(default_factory=dict)  # sistema de tração dentro do circuito (`_tracao`)
     # Com a resistência das pistas, uma net são vários nós: (ref, pad) -> nó. O `nos` tem o que a representa.
@@ -246,7 +247,7 @@ def recortar(ns: NetlistSpice, nets: list[str] | set[str], fixas: dict[str, floa
                      avisos=list(ns.avisos), rigidas=set(ns.rigidas), recorte=set(nets),
                      amperimetros={k: v for k, v in ns.amperimetros.items() if v.split("#")[0] in fontes},
                      bobinas=dict(ns.bobinas), saidas_ci=dict(ns.saidas_ci),
-                     pulls={k: v for k, v in ns.pulls.items() if v.lower() in fontes},
+                     pulls={k: v for k, v in ns.pulls.items() if v.lower() in fontes}, so_pull=set(ns.so_pull),
                      rails_fonte={k: v for k, v in ns.rails_fonte.items() if v.split("#")[0] in fontes},
                      fontes={**{k: v for k, v in ns.fontes.items() if v[0].lower() in fontes},
                              **{net_de[m]: (f"VFIXA_{m}", v) for m, v in v_fixa.items()}},
@@ -1049,6 +1050,9 @@ def gerar(nl: Netlist, bib: Biblioteca, amb, rails: dict[str, float] | None = No
         if _tocados(ligacoes, usados):  # uma net que só chega a peças sem modelo não entra
             base = re.sub(r"[^A-Za-z0-9_]", "_", net.strip("/"))
             g.linhas += [f"RCU_{base}_{k} {a} {b} {_num(max(r, R_PISTA_MIN))}" for k, (a, b, r) in enumerate(ligacoes)]
+    if externo and mcu_ref in nl.components:
+        g.r.so_pull = _so_pull(g, {g.r.gpios[gp]: g.pad(nl.components[mcu_ref], nl.components[mcu_ref].pins[num]).lower()
+                                   for num, gp in amb.mcu.gpio_por_pino.items() if gp in g.r.gpios}, rails)
     params = [] if externo else [f".param fechado_{re.sub(r'[^A-Za-z0-9_]', '_', ref)}={int(f)}" for ref, f in g.r.fechados.items()]
     corpo = [f"* {titulo} — netlist gerada pelo pcbsim a partir das ligações da simulação (cobre)",
              *g.includes, *params, *g.linhas, *sorted(set(g.modelos)), f".option rshunt={RSHUNT:g}"]
@@ -1056,6 +1060,40 @@ def gerar(nl: Netlist, bib: Biblioteca, amb, rails: dict[str, float] | None = No
         corpo.insert(1, "* fora da simulação: " + ", ".join(f"{k} ({v})" for k, v in sorted(g.r.omitidos.items())))
     g.r.texto = "\n".join(corpo) + "\n"
     return g.r
+
+
+def _so_pull(g: _Gerador, pinos: dict[str, str], rails: dict[str, float]) -> set[int]:
+    """Os GPIO (fonte do pino -> nó) em cuja net só há resistências a uma alimentação ou à massa, como o chip select
+    de um CI sem modelo: quando mudam, a tensão da net vai atrás e no resto da placa não se mexe nada."""
+    fixos = {"0"} | {g.no(n).lower() for n in rails} | {x.lower() for n in rails for a, b, _ in g.pistas.get(n, ()) for x in (a, b)}
+    por_no: dict[str, list[tuple[str, list[str]]]] = {}
+    for linha in g.linhas:
+        t = linha.split()
+        if not t or t[0][0] in "*.+" or t[0].startswith("BIMCU"):  # a do MCU só tira da alimentação o que os pinos dão
+            continue
+        nos = _nos_do_elemento(t)
+        if nos is None:
+            return set()
+        for n in set(nos):
+            por_no.setdefault(n, []).append((t[0], nos))
+    out = set()
+    for fonte, no in pinos.items():
+        fila, vistos = [no], {no}
+        while fila:
+            for nome, nos in por_no.get(fila.pop(), []):
+                if nome.startswith("BGPIO"):
+                    continue
+                if nome[0].upper() != "R":
+                    vistos = set()
+                    break
+                novos = {n for n in nos if n not in vistos and n not in fixos}
+                vistos |= novos
+                fila += novos
+            if not vistos:
+                break
+        if vistos:
+            out.add(int(fonte.removeprefix("VGPIO")))
+    return out
 
 
 def _tocados(ligacoes: list[tuple[str, str, float]], usados: set[str]) -> set[str]:

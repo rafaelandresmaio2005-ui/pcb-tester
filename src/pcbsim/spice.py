@@ -155,6 +155,8 @@ class Ngspice:
         L.ngGet_Vec_Info.argtypes = [ctypes.c_char_p]
         L.ngGet_Vec_Info.restype = ctypes.POINTER(_VectorInfo)
         L.ngSpice_running.restype = ctypes.c_bool
+        L.ngSpice_SetBkpt.argtypes = [ctypes.c_double]
+        L.ngSpice_SetBkpt.restype = ctypes.c_bool
         self._saida: list[str] = []
         self._saiu = False
         # Quem recebe os pontos e as chamadas do passo durante a co-simulação (cosim.CoSim).
@@ -182,6 +184,7 @@ class Ngspice:
         if self.ponte is not None:
             end = lambda f: ctypes.cast(f, ctypes.c_void_p).value
             self.ponte.ponte_definir_py(end(dados), end(fonte), end(sinc))
+            self.ponte.ponte_definir_quebra(end(L.ngSpice_SetBkpt))
             dados = _SendData(end(self.ponte.ponte_send_data))
             fonte = _GetVSRCData(end(self.ponte.ponte_get_vsrc))
             sinc = _GetSyncData(end(self.ponte.ponte_get_sync))
@@ -241,10 +244,10 @@ class Ngspice:
         tensao[0] = cs._fonte(n, t)
         return 0
 
-    def _sinc(self, t, dt, _dt_antes, _refazer, _id, _onde, _user) -> int:
+    def _sinc(self, t, dt, _dt_antes, refazer, _id, onde, _user) -> int:
         cs = self.cosim
         if cs is not None:
-            cs._sinc(t, dt)
+            cs._sinc(t, dt, refazer, onde)
         return 0
 
     def _cmd(self, c: str) -> int:

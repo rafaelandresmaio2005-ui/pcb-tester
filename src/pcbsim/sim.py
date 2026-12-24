@@ -19,6 +19,7 @@ import heapq
 import itertools
 import threading
 import time
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -746,6 +747,9 @@ class _EstadoBancada:
     def is_output(self, gpio: int) -> bool:
         return self.niveis.get(gpio, "z") != "z"
 
+    def solto(self, gpio: int) -> bool:
+        return not self.is_output(gpio)
+
 
 @dataclass
 class _TrackerBancada:
@@ -852,6 +856,10 @@ class Simulacao:
         # Co-simulação com o ngspice (osciloscópio analógico): só enquanto a janela a pede.
         self.cosim = None  # cosim.CoSim a correr
         self._cosim_t0 = 0.0  # tempo da simulação em que começou
+        # GPIO -> [(t, nível)] que o firmware escreveu e o ngspice ainda não correu, e o último nível que ele levou
+        self._flancos: dict[int, list[tuple[float, str]]] = {}
+        self._lock_flancos = threading.Lock()
+        self._nivel_pino: dict[int, str] = {}
         self._cosim_quer: set[str] = set()  # pontas do osciloscópio: nets, ou pads ("GND@J1.2")
         self._mm: dict[str, float] = {}  # pontas do multímetro -> quando se leram pela última vez
         self._cosim_pedido = 0.0  # quando foi o último pedido (relógio do Mac)
@@ -942,7 +950,14 @@ class Simulacao:
     def _on_gpio(self, state: GpioState, gpio: int, level: int) -> None:
         if self.ambiente.alimentacao:
             return
-        self.osc.registar(osciloscopio.gpio(gpio), state.valor(gpio) if state.is_output(gpio) else None, self.tempo())
+        # Com o QEMU do pcbsim sabe-se a hora da escrita; sem ela, conta no início do passo do relógio.
+        hora = getattr(self.runner.tracker, "hora", lambda: None)()
+        t = self.tempo() if hora is None else hora + self._t_extra
+        self.osc.registar(osciloscopio.gpio(gpio), state.valor(gpio) if state.is_output(gpio) else None, t)
+        cs = self.cosim
+        if hora is not None and cs is not None and gpio in cs.ns.gpios:
+            with self._lock_flancos:
+                self._flancos.setdefault(gpio, []).append((t, state.nivel(gpio)))
         self._avisar_sem_modelo(state, gpio)
         if state.is_output(gpio):
             self._circuito_sujo = True  # uma saída mudou: as entradas que dela dependem também
@@ -1484,7 +1499,10 @@ class Simulacao:
         analogicos = {m.p.gpio for m in self.models if isinstance(m, InputModel) and m.analogico and m.p.gpio >= 0}
         niveis, tensoes = {}, {}
         for g, net in placa.gpio_net.items():
-            if st.is_output(g):
+            if not st.solto(g):
+                # Dreno aberto a 0: se o firmware o soltar a meio do passo, lê o que lá estava da última vez.
+                if g in getattr(st, "dreno_aberto", ()) and g in self._nivel_circ:
+                    niveis[g] = self._nivel_circ[g]
                 continue
             v, r = sol.tensao(net), sol.rth.get(net, float("inf"))
             if tensoes_cosim and net in tensoes_cosim:
@@ -1702,6 +1720,14 @@ class Simulacao:
             self._mm = {p: t for p, t in self._mm.items() if t > limite}
             return self._cosim_quer | set(self._mm)
 
+    def _nets_das_pontas(self, pontas: set[str] | None = None) -> set[str]:
+        """As nets onde há pontas ("+3V3@U2.2" é a +3V3 no pad 2 do U2)."""
+        pontas = self._pontas() if pontas is None else pontas
+        if not any("@" in p for p in pontas):  # o `nets` percorre a placa toda
+            return set(pontas)
+        nets = self.ambiente.dc.nl.nets
+        return {p.rpartition("@")[0] if p not in nets and "@" in p else p for p in pontas}
+
     def pedir_analogico(self, nets: list[str]) -> dict:
         """A janela quer ver estas pontas: a co-simulação arranca (ou continua) no próximo passo."""
         quer = {p for n in nets if (p := self.ponta_v(n)) is not None}
@@ -1725,17 +1751,44 @@ class Simulacao:
                 out[pino.net] = self._r_externa(pino.net) if (m.analogico or m.p.tipo == "entrada") else R_BOTAO_EXTERNO_OHM
         return out
 
+    def _tirar_flancos(self, ate: float) -> tuple[dict[int, list[tuple[float, str]]], set[int]]:
+        """O que o firmware escreveu nos pinos até `ate`, com a hora: GPIO -> [(t, nível)]. E os GPIO com
+        escritas já depois disso, que ficam guardadas (o QEMU leva uns µs a parar no fim de um passo)."""
+        with self._lock_flancos:
+            todos, self._flancos = self._flancos, {}
+            for g, fl in todos.items():
+                k = bisect_right(fl, ate + 1e-12, key=lambda x: x[0])
+                if k < len(fl):
+                    self._flancos[g] = fl[k:]
+                todos[g] = fl[:k]
+            return todos, set(self._flancos)
+
     def _cosim_entradas(self, cs) -> None:
         placa = self.ambiente.dc
         v_io = placa.drive.get("v", 3.3) if placa.drive else 3.3
         parado = self._brownout or self._en_baixo
         niveis = {} if parado else self.niveis_todos()
         st = self.runner.tracker.state
-        t0 = self._cosim_t0 + self._t_extra
+        t0, agora = self._cosim_t0 + self._t_extra, self.tempo()
+        flancos, por_vir = self._tirar_flancos(agora)
+        # Num pino só com um pull-up (o CS de um CI sem modelo) um flanco não mexe com mais nada: só entra na hora
+        # certa com uma ponta nessa net. Cada um custa uns 15 pontos da placa inteira ao ngspice.
+        if flancos and cs.ns.so_pull:
+            vistas = self._nets_das_pontas()
+            for g in cs.ns.so_pull & flancos.keys():
+                if placa.gpio_net.get(g) not in vistas:
+                    del flancos[g]
         for g in cs.ns.gpios:
-            onda = st.onda(g) if self.com_firmware and pwm.fracao(niveis.get(g, "z")) is not None else None
-            cs.pino(g, niveis.get(g, "z"), v_io, onda._replace(fase=onda.fase - t0) if onda is not None else None,
-                    st.pull.get(g, 0) if self.com_firmware and not parado else 0)
+            nivel, fl = niveis.get(g, "z"), [] if parado else flancos.get(g, [])
+            if g in por_vir and not parado:  # escreveu-o já depois da paragem do relógio: é do passo seguinte
+                nivel = fl[-1][1] if fl else self._nivel_pino.get(g, nivel)
+            elif fl and fl[-1][1] != nivel:  # mudou sem ser por uma escrita (o PWM, um reset): no fim do passo
+                fl.append((agora, nivel))
+            self._nivel_pino[g] = nivel
+            onda = st.onda(g) if self.com_firmware and pwm.fracao(nivel) is not None else None
+            cs.pino(g, nivel, v_io, onda._replace(fase=onda.fase - t0) if onda is not None else None,
+                    st.pull.get(g, 0) if self.com_firmware and not parado else 0,
+                    [(t - self._cosim_t0, n) for t, n in fl])
         en = getattr(self.ambiente, "energia", None)
         if cs.ns.mcu and en is not None:
             cs.fonte(cs.ns.mcu, en.i_mcu_reset if parado or self._em_preparacao else en.i_mcu)
@@ -1765,7 +1818,7 @@ class Simulacao:
             self._parar_cosim()
             self._cosim_quer = set()
             return
-        nets = {p.rpartition("@")[0] if p not in self.ambiente.dc.nl.nets and "@" in p else p for p in self._cosim_quer}
+        nets = self._nets_das_pontas(self._cosim_quer)
         if not self._tempo_spice and self.cosim is not None and self.cosim.ns.recorte is not None and not nets <= self.cosim.ns.recorte:
             self._parar_cosim()  # uma ponta nova fora do pedaço que se está a simular: recortar outra vez
         if self.cosim is None:

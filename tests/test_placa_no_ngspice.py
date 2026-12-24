@@ -155,6 +155,54 @@ C1 c 0 1u
     assert max(c) == pytest.approx(k * (1 - math.exp(-0.25)), abs=0.03)
 
 
+def _pulsos(ponte):
+    """Dois pinos a carregar o mesmo RC, com flancos a meio dos passos de 1 ms."""
+    from pcbsim.cosim import CoSim
+
+    pino = lambda g, no: f"VGPIO{g} gpio{g} 0 DC 0 EXTERNAL\nBGPIO{g} {no} 0 I=(V(gpio{g}) > -5000) ? (V({no})-V(gpio{g}))/25 : V({no})/1e+09\n"  # noqa: E731
+    texto = f"* RC\n{pino(2, 'a')}{pino(4, 'b')}R1 a c 975\nC1 c 0 1u\nR2 b 0 1k\n"
+    cs = CoSim(NetlistSpice(texto=texto, nos={"/A": "a", "/B": "b", "/C": "c"}, gpios={2: "VGPIO2", 4: "VGPIO4"}), ["/A", "/B", "/C"], usar_ponte=ponte)
+    am = {}
+    try:
+        cs.pino(2, "0")
+        cs.pino(4, "z")
+        cs.iniciar()
+        for k in range(1, 6):
+            t0 = (k - 1) * 1e-3
+            if k == 3:  # um impulso de 100 µs no GPIO2; o GPIO4 vai a 1 a meio dele e fica
+                cs.pino(2, "0", flancos=[(t0 + 3e-4, "1"), (t0 + 4e-4, "0")])
+                cs.pino(4, "1", flancos=[(t0 + 3.5e-4, "1")])
+            else:
+                cs.pino(2, "0")
+                cs.pino(4, "1" if k > 3 else "z")
+            assert cs.avancar(k * 1e-3)
+            for net, pts in cs.ler_amostras().items():
+                am.setdefault(net, []).extend(pts)
+    finally:
+        cs.parar()
+    return am
+
+
+@sem_ngspice
+def test_flancos_a_meio_do_passo():
+    """Um impulso de 100 µs dentro de um passo de 1 ms chega ao circuito com os flancos no sítio, e o RC carrega o que devia."""
+    from pcbsim.spice import Ngspice
+
+    am = _pulsos(Ngspice.carregar().ponte is not None)
+    a = [t for t, v in am["/A"] if v > 1.65]
+    assert min(a) == pytest.approx(2.3e-3, abs=3e-6) and max(a) == pytest.approx(2.4e-3, abs=1e-9)
+    assert min(t for t, v in am["/B"] if v > 1.65) == pytest.approx(2.35e-3, abs=3e-6)
+    c = 3.3 * (1 - math.exp(-0.1))  # 100 µs num RC de 1 ms
+    assert max(v for _, v in am["/C"]) == pytest.approx(c, rel=0.01)
+    for t, v in am["/C"]:  # e descarrega como na fórmula, sem o ressalto da derivada de antes do flanco
+        if 2.4e-3 <= t <= 2.5e-3:
+            assert v == pytest.approx(c * math.exp(-(t - 2.4e-3) / 1e-3), abs=1e-4)
+        elif t > 2.5e-3:
+            assert v == pytest.approx(c * math.exp(-(t - 2.4e-3) / 1e-3), abs=0.01 * c)
+    assert len(am["/C"]) < 100
+    assert _pulsos(False) == am  # sem a ponte em C: os mesmos pontos
+
+
 def test_pull_do_s3_pelo_rasto_do_io_mux():
     t = qemu.GpioTracker(state=qemu.GpioState(familia="esp32s3"))
     linha = "memory_region_ops_write cpu 0 mr 0x7b addr 0x{:x} value 0x{:x} size 4 name 'esp32s3.iomem'"
@@ -319,3 +367,113 @@ def test_duas_sondas_no_mesmo_no(ponte):
         assert cs.avancar(0.002) and cs.ler_amostras()["outra"] and cs.ultimo["outra"] == pytest.approx(2.0)
     finally:
         cs.parar()
+
+
+# --- a hora das escritas (o rasto do QEMU do pcbsim) ----------------------------------------
+
+
+def _escrita(t, reg, valor, bloco="esp32.gpio", base=0x3FF44000):
+    return f"memory_region_ops_write t {round(t * 1e9)} cpu 0 mr 0x1 addr {base + reg:#x} value {valor:#x} size 4 name '{bloco}'\n"
+
+
+def test_o_rasto_traz_a_hora_de_cada_escrita():
+    vistos = []
+    t = qemu.GpioTracker(por_passos=True)
+    t.on_change = lambda st, g, n: vistos.append((g, st.nivel(g), t.hora()))
+    assert t.feed_line(_escrita(1.25e-3, GPIO_ENABLE, 1 << 4)) and t.feed_line(_escrita(1.375e-3, GPIO_OUT, 1 << 4))
+    assert t.feed_line(_escrita(0, GPIO_OUT, 0).replace(" t 0", ""))  # um QEMU que não a diz
+    t.write(GPIO_ENABLE, 0)  # um reset não é uma escrita do firmware
+    assert vistos == [(4, "0", 1.25e-3), (4, "1", 1.375e-3), (4, "0", None), (4, "z", None)]
+    assert t.hora() is None
+    t.por_passos = False  # em tempo real o relógio da simulação não é o do QEMU
+    t.feed_line(_escrita(5e-3, GPIO_ENABLE, 1 << 4))
+    assert vistos[-1] == (4, "0", None)
+
+
+@pytest.mark.parametrize("familia,base", [("esp32", 0x88), ("esp32s3", 0x74)])
+def test_dreno_aberto_solta_o_pino_a_1(familia, base):
+    t = qemu.GpioTracker(state=qemu.GpioState(familia=familia))
+    t.write(GPIO_ENABLE, 1 << 5)
+    t.write(GPIO_OUT, 1 << 5)
+    assert t.state.nivel(5) == "1" and not t.state.solto(5)
+    t.write(base + 4 * 5, 1 << 2)  # PAD_DRIVER
+    assert t.state.nivel(5) == "z" and t.state.solto(5)
+    t.write(GPIO_OUT, 0)
+    assert t.state.nivel(5) == "0" and not t.state.solto(5)
+    t.reiniciar()
+    t.write(GPIO_ENABLE, 1 << 5)
+    t.write(GPIO_OUT, 1 << 5)
+    assert t.state.nivel(5) == "1"
+
+
+@sem_ngspice
+def test_o_flanco_do_firmware_entra_no_circuito_a_hora_certa(tmp_path):
+    """Um impulso de 200 µs dentro de um passo de 1 ms: o condensador carrega e descarrega como na fórmula, o
+    osciloscópio lógico tem os dois flancos e o que foi escrito já depois da paragem fica para o passo seguinte."""
+    amb = ambiente(tmp_path, *placa(R("R2", "1k", "/IO4", "/RC"), C("C2", "100nF", "/RC"), io={4: "/IO4"}))
+    escritas = [(10.3e-3, 1), (10.5e-3, 0), (13.0e-3 + 2e-6, 1), (13.4e-3, 0)]
+
+    def programa(t, r):
+        if r.n == 1:
+            r.tracker.por_passos = True
+            r.saida(4, 0)
+        margem = 5e-6  # o QEMU leva uns µs a parar: a terceira escrita chega no passo que acabou aos 13 ms
+        for te, n in [x for x in escritas if x[0] <= t + margem]:
+            escritas.remove((te, n))
+            r.tracker.feed_line(_escrita(te, GPIO_OUT, n << 4))
+
+    r = Firmware(programa, 0.016)
+    sim = Simulacao(amb, Path("/nao/existe.bin"), qemu="/bin/true", passo_s=r.passo_s)
+    sim.runner, r.tracker.on_change = r, sim._on_gpio
+    sim.pedir_analogico(["/RC", "/IO4"])
+    sim._tempo_spice = sim._quer_tempo()
+    assert sim._tempo_spice and sim._iniciar_tempo(0.0), sim._tempo_erro
+    sim._iniciada, sim._ciclo_thread = True, threading.current_thread()
+    try:
+        sim._ciclo()
+        assert not sim.erro and not sim._cosim_erro
+    finally:
+        sim._parar_cosim()
+    c = sim.osc.canal("GPIO4")
+    assert [(round(t * 1e3, 4), v) for t, v in zip(c.t, c.v) if t > 5e-3] == [(10.3, 1), (10.5, 0), (13.002, 1), (13.4, 0)]
+    a = sim.osc.analogicos["V:RC"]
+    tau = (1000 + amb.dc.drive["r"]) * 100e-9  # a resistência do pino está em série
+    vdd = max(sim.osc.analogicos["V:IO4"].v)
+    pico = vdd * (1 - math.exp(-0.2e-3 / tau))
+    em = lambda t: min(zip(a.t, a.v), key=lambda p: abs(p[0] - t))[1]  # noqa: E731
+    assert em(10.3e-3) == pytest.approx(0, abs=0.01) and em(10.5e-3) == pytest.approx(pico, rel=0.01)
+    assert em(13.0e-3) == pytest.approx(0, abs=0.01)  # a escrita aos 13,002 ms não entrou mais cedo
+    assert em(13.4e-3) == pytest.approx(vdd * (1 - math.exp(-0.398e-3 / tau)), rel=0.01)
+
+
+@sem_ngspice
+def test_um_pino_so_com_um_pull_nao_pede_pontos_ao_ngspice(tmp_path):
+    """O chip select de um CI sem modelo: o flanco não mexe com mais nada, e só entra na hora com uma ponta lá."""
+    amb = ambiente(tmp_path, *placa(R("R2", "10k", "/CS", "+3V3"), R("R3", "10k", "/IO5", "/RC"), C("C2", "100nF", "/RC"),
+                                    R("R4", "1k", "/IO6", "/A"), LED("D1", "/A", "GND"), io={4: "/CS", 5: "/IO5", 6: "/IO6"}))
+    ns = netlist_spice.gerar(amb.dc.nl, amb.bib, amb, amb.dc.rails, externo=True)
+    assert set(ns.gpios) >= {4, 5, 6} and ns.so_pull == {4}
+    flancos = []
+
+    class CS:
+        pass
+
+    cs = CS()
+    cs.ns = ns
+    cs.pino = lambda g, n, v, onda, pull, fl: flancos.append((g, n, fl))
+    cs.fonte = cs.interruptor = cs.alimentacao = cs.externa = lambda *a: None
+    sim = Simulacao(amb, Path("/nao/existe.bin"), qemu="/bin/true", passo_s=0.001)
+    r = sim.runner = Firmware(None, 1)
+    r.tracker.on_change, r.tracker.por_passos, sim.cosim = sim._on_gpio, True, cs
+    r.t_virtual = 1e-3
+    for reg, t in ((GPIO_ENABLE, 0.1e-3), (GPIO_OUT, 0.4e-3)):
+        r.tracker.feed_line(_escrita(t, reg, 0b11 << 4))
+    sim._cosim_entradas(cs)
+    assert {g: fl for g, _, fl in flancos} == {4: [], 5: [(0.1e-3, "0"), (0.4e-3, "1")], 6: []}
+    assert {g: n for g, n, _ in flancos} == {4: "1", 5: "1", 6: "z"}
+    flancos.clear()
+    sim._cosim_quer = {"/CS"}
+    r.t_virtual = 2e-3
+    r.tracker.feed_line(_escrita(1.7e-3, GPIO_OUT, 0))
+    sim._cosim_entradas(cs)
+    assert {g: fl for g, _, fl in flancos} == {4: [(1.7e-3, "0")], 5: [(1.7e-3, "0")], 6: []}
