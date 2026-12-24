@@ -66,3 +66,15 @@ pinos = { alimentacao = ["3V3", "VDD", "VCC", "3.3V"], massa = ["GND"] }
 # Saídas com a força 2 por omissão (~20 mA); 40 mA no máximo por pino (datasheet ESP32-S3, 5.3).
 # VDD33: máximo absoluto 3,6 V (datasheet ESP32-S3-WROOM-1/1U, 6.1, tabela 6-1).
 eletrico = { v_io_v = 3.3, r_saida_ohm = 25, i_rec_a = 0.02, i_max_a = 0.04, v_max_pino_v = 3.6, v_min_alim_v = 3.0, v_max_alim_v = 3.6, i_pico_a = 0.5, i_ativo_a = 0.1 }
+
+# ST DS12589 Rev 6: VDD 1,71 a 3,6 V (p. 71), máx. absoluto 4,0 V (p. 69); 20 mA por pino (p. 70); VOL 0,4 V a 8 mA
+# = 50 Ω no pior caso (p. 113); a 170 MHz 25,5 mA típicos e 44 mA no máximo (p. 76). O pcbsim não corre o firmware:
+# os pinos põem-se à mão. A tensão máxima do pino depende dele (FT ou TT) e não se verifica.
+[[peca]]
+id = "STM32G431"
+tipo = "mcu"
+descricao = "STM32G431 / G441 (Cortex-M4, 170 MHz)"
+prioridade = 100
+reconhecer.valor = ["STM32G4[34]1"]
+pinos = { alimentacao = ["VDD"], massa = ["VSS", "GND"] }
+eletrico = { v_io_v = 3.3, r_saida_ohm = 50, i_rec_a = 0.008, i_max_a = 0.02, v_min_alim_v = 1.71, v_max_alim_v = 4.0, i_pico_a = 0.044, i_ativo_a = 0.0255 }

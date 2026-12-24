@@ -133,7 +133,7 @@ def ler_projeto(alvo, *, so_esquema: bool = False, sem_kicad_cli: bool = False) 
     cli._indexar(nl, sch, amb)
     if cfg.caminho and cfg.caminho.exists():
         cli._marcar_recente(cfg.caminho, nl, amb, ver)
-    no_renode = amb.mcu is not None and renode.e_stm32(amb.mcu.familia)
+    no_renode = amb.mcu is not None and (renode.e_stm32(amb.mcu.familia) or not amb.mcu.corre)
     aviso = None if no_renode else qemu.aviso_patch(qemu.find_qemu())
     aviso_qemu = board.Aviso("aviso", aviso[0].upper() + aviso[1:], [], "qemu") if aviso else None
     if aviso:
@@ -432,7 +432,7 @@ class Aplicacao:
                 self._log(g, "Placa sem MCU: simula-se só o circuito, sem firmware.")
                 self._arrancar(g, p, None, None)
                 return
-            imagem, fw = (None, None) if self.opcoes.sem_firmware else cli.escolher_firmware(p.cfg, p.fw, p.flash)
+            imagem, fw = (None, None) if self.opcoes.sem_firmware or not p.editor.amb.mcu.corre else cli.escolher_firmware(p.cfg, p.fw, p.flash)
             if imagem is None and fw is None:  # MCU sem firmware: os pinos põem-se à mão no painel
                 self._log(g, "Sem firmware: o MCU não corre; os pinos dele põem-se à mão no painel (0, 1 ou solto).")
                 self._arrancar(g, p, None, None)

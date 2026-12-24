@@ -57,6 +57,7 @@ class Mcu:
     familia: str
     modelo: str
     gpio_por_pino: dict[str, int] = field(default_factory=dict)  # número do pino -> GPIO
+    corre: bool = True  # o pcbsim corre o firmware desta família; senão, os pinos põem-se à mão no painel
 
 
 @dataclass
@@ -164,6 +165,8 @@ def nome_familia(familia: str | None) -> str:
         return "STM32H745/H747"
     if familia and familia.startswith("stm32"):
         return familia.upper()
+    if m := re.fullmatch(r"esp32([a-z]\d)", familia or ""):
+        return f"ESP32-{m[1].upper()}"
     return "ESP32"
 
 
@@ -202,11 +205,35 @@ def mcus(nl: Netlist) -> list[Mcu]:
         familia = "esp32s3" if re.search(r"ESP32-?S3", text) else "esp32"
         out.append(Mcu(ref=comp.ref, familia=familia, modelo=comp.value or comp.lib_id, gpio_por_pino=_gpios_do_esp32(comp, familia)))
     com_gpio = [m for m in out if m.gpio_por_pino]
+    if not out:
+        return _sem_modelo(pecas)
     return com_gpio or [m for m in out if len(nl.components[m.ref].pins) > 2][:1]
+
+
+def _sem_modelo(pecas: list[Component]) -> list[Mcu]:
+    """Os MCU cujo firmware o pcbsim não corre (STM32G4, ESP32-C3...) mas de que se sabem os pinos."""
+    out = []
+    for comp in pecas:
+        texto = f"{comp.value} {comp.lib_id}".upper().replace(" ", "")
+        if m := re.search(r"ESP32-?(S2|C2|C3|C5|C6|H2|P4)", texto):
+            familia = f"esp32{m[1].lower()}"
+            gpios = _gpios_do_esp32(comp, familia)
+        elif m := re.search(r"STM32([A-Z]{1,2}\d)", texto):
+            familia = f"stm32{m[1].lower()}"
+            gpios = {num: g for num, pin in comp.pins.items() if (g := stm32_gpio(pin.name)) is not None}
+        else:
+            continue
+        if gpios:
+            out.append(Mcu(comp.ref, familia, comp.value or comp.lib_id, gpios, corre=False))
+    return out
 
 
 def _avisos_mcu(nl: Netlist, mcu: Mcu, outros: list[Mcu]) -> list[Aviso]:
     out = []
+    if not mcu.corre:
+        out.append(Aviso("aviso", f"O pcbsim não corre o firmware do {mcu.ref} ({mcu.modelo}): os pinos dele põem-se à mão no painel "
+                         "(0, 1 ou solto) e o resto da placa simula-se. Corre o do ESP32 clássico, do ESP32-S3 e dos STM32 "
+                         "F0, F1, F4, F7, G0, H7, L0, L1 e L5.", [mcu.ref]))
     if not mcu.gpio_por_pino:
         nomes = [p.name or f"(pino {p.number} sem nome)" for p in nl.components[mcu.ref].pins.values()]
         como = "PA5" if mcu.familia.startswith("stm32") else "IO4 ou GPIO4"
@@ -215,7 +242,7 @@ def _avisos_mcu(nl: Netlist, mcu: Mcu, outros: list[Mcu]) -> list[Aviso]:
                          f"os GPIO têm de ter nomes como {como}.", [mcu.ref]))
     if outros:
         lista = ", ".join(f"{m.ref} ({m.modelo})" for m in outros)
-        out.append(Aviso("aviso", f"A placa tem mais do que um microcontrolador: só o firmware do {mcu.ref} corre. "
+        out.append(Aviso("aviso", f"A placa tem mais do que um microcontrolador: só {'o firmware do ' + mcu.ref + ' corre' if mcu.corre else 'os pinos do ' + mcu.ref + ' se põem à mão'}. "
                          f"Os pinos do {lista} ficam soltos.", [m.ref for m in outros]))
     return out
 

@@ -7,7 +7,7 @@ import pytest
 
 from pcbsim import biblioteca, spice
 from pcbsim.netlist import Component, Pin
-from placas import BOTAO, D, J, LED, R, RELE, ambiente, mensagens, op, peca
+from placas import J, LED, R, ambiente, mensagens, op, peca
 
 ngspice = pytest.mark.skipif(not spice.disponivel(), reason="sem a libngspice")
 
@@ -244,3 +244,29 @@ def test_ficha_da_datasheet_ganha_ao_simbolo(valor, tipo, rds):
 def test_o_que_se_supoe_sai_como_aviso(tmp_path):
     amb = ambiente(tmp_path, J("J1", "LV_IN"), *_ideal(), R("R1", "120", "+12V", "GND"))
     assert any("Q1" in m and "Vgs(th)" in m for m in mensagens(amb, "aviso"))
+
+
+# --- MCU cujo firmware o pcbsim não corre ---------------------------------------------------------
+
+
+@ngspice
+@pytest.mark.parametrize("valor, pino, nome", [("STM32G431RBT6", "PA5", "PA5"), ("ESP32-C3-MINI-1", "IO5", "GPIO5")])
+def test_mcu_que_nao_corre_tem_os_pinos_a_mao(tmp_path, valor, pino, nome):
+    from pcbsim.sim import Simulacao
+
+    u = peca("U1", valor, "x:" + valor, {"1": ("VDD", "+3V3"), "2": ("VSS", "GND"), "3": (pino, "SAI")})
+    amb = ambiente(tmp_path, J("J1", "+3V3"), u, R("R1", "330", "SAI", "N1"), LED("D1", "N1", "GND"))
+    assert amb.mcu is not None and not amb.mcu.corre and not mensagens(amb, "erro")
+    assert any("não corre o firmware do U1" in m for m in mensagens(amb, "aviso"))
+    sim = Simulacao(amb, None, passo_s=0.005, sem_firmware=True)
+    sim.agendar(0.05, f"U1.{nome}", "1")
+    sim.limitar(0.1)
+    sim.start()
+    try:
+        sim.wait(0.04)
+        aceso = lambda: next(c for c in sim.snapshot()["perifericos"] if c["ref"] == "D1")["aceso"]  # noqa: E731
+        assert not aceso()
+        sim.wait(0.1)
+        assert aceso()
+    finally:
+        sim.stop()

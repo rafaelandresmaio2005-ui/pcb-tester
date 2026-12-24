@@ -894,7 +894,9 @@ def cmd_simular(args) -> int:
                         circuito_spice=not getattr(args, "circuito_dc", False))
         return _correr(sim, args, amb)
     args.env = args.env or cfg.env or None
-    sem_firmware = getattr(args, "sem_firmware", False)
+    sem_firmware = getattr(args, "sem_firmware", False) or not amb.mcu.corre
+    if not amb.mcu.corre:
+        print(f"O pcbsim não corre o firmware do {amb.mcu.ref} ({amb.mcu.modelo}): os pinos dele põem-se à mão (0, 1 ou solto).")
     imagem, a_compilar = (None, None) if sem_firmware else escolher_firmware(cfg, fw, args.flash)
     if imagem is None and a_compilar is None:
         # MCU sem firmware: o MCU fica parado e os pinos põem-se à mão (--entrada U1.GPIO5=1@2).
