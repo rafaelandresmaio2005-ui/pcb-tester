@@ -656,7 +656,7 @@ def analyse(nl: Netlist, bib: _biblioteca.Biblioteca | None = None, da_placa: se
 
 
 def _analyse(nl: Netlist, da_placa: set[str] | None = None) -> Ambiente:
-    avisos: list[Aviso] = []
+    avisos: list[Aviso] = [Aviso("aviso", t) for t in nl.avisos]
     todos = mcus(nl)
     mcu = todos[0] if todos else None
     perifericos: list[Periferico] = []

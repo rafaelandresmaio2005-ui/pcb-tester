@@ -414,7 +414,7 @@ def so_montadas(nl: Netlist) -> Netlist:
     """A netlist sem as peças por montar: na placa ficam só os pads, que não ligam nada."""
     if not any(nao_montado(c) for c in nl.components.values()):
         return nl
-    return Netlist({r: c for r, c in nl.components.items() if not nao_montado(c)}, nl.source)
+    return replace(nl, components={r: c for r, c in nl.components.items() if not nao_montado(c)})
 
 
 _DEFAULT: Biblioteca | None = None
