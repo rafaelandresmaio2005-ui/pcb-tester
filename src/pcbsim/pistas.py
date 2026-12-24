@@ -32,9 +32,10 @@ from pathlib import Path
 import numpy as np
 
 from . import sexpr as sx
+from .biblioteca import Biblioteca, Reconhecido, resolve_pin
 from .cobre import Cap, Cobre, Poly, _seg_seg
 from .grelha_termica import T_CU_MM, _formas, espessuras_cobre
-from .netlist import Netlist
+from .netlist import Component, Netlist
 
 RHO_CU = 1.724e-8  # Ω·m a 20 °C (cobre recozido, 100 % IACS)
 ALFA_CU = 0.00393  # 1/K
@@ -47,6 +48,7 @@ CELULA_MIN_MM = 0.2
 LINHAS_MAX = 400  # células de uma coluna da malha, somadas as camadas (o custo cresce com o cubo)
 G_FUGA = 1e-9  # S: cobre solto dentro da malha não a deixa sem solução
 R_ESTREITO = 5e-3  # Ω: um estrangulamento que a malha não vê, mas que o `cobre.py` diz que liga
+CORTE_G = 1e-4  # num plano todos os pads se veem: um caminho com menos do que esta parte da condutância de um deles não conta
 
 
 def rho(t_c: float = T_COBRE_C) -> float:
@@ -66,47 +68,108 @@ class Troco:
     p: tuple[float, float, float, float]  # x1, y1, x2, y2
 
 
+def _pinv(g: np.ndarray) -> np.ndarray:
+    """Pseudo-inversa de uma matriz de condutâncias (as linhas somam 0)."""
+    n = len(g)
+    um = np.full((n, n), 1.0 / n)
+    k = max(float(np.trace(g)) / n, 1e-12)
+    return np.linalg.inv(g + k * um) - um / k
+
+
+def _resistencias(g: np.ndarray) -> np.ndarray:
+    """Ω entre cada par de nós de uma rede de condutâncias (com os outros soltos)."""
+    inv = _pinv(g)
+    d = np.diag(inv)
+    return np.maximum(d[:, None] + d[None, :] - 2 * inv, 0.0)
+
+
+def _contrair(g: np.ndarray, grupo: np.ndarray, n: int) -> np.ndarray:
+    """A mesma rede com os nós de cada grupo juntos num só."""
+    m = np.zeros((len(grupo), n))
+    m[np.arange(len(grupo)), grupo] = 1.0
+    out = m.T @ g @ m
+    out -= np.diag(np.diag(out))
+    return out - np.diag(out.sum(axis=1))
+
+
 @dataclass
 class RedeNet:
     """A resistência do cobre de uma net entre os pinos dela."""
 
     net: str
-    pinos: list[tuple[str, str]]  # (ref, pad)
+    pinos: list[tuple[str, str]]  # (ref, pad); um por terminal (`pads`)
     g: np.ndarray  # S: matriz de condutâncias entre os pinos (cada linha soma 0)
     arestas: list[tuple[int, int, float, list[Troco]]] = field(default_factory=list)  # nós: primeiro os pinos, depois os de dentro
     interior: np.ndarray | None = None  # tensão dos nós de dentro = interior @ tensão dos pinos
     notas: list[str] = field(default_factory=list)
+    pads: list[list[tuple[str, str]]] = field(default_factory=list)  # os pads de cada pino (o mesmo metal dentro da peça)
+    pos: dict[tuple[str, str], tuple[float, float]] = field(default_factory=dict)  # pad -> onde está (mm)
     _r: np.ndarray | None = field(default=None, repr=False)
+    _inv: np.ndarray | None = field(default=None, repr=False)
 
     def __post_init__(self):
-        self.indice = {p: i for i, p in enumerate(self.pinos)}
+        self.pads = self.pads or [[p] for p in self.pinos]
+        self.indice = {p: i for i, ps in enumerate(self.pads) for p in ps}
 
     @property
     def r(self) -> np.ndarray:
         """Ω: resistência entre cada par de pinos (com os outros soltos)."""
         if self._r is None:
-            inv = self._pinv()
-            d = np.diag(inv)
-            self._r = np.maximum(d[:, None] + d[None, :] - 2 * inv, 0.0)
+            self._r = _resistencias(self.g)
         return self._r
-
-    def _pinv(self) -> np.ndarray:
-        n = len(self.pinos)
-        um = np.full((n, n), 1.0 / n)
-        k = max(float(np.trace(self.g)) / n, 1e-12)
-        return np.linalg.inv(self.g + k * um) - um / k
 
     def resistencia(self, a: tuple[str, str], b: tuple[str, str]) -> float:
         return float(self.r[self.indice[a], self.indice[b]])
 
+    def juntar(self, chaves: list) -> RedeNet:
+        """A mesma rede com os pinos da mesma chave num só: pads que são o mesmo metal dentro da peça."""
+        ordem: dict = {}
+        de = np.array([ordem.setdefault(k, len(ordem)) for k in chaves])
+        n, nt = len(self.pinos), len(ordem)
+        if nt == n:
+            return self
+        pads: list[list[tuple[str, str]]] = [[] for _ in ordem]
+        for ps, k in zip(self.pads, de):
+            pads[k] += ps
+        m = np.zeros((n, nt))
+        m[np.arange(n), de] = 1.0
+        no = lambda a: int(de[a]) if a < n else nt + a - n  # noqa: E731
+        return RedeNet(self.net, [ps[0] for ps in pads], _contrair(self.g, de, nt), [(no(a), no(b), r, ts) for a, b, r, ts in self.arestas],
+                       self.interior @ m if self.interior is not None else None, self.notas, pads, self.pos)
+
+    def partir(self, r_junta: float) -> tuple[list[list[tuple[str, str]]], list[tuple[int, int, float]]]:
+        """Os pads repartidos por nós e as resistências entre eles: (grupos de pads, [(grupo, grupo, Ω)]).
+        Num grupo ficam os que estão a menos de `r_junta` uns dos outros."""
+        dentro: list[list[int]] = []
+        for k in np.argsort(np.median(self.r, axis=1), kind="stable"):  # os do meio primeiro
+            for gr in dentro:
+                if all(self.r[k, j] <= r_junta for j in gr):
+                    gr.append(int(k))
+                    break
+            else:
+                dentro.append([int(k)])
+        no_grupo = np.zeros(len(self.pinos), dtype=int)
+        for n, gr in enumerate(dentro):
+            no_grupo[gr] = n
+        g = _contrair(self.g, no_grupo, len(dentro))
+        corte = CORTE_G * np.diag(g)
+        return [[p for k in gr for p in self.pads[k]] for gr in dentro], [
+            (a, b, float(-1 / g[a, b])) for a in range(len(g)) for b in range(a + 1, len(g)) if -g[a, b] > min(corte[a], corte[b])]
+
+    def potenciais(self, i: np.ndarray) -> np.ndarray:
+        """V de cada pino (média zero) com a corrente que entra na net por cada um (A); o que não soma zero
+        reparte-se por todos."""
+        if self._inv is None:
+            self._inv = _pinv(self.g)
+        return self._inv @ (i - i.mean())
+
     def tensoes(self, i_pinos: dict[tuple[str, str], float]) -> np.ndarray:
-        """V de cada pino (média zero) com a corrente que entra na net por cada um (A); o que não
-        soma zero reparte-se por todos."""
+        """O mesmo com a corrente de cada pad num dicionário."""
         i = np.zeros(len(self.pinos))
         for p, a in i_pinos.items():
             if p in self.indice:
                 i[self.indice[p]] += a
-        return self._pinv() @ (i - i.mean())
+        return self.potenciais(i)
 
     def correntes(self, v: np.ndarray) -> list[tuple[float, list[Troco]]]:
         """A corrente (A) de cada fio de pistas e vias em série, com estas tensões nos pinos."""
@@ -788,8 +851,35 @@ def construir(cobre: Cobre, nl: Netlist, root) -> dict[str, RedeNet]:
         idx = sorted({i for g in {cobre.ilha[i] for i in pinos} for i in por_ilha[g]})
         rede = _rede(net, cobre, idx, pinos, emp)
         if rede is not None:
+            rede.pos = {p: (cobre.itens[i].x, cobre.itens[i].y) for i, p in reversed(pinos.items())}
             out[net] = rede
     return out
+
+
+def metal(comp: Component, r: Reconhecido | None, proprios: set[str] | None = None) -> dict[str, object]:
+    """Pad -> chave: os pads de uma peça com a mesma chave são o mesmo metal por dentro (a aba e o pino de
+    saída de um regulador, os pinos de massa do MCU). Os pinos de um conector ou de uma peça sem ficha são cada
+    um o seu, tal como dois pinos com papéis diferentes na ficha. `proprios`: pads que são cada um o seu (os GPIO)."""
+    if r is None or r.tipo in ("conector", "mecanico"):
+        return {n: n for n in comp.pins}
+    papeis = proprios
+    if papeis is None:
+        papeis = {p.number for u in r.unidades() for p in u.values() if p is not None}
+        papeis |= {p.number for nomes in r.peca.pinos.values() if (p := resolve_pin(comp, nomes)) is not None}
+    out: dict[str, object] = {}
+    for net in {p.net for p in comp.pins.values() if p.net}:
+        nums = [n for n, p in comp.pins.items() if p.net == net]
+        com = [n for n in nums if n in papeis]
+        out.update({n: n if len(com) > 1 and n in com else ("", net) for n in nums})
+    return out
+
+
+def da_placa(pcb: str | Path | None, nl: Netlist, bib: Biblioteca, mcu=None) -> dict[str, RedeNet]:
+    """As redes da placa (`para`) com os pads que são o mesmo metal dentro de cada peça juntos num pino."""
+    chaves = {ref: metal(c, bib.identificar(c), set(mcu.gpio_por_pino) if mcu is not None and mcu.ref == ref else None)
+              for ref, c in nl.components.items()}
+    out = {net: rede.juntar([(ref, chaves[ref].get(num, num)) for ref, num in rede.pinos]) for net, rede in para(pcb, nl).items()}
+    return {net: rede for net, rede in out.items() if len(rede.pinos) > 1}
 
 
 _cache: dict[str, dict[str, RedeNet]] = {}

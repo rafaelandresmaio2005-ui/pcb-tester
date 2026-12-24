@@ -98,6 +98,7 @@ class Ambiente:
     dc: object = None  # dc.PlacaDC: o circuito da placa inteira, para o multímetro e a térmica (cli._build)
     bib: object = None  # biblioteca.Biblioteca usada (a netlist SPICE da co-simulação; cli._build)
     pasta: object = None  # pasta do projeto (modelos SPICE relativos), ou None
+    quedas: object = None  # quedas.Quedas: a resistência das pistas e o que ela faz à placa (cli._build; None sem PCB)
     rails: dict[str, float] = field(default_factory=dict)  # tensão de cada alimentação
     sem_fonte_ok: set[str] = field(default_factory=set)  # nets de fontes desligadas no .pcb_sim (ex.: USB por ligar)
 

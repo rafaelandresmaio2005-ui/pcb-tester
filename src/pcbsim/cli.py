@@ -103,6 +103,8 @@ def _print_ambiente(nl, amb, ver=None) -> None:
                 print(f"  Energia: não consegui estimar o consumo com tudo ligado ({type(e).__name__}: {e})")
         for linha in resumo.splitlines():
             print(f"  Energia: {linha}")
+    if getattr(amb, "quedas", None) is not None and not amb.alimentacao and (cobre := amb.quedas.resumo()):
+        print(f"  Cobre: {cobre}")
     for a in amb.avisos:
         print(f"  [{a.gravidade}] {a.mensagem}")
 
@@ -368,6 +370,15 @@ def _montar(amb, usada, bib, sch: Path, pcb: Path | None, usar_cobre: bool, cfg)
             res.avisos.append(board.Aviso("aviso", f"Não consegui calcular as temperaturas ({type(e).__name__}: {e}).", [], "termica"))
     if not amb.alimentacao:
         res.avisos.extend(energia.avisos_estaticos(amb.energia))
+    if pcb is not None:
+        from . import pistas, quedas
+
+        try:
+            amb.quedas = quedas.analisar(amb, pistas.da_placa(pcb, usada, bib, amb.mcu))
+            res.avisos.extend(amb.quedas.avisos())
+        except Exception as e:  # noqa: BLE001 — sem a resistência das pistas, cada net é um só nó (como no esquemático)
+            res.avisos.append(board.Aviso("aviso", f"Não consegui calcular a resistência das pistas ({type(e).__name__}: {e}): "
+                                          "a simulação usa cobre sem resistência.", [], "cobre"))
     vistos = {a.mensagem for a in amb.avisos}
     novos = [a for a in res.avisos if a.mensagem not in vistos]
     amb.avisos = [a for a in amb.avisos if a.gravidade == "erro"] + [a for a in novos if a.gravidade == "erro"] + [

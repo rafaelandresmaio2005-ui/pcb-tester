@@ -105,3 +105,34 @@ def simulacao(amb, **k):
 
 def modelo(sim, ref):
     return next(m for m in sim.models if m.p.ref == ref)
+
+
+CU_MM = 0.035  # espessura do cobre das placas de `com_pcb` (mm)
+
+
+def com_pcb(tmp_path, pecas, onde, *corpo, cfg=None):
+    """O ambiente de simulação de uma placa com PCB. `onde`: ref -> {pad: (x, y)}, pads de 1 x 1 mm no F.Cu.
+    `corpo`: `pista(...)`. As ligações são as do cobre."""
+    nets = sorted({p.net for c in pecas for p in c.pins.values() if p.net})
+    fps = [f'(footprint "X" (layer "F.Cu") (at 0 0) (attr smd) (property "Reference" "{c.ref}") ' + "".join(
+        f'(pad "{n}" smd rect (at {x} {y}) (size 1 1) (layers "F.Cu") (net "{c.pins[n].net}"))' for n, (x, y) in onde[c.ref].items()) + ")"
+        for c in pecas]
+    pcb = Path(tmp_path) / "p.kicad_pcb"
+    pcb.write_text(f'(kicad_pcb (version 20260101) (general (thickness 1.6)) (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) '
+                   f'(setup (stackup (layer "F.Cu" (type "copper") (thickness {CU_MM})) (layer "dielectric 1" (type "core") (thickness 1.53)) '
+                   f'(layer "B.Cu" (type "copper") (thickness {CU_MM})))) {" ".join(fps)} {" ".join(corpo)})', encoding="utf-8")
+    assert nets
+    return cli._build(netlist(*pecas), Path(tmp_path) / "p.kicad_sch", True, cfg, pcb)[0]
+
+
+def pista(net, larg, *pontos, camada="F.Cu"):
+    """Uma pista pelos pontos dados."""
+    return " ".join(f'(segment (start {a[0]} {a[1]}) (end {b[0]} {b[1]}) (width {larg}) (layer "{camada}") (net "{net}"))'
+                    for a, b in zip(pontos, pontos[1:]))
+
+
+def r_pista(compr, larg):
+    """Ω de uma pista das placas de `com_pcb`, de bordo a bordo dos pads."""
+    from pcbsim import pistas
+
+    return pistas.rho() * compr / (larg * CU_MM)

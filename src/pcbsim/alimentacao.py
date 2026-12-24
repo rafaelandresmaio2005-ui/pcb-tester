@@ -572,7 +572,7 @@ def fontes_de(amb) -> list[Fonte]:
     for p in ligadas(amb):
         d = p.detalhes
         v = float(d.get("tensao_v") or 0)
-        f = Fonte(p.ref, p.tipo, p.net, v, d.get("corrente_max_a"))
+        f = Fonte(p.ref, p.tipo, p.net, v, d.get("corrente_max_a"), conector=p.conector)
         if p.tipo == "bateria":
             f.capacidade_mah = float(d.get("capacidade_mah") or 1000)
             f.carga_pct = float(d.get("carga_pct", 100))

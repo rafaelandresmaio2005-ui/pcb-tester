@@ -156,6 +156,7 @@ class Fonte:
     carga_pct: float = 100.0
     r_interna: float = 0.0
     celulas: float = 1.0  # tensão nominal / 3,7 V
+    conector: str = ""  # o pino do conector onde liga ("J1.1")
 
     def tensao_vazio(self) -> float:
         if self.tipo != "bateria":

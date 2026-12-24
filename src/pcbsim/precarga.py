@@ -308,8 +308,10 @@ def no_circuito(det: dict, sistema: SistemaTracao, nl: Netlist, canais: list[dic
     sdc, c_f = net(det.get("sdc")), max(sistema.c_uf, 1e-3) * 1e-6
     bobinas = {nome: (sdc, saida, max(sistema.r_bobina_ohm, 1.0), max(sistema.l_bobina_mh, 0.0) * 1e-3)
                for nome, r in sistema.reles.items() if sdc and (saida := net(r.saida))}
+    onde = [*(det.get(k) for k in ("acumulador", "acumulador_menos", "veiculo", "entrada_pre", "sdc")), *(r.saida for r in sistema.reles.values())]
     return {"mais": mais, "menos": menos, "veiculo": veiculo, "entrada": net(det.get("entrada_pre")), "c_f": c_f,
-            "r_cabos_ohm": R_CABOS_OHM, "r_descarga_ohm": max(sistema.descarga_s, 1e-6) / c_f, "bobinas": bobinas}
+            "r_cabos_ohm": R_CABOS_OHM, "r_descarga_ohm": max(sistema.descarga_s, 1e-6) / c_f, "bobinas": bobinas,
+            "conectores": {n: str(con) for con in onde if con and (n := net(con))}}
 
 
 def aplicar_falhas(s: SistemaTracao, det: dict) -> None:

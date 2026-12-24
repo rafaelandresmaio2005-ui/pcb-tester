@@ -78,9 +78,9 @@ class Firmware:
         self.resets += 1
 
 
-def correr(amb, programa=None, fim=0.05, agenda=(), eventos=None):
+def correr(amb, programa=None, fim=0.05, agenda=(), eventos=None, **k):
     r = Firmware(programa, fim)
-    sim = Simulacao(amb, Path("/nao/existe.bin"), qemu="/bin/true", passo_s=r.passo_s)
+    sim = Simulacao(amb, Path("/nao/existe.bin"), qemu="/bin/true", passo_s=r.passo_s, **k)
     sim.runner = r
     r.tracker.on_change = sim._on_gpio
     if eventos is not None:

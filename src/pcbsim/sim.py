@@ -804,6 +804,7 @@ class Simulacao:
     # entradas do MCU seguem-no; a solução DC continua para o multímetro e a térmica. False (ou sem
     # ngspice) = só DC.
     circuito_spice: bool = True
+    resistencia_pistas: bool = True  # com o circuito no tempo, o cobre da placa tem resistência (`pistas.py`)
 
     def __post_init__(self):
         if self.passo_s is not None and not self.passo_s > 0:  # um passo ≤ 0 nunca faz andar o tempo
@@ -1833,8 +1834,19 @@ class Simulacao:
         if c["tracao"] is not None and self.com_firmware:
             canais = c["adc"].p.detalhes.get("canais", []) if c["adc"] is not None else []
             tracao = no_circuito(c["tracao"].p.detalhes, c["tracao"].sistema, placa.nl, canais)
+        cobre = getattr(amb, "quedas", None) if self.resistencia_pistas else None
+        conectores = {n: m.p.conector for m in self.models for n in self._nets_do_conector(m)}
         return netlist_spice.gerar(placa.nl, amb.bib, amb, placa.rails, externo=True, pasta=getattr(amb, "pasta", None),
-                                   externas=self._externas_possiveis(), amperimetros=leds, cargas=cargas, tracao=tracao)
+                                   externas=self._externas_possiveis(), amperimetros=leds, cargas=cargas, tracao=tracao,
+                                   pistas=cobre.redes if cobre is not None else None, i_max=cobre.i_max if cobre is not None else None,
+                                   conectores={**conectores, **(tracao or {}).get("conectores", {})})
+
+    def _nets_do_conector(self, m) -> list[str]:
+        """A net do pino do conector onde este modelo liga (nenhuma, se é uma peça da placa)."""
+        ref, _, num = (m.p.conector or "").partition(".") if getattr(m, "p", None) is not None and m.p.local == "externo" else ("", "", "")
+        comp = self.ambiente.dc.nl.components.get(ref)
+        pino = comp.pins.get(num) if comp is not None else None
+        return [pino.net] if pino is not None and pino.net else []
 
     def _iniciar_tempo(self, agora: float) -> bool:
         """Arranca o ngspice com a placa inteira, do zero (`uic`: condensadores descarregados)."""
