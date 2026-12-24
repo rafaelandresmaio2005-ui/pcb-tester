@@ -129,15 +129,16 @@ Rl l 0 1k
 * mesmo zero, por isso só há uma solução por passo, seja qual for o tamanho dele: um interruptor com
 * histerese, ou uma realimentação forte a segurar o nível, podiam acabar no estado errado (visto no ngspice
 * 45.2 e no 47). A realimentação que fica (0,1 nS) só repõe a deriva. O mestre abre abaixo de 0,3 do nível
-* do relógio e o escravo acima de 0,7: nunca estão os dois abertos.
+* do relógio e o escravo acima de 0,7: nunca estão os dois abertos. O S e o R entram com produtos e não com
+* max(): os cantos do max faziam o ngspice desistir ao ligar uma placa com muitos flip-flops.
 Bgm gm 0 V=min(max(5*(0.3-V(clk)),0),1)
 Bge ge 0 V=min(max(5*(V(clk)-0.7),0),1)
-Bm 0 m I=2e-3*(V(s)*(1-V(m))-(1-V(s))*V(r)*V(m)+(1-max(V(s),V(r)))*V(gm)*(V(d)-V(m)))+1e-10*(0.5*(1+tanh(10*(V(m)-0.5)))-V(m))
+Bm 0 m I=2e-3*(V(s)*(1-V(m))-(1-V(s))*V(r)*V(m)+(1-V(s))*(1-V(r))*V(gm)*(V(d)-V(m)))+1e-10*(0.5*(1+tanh(10*(V(m)-0.5)))-V(m))
 Cm m 0 10p
-Be 0 e I=2e-3*(V(s)*(1-V(e))-(1-V(s))*V(r)*V(e)+(1-max(V(s),V(r)))*V(ge)*(0.5*(1+tanh(10*(V(m)-0.5)))-V(e)))+1e-10*(0.5*(1+tanh(10*(V(e)-0.5)))-V(e))
+Be 0 e I=2e-3*(V(s)*(1-V(e))-(1-V(s))*V(r)*V(e)+(1-V(s))*(1-V(r))*V(ge)*(0.5*(1+tanh(10*(V(m)-0.5)))-V(e)))+1e-10*(0.5*(1+tanh(10*(V(e)-0.5)))-V(e))
 Ce e 0 10p
-Bq q 0 V=max(0.5*(1+tanh(10*(V(e)-0.5))),V(s))
-Bnq nq 0 V=max(0.5*(1-tanh(10*(V(e)-0.5))),V(r))
+Bq q 0 V=1-(1-V(s))*0.5*(1-tanh(10*(V(e)-0.5)))
+Bnq nq 0 V=1-(1-V(r))*0.5*(1+tanh(10*(V(e)-0.5)))
 .ends pcbsim_flipflop_d
 
 * --- Proteções (TVS e ESD) -----------------------------------------------------------------
