@@ -125,26 +125,18 @@ Rl l 0 1k
 * com os dois ativos, Q e /Q ficam a 1 (tabela de funções do SN74HC74 e do CD4013B). Ao ligar
 * começa com Q a 0; numa placa real fica ao acaso.
 .subckt pcbsim_flipflop_d d clk s r q nq
-* O relógio, o S e o R passam por interruptores (nós ck, sk e rk): os níveis de entrada são tanh, e a
-* meio das iterações do Newton passam muito de 0 a 1; isso trocava o sinal do comando do mestre e a
-* histerese guardava a troca (visto no ngspice 45.2). Um interruptor nunca sai de 0 a 1.
-Vum um 0 DC 1
-Sck um ck clk 0 SWNV
-Rck ck 0 1k
-Ssk um sk s 0 SWNV
-Rsk sk 0 1k
-Srk um rk r 0 SWNV
-Rrk rk 0 1k
-Bcm cm 0 V=V(sk)-V(rk)+(1-max(V(sk),V(rk)))*(1-V(ck))*(2*V(d)-1)
-Sm um m cm 0 SWFF
-Rm m 0 1k
-Bce ce 0 V=V(sk)-V(rk)+(1-max(V(sk),V(rk)))*V(ck)*(2*V(m)-1)
-Se um e ce 0 SWFF
-Re e 0 1k
-Bq q 0 V=max(V(e),V(sk))
-Bnq nq 0 V=max(1-V(e),V(rk))
-.model SWFF SW(VT=0 VH=0.5 RON=1 ROFF=1e9)
-.model SWNV SW(VT=0.5 VH=0 RON=1 ROFF=1e9)
+* O estado de cada um está num condensador (τ = 5 ns), que é puxado para o valor novo com a porta aberta e
+* para o nível (0 ou 1) mais perto com ela fechada. Num interruptor com histerese a memória ficava com o
+* estado de uma iteração a meio do Newton e trocava sozinha. O mestre só abre abaixo de 0,3 do nível do
+* relógio e o escravo acima de 0,7: nunca estão os dois abertos.
+Bgm gm 0 V=0.5*(1+tanh(20*(0.3-V(clk))))
+Bge ge 0 V=0.5*(1+tanh(20*(V(clk)-0.7)))
+Bm 0 m I=2e-3*(V(s)+(1-max(V(s),V(r)))*(V(gm)*V(d)+(1-V(gm))*0.5*(1+tanh(10*(V(m)-0.5))))-V(m))
+Cm m 0 10p
+Be 0 e I=2e-3*(V(s)+(1-max(V(s),V(r)))*(V(ge)*V(m)+(1-V(ge))*0.5*(1+tanh(10*(V(e)-0.5))))-V(e))
+Ce e 0 10p
+Bq q 0 V=max(V(e),V(s))
+Bnq nq 0 V=max(1-V(e),V(r))
 .ends pcbsim_flipflop_d
 
 * --- Proteções (TVS e ESD) -----------------------------------------------------------------
