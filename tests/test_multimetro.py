@@ -122,3 +122,14 @@ def test_janela_medir():
         assert e.value.code == 400
     finally:
         httpd.shutdown()
+
+
+def test_net_solta_contra_um_rail_nao_da_a_tensao_do_rail(reles):
+    pl, sol = reles
+    ngspice = {"/NC-2": 0.0, "+5V": 5.0, "GND": 0.0}  # uma net solta fica a 0 V no ngspice, pelas fugas
+    ler = lambda ponto: ngspice.get(ponto.split("@")[0], 0.0)  # noqa: E731
+    solta = next(p.net for p in pl.nl.components["K2"].pins.values() if sol.tensao(p.net) is None)
+    m = mm.medir(pl, sol, "v", solta, "+5V", ler=ler)
+    assert m.valor is None and "flutuante" in m.nota
+    ngspice[solta] = 3.2  # com carga de verdade nessa net, o ngspice manda
+    assert mm.medir(pl, sol, "v", solta, "+5V", ler=ler).valor == pytest.approx(-1.8)

@@ -74,6 +74,23 @@ def _envs(cp: configparser.ConfigParser) -> list[str]:
     return [s[4:] for s in cp.sections() if s.startswith("env:")]
 
 
+RE_ERRO_COMPILADOR = re.compile(r"^(?P<f>[^\s:][^:]*):(?P<l>\d+):(?:\d+:)?\s*(?:fatal )?error:\s*(?P<m>.+)$", re.M)
+RE_ERRO_LIGACAO = re.compile(r"undefined reference to .+$|multiple definition of .+$|^Error: .+$", re.M)
+
+
+def _falha_compilacao(texto: str) -> FirmwareError:
+    """O erro da compilação: na primeira linha (a que a janela mostra), o primeiro erro do
+    compilador; a seguir, o fim da saída."""
+    m = RE_ERRO_COMPILADOR.search(texto)
+    if m:
+        motivo = f"{Path(m['f']).name}, linha {m['l']}: {m['m'].strip()}"
+    else:
+        m = RE_ERRO_LIGACAO.search(texto)
+        motivo = m.group(0).strip() if m else "vê a saída no monitor série"
+    fim = "\n".join(texto.strip().splitlines()[-30:])
+    return FirmwareError(f"a compilação falhou: {motivo}\n{fim}")
+
+
 def default_env(project: Path) -> str:
     """O env que o PlatformIO compila por omissão: o primeiro do `default_envs` ou o primeiro do ficheiro."""
     cp = _ler_ini(project)
@@ -132,8 +149,7 @@ def build(project: str | os.PathLike, env: str | None = None, log=print, saida=N
     log(f"A compilar {project.name} (env {env}) com o PlatformIO...")
     codigo, texto = _correr([pio, "run", "-d", str(project), "-e", env], saida, ambiente)
     if codigo != 0:
-        tail = "\n".join(texto.strip().splitlines()[-30:])
-        raise FirmwareError(f"a compilação falhou:\n{tail}")
+        raise _falha_compilacao(texto)
 
     r = subprocess.run(
         [pio, "project", "metadata", "-d", str(project), "-e", env, "--json-output"],
@@ -279,8 +295,7 @@ def build_arduino(sketch: str | os.PathLike, fqbn: str, out_dir: str | os.PathLi
     log(f"A compilar {sketch.name} ({fqbn}) com o arduino-cli...")
     codigo, texto = _correr([cli, "compile", "-b", fqbn, "--build-path", str(out), str(sketch)], saida)
     if codigo != 0:
-        tail = "\n".join(texto.strip().splitlines()[-30:])
-        raise FirmwareError(f"a compilação falhou:\n{tail}")
+        raise _falha_compilacao(texto)
     merged = out / f"{sketch.name}.ino.merged.bin"
     if merged.exists():
         return merged

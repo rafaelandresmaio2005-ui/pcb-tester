@@ -74,7 +74,9 @@
      30 px (ícone, nome, botões à direita) que fecha e abre a secção com um clique. */
   aside { grid-area: lado; border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
   aside .Seccao { flex: none; display: flex; flex-direction: column; min-height: 0; border-bottom: 1px solid var(--separador); }
-  aside .Seccao.grow { flex: 1 0 auto; }
+  /* Altura própria e não a do texto: o monitor série rola por dentro, acompanha
+     a saída e fica sempre à vista no fundo da coluna. */
+  aside .Seccao.grow { flex: 1 0 220px; position: sticky; bottom: 0; z-index: 1; background: var(--panel); }
   aside .Seccao.Fechada { flex: 0 0 auto; }
   aside .Seccao.Fechada > .Conteudo { display: none; }
   aside .Conteudo { padding: 10px 12px 12px; display: flex; flex-direction: column; min-height: 0; }
@@ -169,8 +171,11 @@
   #editor .topo h3 { margin: 0 0 2px; font-size: 13px; }
   #editor .topo .s { color: var(--muted); font-size: 12px; }
   #editor .lista { flex: 1; overflow: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
-  #editor .rodape { padding: 10px 14px; border-top: 1px solid var(--line); display: flex; gap: 8px; align-items: center; }
+  #editor .rodape { padding: 10px 14px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  #editor .rodape button { flex: none; white-space: nowrap; }
+  #editor .rodape #ed-guardar { margin-left: auto; }
   #editor .rodape .erro { color: var(--err); font-size: 12px; flex: 1; }
+  #editor .rodape .erro:not(:empty) { flex-basis: 100%; order: -1; }
   #editor .rodape select.mini { -webkit-appearance: none; appearance: none; max-width: 170px; padding: 0 11px; }
   #editor .rodape select.mini optgroup, #editor .rodape select.mini option { background: var(--panel); color: var(--ink); }
   .ext { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: grid;

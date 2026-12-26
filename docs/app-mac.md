@@ -117,7 +117,7 @@ fora de Aplicações com quarentena), o botão recusa: move-a para Aplicações 
 | Python 3.14 (python-build-standalone) | Toolchain e plataforma ESP32 do PlatformIO (`~/.platformio`, ~2,5 GB) |
 | pcbsim, pywebview, PlatformIO (o programa) | Core esp32 do arduino-cli (`~/Library/Arduino15`); a app instala-o sozinha se faltar |
 | QEMU da Espressif com o patch do pcbsim e as bibliotecas do Homebrew | Modelos 3D (`~/.pcbsim/modelos3d`) e os do KiCad instalado |
-| arduino-cli | KiCad (opcional: sem ele usa-se o leitor próprio, só uma folha) |
+| arduino-cli | KiCad (opcional: sem ele usa-se o leitor próprio) |
 | ngspice como biblioteca (`libngspice`, com os modelos XSPICE), carregado no mesmo processo | |
 
 A toolchain fica fora porque é enorme, muda com a versão da placa e o PlatformIO

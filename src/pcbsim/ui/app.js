@@ -1922,6 +1922,7 @@ function mmModo(m) {
   $("mm-preta").style.display = m === "a" ? "none" : "";
   $("mm-vermelha").style.display = m === "a" ? "none" : "";
   $("mm-nota").className = "nota";
+  mm.notaMedida = false;
   $("mm-nota").textContent = m === "a" ? "Carrega numa peça para medir a corrente que passa nela."
     : (m === "v" ? "Carrega num pad para pôr a ponta vermelha (⇧ + clique para a preta)." : "Com a placa sem energia, como um multímetro real.");
   mmLer();
@@ -1946,8 +1947,9 @@ async function mmLer() {
     if (mm.vermelha) mm.vermelha.netSim = d.vermelha;
     if (mm.preta) mm.preta.netSim = d.preta;
     mmMostrarPonta("vermelha"); mmMostrarPonta("preta");
-    // Uma medida que deu certo apaga o erro da anterior.
-    if (d.nota || $("mm-nota").classList.contains("err")) { $("mm-nota").className = "nota"; $("mm-nota").textContent = d.nota || ""; }
+    // Uma medida sem nota apaga a nota ou o erro da anterior; a ajuda do modo fica.
+    if (d.nota || mm.notaMedida || $("mm-nota").classList.contains("err")) { $("mm-nota").className = "nota"; $("mm-nota").textContent = d.nota || ""; }
+    mm.notaMedida = !!d.nota;
   } catch (e) { /* a janela pode estar a mudar de fase */ }
 }
 

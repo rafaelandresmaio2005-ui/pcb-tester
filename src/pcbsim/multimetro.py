@@ -137,7 +137,14 @@ def tensao(sol: Solucao, placa: PlacaDC, vermelha: str, preta: str | None = None
     if ler is not None:
         x, y = ler(_ponto(placa, nv, vermelha)), ler(_ponto(placa, np_, preta))
         # Uma net solta fica a 0 V no ngspice (as fugas): aí vale a solução DC, que a dá como flutuante.
-        if x is not None and y is not None and (a is not None and b is not None or abs(x - y) > V_SOLTA):
+        # Só com uma das pontas solta, conta a tensão que essa net tem no ngspice: a diferença para
+        # um rail era sempre a do rail (−5 V entre uma net solta e os +5 V).
+        if x is not None and y is not None:
+            soltas = [v for v, dc in ((x, a), (y, b)) if dc is None]
+            segura = abs(x - y) if len(soltas) == 2 else abs(soltas[0]) if soltas else None
+        else:
+            segura = 0.0
+        if segura is None or segura > V_SOLTA:
             return Medida("v", x - y, "V", formatar(x - y, "V"), nv, np_)
     if a is None or b is None:
         solta = nv if a is None else np_

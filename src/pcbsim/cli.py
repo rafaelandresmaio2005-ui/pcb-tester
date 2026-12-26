@@ -202,7 +202,7 @@ def _positivo(texto: str) -> float:
 def cmd_verificar(args) -> int:
     ok = True
     cli = kicad.find_kicad_cli()
-    print(f"KiCad (kicad-cli): {cli or 'não encontrado (usa-se o leitor próprio, só uma folha)'}")
+    print(f"KiCad (kicad-cli): {cli or 'não encontrado (usa-se o leitor próprio)'}")
     try:
         print(f"PlatformIO: {firmware.find_pio()}")
     except firmware.FirmwareError as e:

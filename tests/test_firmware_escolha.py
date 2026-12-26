@@ -104,3 +104,11 @@ def test_simular_sai_com_erro_se_a_placa_nao_arranca(tmp_path, capsys):
     codigo = cli.main(["simular", str(d), "--sem-interface", "--sem-kicad-cli", "--sem-firmware", "--duracao", "0.1"])
     err = capsys.readouterr().err
     assert codigo == 1 and "A placa não arranca" in err
+
+
+def test_falha_da_compilacao_diz_o_erro_na_primeira_linha():
+    saida = "Compiling a.o\n/x/src/main.cpp:57:1: error: 'isto' does not name a type\n" + "resto\n" * 40
+    linhas = str(firmware._falha_compilacao(saida)).splitlines()
+    assert linhas[0] == "a compilação falhou: main.cpp, linha 57: 'isto' does not name a type"
+    assert linhas[-1] == "resto"
+    assert "undefined reference to `f()'" in str(firmware._falha_compilacao("m.o: undefined reference to `f()'")).splitlines()[0]

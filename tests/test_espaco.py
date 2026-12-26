@@ -281,3 +281,25 @@ def test_botao_claude_desktop(tmp_path, monkeypatch):
         assert "App Translocation" in ler()[1]["problema"]
     finally:
         httpd.shutdown()
+
+
+def test_importar_sem_pasta_pede_uma(ambiente):
+    with pytest.raises(espaco.ErroEspaco, match="escolhe a pasta"):
+        espaco.Espaco.carregar().importar_kicad("  ")
+
+
+def test_importacao_cancelada_nao_deixa_nada(ambiente, placa_ro):
+    esp = espaco.Espaco.carregar()
+    with pytest.raises(espaco.ErroEspaco, match="cancelada"):
+        esp.importar_kicad(placa_ro, nome="X", cancelado=lambda: True)
+    assert esp.projetos == [] and not list((ambiente / "placas").glob("*/*.pcb_sim"))
+
+
+def test_miniatura_de_outra_versao_nao_serve(ambiente):
+    ficheiro = EX / "reles-4-canais" / "reles-4-canais.pcb_sim"
+    certa = espaco.miniatura(ficheiro)
+    cache = next((ambiente / "casa" / "miniaturas").glob("*.svg"))
+    velha = cache.with_name(cache.name.replace(f"-v{espaco.VERSAO_MINIATURA}-", "-"))
+    cache.rename(velha)
+    velha.write_text("<svg>velha</svg>")
+    assert espaco.miniatura(ficheiro) == certa and not velha.exists()

@@ -103,9 +103,10 @@ function PcbsimEtiquetas(p) {
   const t = [];
   if (p.placas.length > 1) t.push({ text: `${p.placas.length} placas` });
   if (r.mcu) t.push({ text: r.mcu });
+  const cobre = r.ilhas_cobre != null; // null: sem .kicad_pcb, só as ligações do esquemático
   if (r.erros) t.push({ text: `${r.erros} erro${r.erros > 1 ? "s" : ""}`, kind: "err" });
-  else if (r.erros === 0) t.push({ text: "cobre OK", kind: "ok" });
-  if (r.firmware === false) t.push({ text: "sem firmware", kind: "aviso" });
+  else if (r.erros === 0) t.push(cobre ? { text: "cobre OK", kind: "ok" } : { text: "só esquemático", kind: "aviso" });
+  if (r.firmware === false && r.mcu) t.push({ text: "sem firmware", kind: "aviso" });
   return t;
 }
 
@@ -246,7 +247,7 @@ async function PcbsimAbrirPcbSim() {
   if (!api) { PcbsimAbrir("DlgPcbsim"); return; }
   const f = await api.escolher_pcb_sim();
   if (!f) return;
-  try { await PcbsimPedir("/importar-pcb_sim", { ficheiro: f }); PcbsimMostrarLista(); }
+  try { const j = await PcbsimPedir("/importar-pcb_sim", { ficheiro: f }); PcbsimMostrarLista(); PcbsimAbrirProjeto({ id: j.projeto }); }
   catch (e) { PcbsimAviso(T("failed", "Failed"), e.message); }
 }
 
@@ -286,9 +287,32 @@ async function PcbsimAcao(botao, erroId, fn) {
   finally { if (b) { b.classList.add("ButtonStyleConfirm"); b.classList.remove("ButtonStyleDisabled"); } }
 }
 
+// Importação a decorrer: o Cancelar larga-a (o servidor não escreve nada) e solta o diálogo.
+let kicadPedido = null;
+function PcbsimKicadLivre() {
+  kicadPedido = null;
+  document.getElementById("KOcupado").hidden = true;
+  const b = document.getElementById("KOk");
+  b.classList.add("ButtonStyleConfirm"); b.classList.remove("ButtonStyleDisabled");
+}
+function PcbsimCancelarKicad() {
+  if (kicadPedido) {
+    fetch("/cancelar-importar", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pedido: kicadPedido }) }).catch(() => {});
+    PcbsimKicadLivre();
+  }
+  PcbsimFechar("DlgKicad");
+}
+
 function PcbsimImportarKicad(duplicar) {
+  if (kicadPedido) return;
+  if (!document.getElementById("KPasta").value.trim()) {
+    document.getElementById("KErro").textContent = "Escolhe a pasta do projeto KiCad.";
+    return;
+  }
+  const pedido = `${Date.now()}-${Math.random()}`;
   PcbsimAcao("KOk", "KErro", async () => {
     document.getElementById("KOcupado").hidden = false;
+    kicadPedido = pedido;
     let j;
     try {
       j = await PcbsimPedir("/importar-kicad", {
@@ -296,8 +320,15 @@ function PcbsimImportarKicad(duplicar) {
         firmware: document.getElementById("KFirmware").value,
         nome: document.getElementById("KNome").value,
         duplicar: duplicar === true,
+        pedido,
       });
-    } finally { document.getElementById("KOcupado").hidden = true; }
+    } catch (e) {
+      if (kicadPedido !== pedido) return; // cancelada: a resposta já não interessa
+      PcbsimKicadLivre();
+      throw e;
+    }
+    if (kicadPedido !== pedido) { PcbsimMostrarLista(); return; } // cancelada tarde demais: já ficou na lista
+    PcbsimKicadLivre();
     if (j && j.duplicado) {
       // Esta pasta já está na lista: confirmar antes de criar outra cópia.
       const nomes = j.duplicado.map((p) => `«${p.nome}»`).join(", ");
@@ -314,10 +345,11 @@ function PcbsimImportarKicad(duplicar) {
 
 function PcbsimAcrescentar() {
   PcbsimAcao(null, "PErro", async () => {
-    await PcbsimPedir("/importar-pcb_sim", { ficheiro: document.getElementById("PFicheiro").value });
+    const j = await PcbsimPedir("/importar-pcb_sim", { ficheiro: document.getElementById("PFicheiro").value });
     PcbsimFechar("DlgPcbsim");
     document.getElementById("PFicheiro").value = "";
     PcbsimMostrarLista();
+    PcbsimAbrirProjeto({ id: j.projeto });
   });
 }
 
@@ -351,6 +383,7 @@ async function PcbsimMudarTema() {
 }
 
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && kicadPedido) PcbsimCancelarKicad();
   if (e.key === "Escape") document.querySelectorAll(".Fundo").forEach((f) => (f.hidden = true));
   if (e.key === "Enter") {
     const aberto = [...document.querySelectorAll(".Fundo")].find((f) => !f.hidden);
