@@ -139,6 +139,45 @@ def test_fios_cruzados_no_leitor_proprio(tmp_path, com_juncao):
     assert grupos == ({horizontal | vertical} if com_juncao else {horizontal, vertical})
 
 
+@pytest.mark.parametrize("lado, angulo, centro", [("F", 90, (10, 20)), ("B", -90, (12, 26))])
+def test_pad_fora_do_centro_num_footprint_rodado(tmp_path, lado, angulo, centro):
+    from pcbsim.kicad_pcb import parse_pcb
+
+    # A posição do pad é local. O ângulo que o KiCad guarda no pad já é absoluto.
+    pcb = tmp_path / "rodado.kicad_pcb"
+    pcb.write_text(f"""(kicad_pcb (version 20240108)
+      (net 1 "SDA")
+      (footprint "Teste:Sensor" (layer "{lado}.Cu") (at 11 23 {angulo})
+        (property "Reference" "U1")
+        (pad "1" smd rect (at 3 -1 30) (size 2 1)
+          (layers "{lado}.Cu" "{lado}.Paste" "{lado}.Mask") (net 1 "SDA")))
+    )""", encoding="utf-8")
+
+    componente, = parse_pcb(pcb)["componentes"]
+    assert componente["lado"] == lado
+    pad, = componente["pads"]
+    assert (pad["x"], pad["y"]) == pytest.approx(centro)
+    assert pad["rot"] == 30
+    assert pad["camadas"] == [f"{lado}.Cu", f"{lado}.Paste", f"{lado}.Mask"]
+    assert pad["net"] == "SDA"
+
+
+def test_zona_sem_preenchimento_nao_acrescenta_cobre(tmp_path):
+    from pcbsim.kicad_pcb import parse_pcb
+
+    # Na frente há só o contorno. No verso o cobre ocupa menos do que o contorno.
+    pcb = tmp_path / "zonas.kicad_pcb"
+    pcb.write_text("""(kicad_pcb (version 20240108)
+      (zone (net 0) (layer "F.Cu")
+        (polygon (pts (xy 0 0) (xy 8 0) (xy 0 8))))
+      (zone (net 0) (layer "B.Cu")
+        (polygon (pts (xy 0 0) (xy 8 0) (xy 0 8)))
+        (filled_polygon (layer "B.Cu") (pts (xy 1 1) (xy 5 1) (xy 1 5))))
+    )""", encoding="utf-8")
+
+    assert parse_pcb(pcb)["zonas"] == [{"camada": "B.Cu", "pontos": [[1, 1], [5, 1], [1, 5]]}]
+
+
 def test_led_smd_com_pads_em_mm_nao_e_um_led_de_5mm():
     # "Pad1.05x0.95mm" acaba em "5mm": punha a luz do LED 7 mm acima da placa na vista 3D.
     from pcbsim.kicad_pcb import classify
