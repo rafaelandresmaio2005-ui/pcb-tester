@@ -547,6 +547,7 @@ class TracaoModel:
     p: Periferico
     sistema: object = None
     transicoes: int = 0
+    no_circuito: bool = False  # está na netlist do ngspice: os valores das peças dele já não mudam
     _ultimo: tuple = ()
 
     def __post_init__(self):
@@ -559,20 +560,30 @@ class TracaoModel:
 
     def set(self, valor) -> bool:
         """"acumulador_v=400", "f2_aberto=1", "colados=pre,air_mais", ou um dict."""
-        from .precarga import PARAMS_NUM, aplicar_falhas
+        from .precarga import NOMES_RELES, PARAMS_NO_CIRCUITO, PARAMS_NUM, aplicar_falhas
 
         if isinstance(valor, str):
             k, _, v = valor.partition("=")
             valor = {k.strip(): v.strip()}
         d = self.p.detalhes
+        novos = {}
         for k, v in valor.items():
             if k in PARAMS_NUM:
-                d[k] = float(str(v).replace(",", "."))
-                setattr(self.sistema, k, d[k])
+                novos[k] = float(str(v).replace(",", "."))
+                if self.no_circuito and k in PARAMS_NO_CIRCUITO and novos[k] != getattr(self.sistema, k):
+                    raise ValueError(f"{k} é o valor de uma peça do circuito: muda-se antes de a simulação começar")
             elif k in ("colados", "nao_fecham", "aux_partidos"):
-                d[k] = [x for x in (v.split(",") if isinstance(v, str) else v) if x]
+                novos[k] = [x.strip() for x in (v.split(",") if isinstance(v, str) else v) if x.strip()]
+                if mal := [x for x in novos[k] if x not in NOMES_RELES]:
+                    raise ValueError(f"{k}: não há o relé {', '.join(mal)} (há {', '.join(NOMES_RELES)})")
             elif k == "f2_aberto":
-                d[k] = str(v).lower() not in ("0", "false", "nao", "não", "")
+                novos[k] = str(v).lower() not in ("0", "false", "nao", "não", "")
+            else:  # um nome mal escrito não pode passar por uma falha que não aconteceu
+                raise ValueError(f"o sistema de tração não tem {k!r}")
+        for k, v in novos.items():
+            d[k] = v
+            if k in PARAMS_NUM:
+                setattr(self.sistema, k, v)
         aplicar_falhas(self.sistema, d)
         self.transicoes += 1
         return True
@@ -817,6 +828,10 @@ class Simulacao:
     # ngspice) = só DC.
     circuito_spice: bool = True
     resistencia_pistas: bool = True  # com o circuito no tempo, o cobre da placa tem resistência (`pistas.py`)
+    # Só no modo por passos: chamadas no fim de cada passo, com o tempo, e com as tramas [(t, ID, dados)] que o
+    # firmware enviou pelo CAN (`pcbsim testar`).
+    ao_passo: list[Callable[[float], None]] = field(default_factory=list)
+    ao_can: list[Callable[[list], None]] = field(default_factory=list)
 
     def __post_init__(self):
         if self.passo_s is not None and not self.passo_s > 0:  # um passo ≤ 0 nunca faz andar o tempo
@@ -851,6 +866,7 @@ class Simulacao:
         self._pendentes: list[Callable[[], object]] = []  # pedidos da janela, para o fim do passo
         self._ciclo_thread: threading.Thread | None = None
         self._fim: float | None = None  # `wait()`: o relógio por passos para aqui
+        self._recusa = ""  # porque é que a última entrada não foi aceite, se se sabe
         self._iniciada = False
         self._parar = False
         self._circuito_sujo = True  # uma entrada do circuito mudou: resolver no fim do passo
@@ -1233,6 +1249,8 @@ class Simulacao:
             pf["modelos"] += time.perf_counter() - t_qemu - t_cosim
             pf["cosim"] += t_cosim
             pf["passos"] += 1
+            for fn in self.ao_passo:
+                fn(agora)
             if self.ritmo_real:  # com icount o firmware pode andar mais depressa do que o Mac
                 adiantado = agora - (time.monotonic() - inicio_real)
                 if adiantado > 0.002:
@@ -1247,7 +1265,10 @@ class Simulacao:
         for acao in pendentes:
             acao()
         for _, _, ref, valor in devidas:
-            self._entrada(ref, valor)
+            self._recusa = ""
+            if not self._entrada(ref, valor):  # agendada e sem efeito: a corrida já não é a que se pediu
+                self._emit("sistema", {"estado": "entrada recusada", "aviso": True,
+                                       "motivo": f"{ref} não aceita {valor!r}: " + (self._recusa or "fica como estava")})
 
     def _no_ciclo(self) -> bool:
         """True se é a thread do modo por passos (ou se não há modo por passos)."""
@@ -1405,6 +1426,10 @@ class Simulacao:
             frames = self.runner.can_recebidas()
         except Exception:  # noqa: BLE001
             frames = []
+        if frames and self.ao_can:
+            extra = self.tempo() - self._t_qemu()
+            for fn in self.ao_can:
+                fn([(t / 1000 + extra, i, d) for t, i, d in frames])
         if m is not None and frames and m.recebidas(frames):
             self._emit("periferico", m.card())
         self._can_no_osciloscopio(m, frames)
@@ -1825,6 +1850,22 @@ class Simulacao:
             self._cosim_pedido = time.monotonic()
         return self.estado_analogico()
 
+    def seguir(self, nets: list[str]) -> None:
+        """Como `pedir_analogico`, para a corrida toda e sem ter de repetir o pedido."""
+        self.pedir_analogico(nets)
+        self._cosim_pedido = float("inf")
+
+    def tensao_da_net(self, ponta: str) -> float | None:
+        """A tensão da net (V) no fim do último passo: a do ngspice se ele a segue, senão a da solução DC."""
+        cs = self.cosim
+        if cs is not None and cs.ns.tem(ponta):
+            if cs.ns.no(ponta) == "0":
+                return 0.0
+            if (v := cs.ultimo.get(ponta)) is not None:
+                return v
+        sol = self.solucao_dc()
+        return sol.tensao(ponta) if sol is not None else None
+
     def _externas_possiveis(self) -> dict[str, float]:
         """Nets dos conectores onde se pode ligar alguma coisa: net -> resistência da fonte (Ω)."""
         placa = self.ambiente.dc
@@ -2072,13 +2113,33 @@ class Simulacao:
         return [pino.net] if pino is not None and pino.net else []
 
     def _iniciar_tempo(self, agora: float) -> bool:
-        """Arranca o ngspice com a placa inteira, do zero (`uic`: condensadores descarregados)."""
+        """Arranca o ngspice com a placa inteira, do zero (`uic`: condensadores descarregados). Se ele desiste com a
+        placa a ligar ("Timestep too small": um CI a passar o limiar dele), recomeça com as tolerâncias seguintes."""
+        from . import cosim
+
+        erro = ""
+        for tolerancias in cosim.TOLERANCIAS:
+            try:
+                self._tempo_com(agora, tolerancias)
+            except Exception as e:  # noqa: BLE001 — sem ngspice ou netlist recusada: fica a solução DC
+                erro = str(e)
+                if "Timestep too small" not in erro:
+                    break
+                continue
+            if tolerancias:
+                self._emit("sistema", {"estado": "circuito no tempo",
+                                       "motivo": f"o ngspice só conseguiu ligar a placa com tolerâncias mais largas ({tolerancias})"})
+            return True
+        self._sem_tempo(erro)
+        return False
+
+    def _tempo_com(self, agora: float, tolerancias: str) -> None:
         from . import cosim
 
         placa = self.ambiente.dc
         try:
             ns = self._netlist_tempo()
-            cs = cosim.CoSim(ns, uic=True, max_amostras=TEMPO_MAX_AMOSTRAS)
+            cs = cosim.CoSim(ns, uic=True, max_amostras=TEMPO_MAX_AMOSTRAS, tolerancias=tolerancias)
             internas: dict[str, tuple] = {}
             de_fora: list[str] = []
             for m in self.models:  # os pinos estão no fim: os LEDs e os relés têm as sondas primeiro
@@ -2139,12 +2200,11 @@ class Simulacao:
             self._cosim_entradas(cs)
             cs.iniciar()
             preparado = self._ate_ao_en(cs) if self.com_firmware and not self._brownout else 0.0
-        except Exception as e:  # noqa: BLE001 — sem ngspice ou netlist recusada: fica a solução DC
+        except Exception:
             self._em_preparacao = False
             if self.cosim is None and "cs" in locals():
                 cs.parar()
-            self._sem_tempo(str(e))
-            return False
+            raise
         self._em_preparacao, self._en_baixo = False, False
         self._internas, self._tempo_ant = internas, {}
         self.cosim, self._cosim_t0 = cs, agora - preparado
@@ -2161,7 +2221,6 @@ class Simulacao:
         if fora:
             self._emit("sistema", {"estado": "circuito no tempo", "aviso": True,
                                    "motivo": "peças fora do ngspice (sem modelo): " + ", ".join(fora)})
-        return True
 
     def _net_en(self) -> str | None:
         from .board import _en_net
@@ -2626,9 +2685,11 @@ class Simulacao:
                     self._emit("periferico", m.card())
                 return True
             if isinstance(m, TracaoModel) and m.p.ref == ref:
+                m.no_circuito = self._tempo_spice and self.cosim is not None and bool(self.cosim.ns.tracao)
                 try:
                     m.set(valor)
-                except (ValueError, TypeError, AttributeError):
+                except (ValueError, TypeError, AttributeError) as e:
+                    self._recusa = str(e)
                     return False
                 self._emit("periferico", m.card())
                 return True

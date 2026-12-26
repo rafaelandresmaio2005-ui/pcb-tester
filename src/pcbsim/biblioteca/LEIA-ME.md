@@ -34,6 +34,7 @@ tabela "Absolute Maximum Ratings" da datasheet, nunca de um palpite.
 | `mcu` | `v_max_alim_v` | a net do pino `alimentacao` |
 | `mcu` | `v_max_pino_v` | cada GPIO ligado a um rail ou que o circuito leva acima do máximo |
 | `regulador` | `v_max_entrada_v` | a net do pino `entrada` |
+| `temporizador`, `ampop`, `comparador`, `logica`, `buffer`, `flipflop`, `ci` | `v_max_alim_v` | a net do pino `vcc`, contra a do `gnd` ou do `vee` |
 | `rele` | `v_max_bobina` (fração de `v_bobina_v`, ex.: 1.3) | a bobina, com o lado que não está num rail à massa |
 
 Quando a ficha junta peças de fabricantes diferentes, o máximo pode ir por peça, numa

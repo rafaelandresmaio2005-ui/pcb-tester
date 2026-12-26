@@ -406,6 +406,7 @@ def sobretensoes(nl: Netlist, bib: Biblioteca, amb: Ambiente, rails: dict[str, f
 
     - MCU: alimentação (`v_max_alim_v`) e GPIOs ligados diretamente a um rail (`v_max_pino_v`);
     - reguladores: entrada (`v_max_entrada_v`, por peça: `Reconhecido.limite`);
+    - outros CIs com pino `vcc` (555, ampops, comparadores, lógica...): `v_max_alim_v`, contra o `gnd` ou o `vee`;
     - relés: bobina (`v_max_bobina` × `v_bobina_v`), com o lado que não está num rail
       ligado à massa (o transístor que a comanda a conduzir);
     - fontes com tensão negativa: polaridade invertida (o modelo DC só trata tensões positivas).
@@ -455,6 +456,12 @@ def sobretensoes(nl: Netlist, bib: Biblioteca, amb: Ambiente, rails: dict[str, f
             vmax, pin = r.limite("v_max_entrada_v"), r.pino("entrada")
             if vmax and pin is not None and rails.get(pin.net, 0.0) > vmax + 1e-6:
                 erro(comp.ref, f"Sobretensão: o {comp.ref} ({comp.value or r.peca.id}) recebe {_vg(rails[pin.net])} na entrada "
+                               f"({pin.net.lstrip('/')}), acima do máximo absoluto ({_vg(vmax)}).")
+        elif (vmax := r.limite("v_max_alim_v")) and (pin := r.pino("vcc")) is not None and pin.net in rails:
+            baixo = r.pino("gnd") or r.pino("vee")
+            v = rails[pin.net] - (rails.get(baixo.net, 0.0) if baixo is not None else 0.0)
+            if v > vmax + 1e-6:
+                erro(comp.ref, f"Sobretensão: o {comp.ref} ({comp.value or r.peca.id}) recebe {_vg(v)} na alimentação "
                                f"({pin.net.lstrip('/')}), acima do máximo absoluto ({_vg(vmax)}).")
         elif r.tipo == "rele":
             frac, vnom = r.limite("v_max_bobina"), r.peca.eletrico.get("v_bobina_v")

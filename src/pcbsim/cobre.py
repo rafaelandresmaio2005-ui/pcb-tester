@@ -226,6 +226,8 @@ class Item:
     sem_anel: frozenset = frozenset()
     furo: object = None
     broca: float = 0.0  # vias: diâmetro do furo acabado (mm)
+    # O elemento do ficheiro de onde vem: ("segment", 12) é o 12.º `segment` da raiz (para o `avarias.py` o tirar).
+    origem: tuple[str, int] | None = None
     bbox: tuple = (0, 0, 0, 0)
 
     def __post_init__(self):
@@ -394,14 +396,15 @@ def read_copper(path: str | Path) -> tuple[list[Item], list[str]]:
         if _layer(t) in cu and (caixa := _caixa_texto(t, lambda x, y: (x, y))):
             textos.append((_layer(t), str(t[1]), caixa))
 
-    for s in sx.children(root, "segment"):
+    for n, s in enumerate(sx.children(root, "segment")):
         lay = _layer(s)
         if lay not in cu:
             continue
         (x1, y1), (x2, y2) = _xy(sx.child(s, "start")), _xy(sx.child(s, "end"))
         w = _f(sx.value(s, "width", "0.2"))
-        items.append(Item("pista", frozenset([lay]), [Cap(x1, y1, x2, y2, w / 2)], _net_name(s, nets), x=(x1 + x2) / 2, y=(y1 + y2) / 2))
-    for s in sx.children(root, "arc"):
+        items.append(Item("pista", frozenset([lay]), [Cap(x1, y1, x2, y2, w / 2)], _net_name(s, nets), x=(x1 + x2) / 2, y=(y1 + y2) / 2,
+                          origem=("segment", n)))
+    for n, s in enumerate(sx.children(root, "arc")):
         lay = _layer(s)
         if lay not in cu:
             continue
@@ -409,9 +412,9 @@ def read_copper(path: str | Path) -> tuple[list[Item], list[str]]:
         w = _f(sx.value(s, "width", "0.2"))
         caps = [Cap(*a, *b, w / 2) for a, b in zip(pts, pts[1:])]
         mx, my = pts[len(pts) // 2]
-        items.append(Item("pista", frozenset([lay]), caps, _net_name(s, nets), x=mx, y=my))
+        items.append(Item("pista", frozenset([lay]), caps, _net_name(s, nets), x=mx, y=my, origem=("arc", n)))
 
-    for v in sx.children(root, "via"):
+    for n, v in enumerate(sx.children(root, "via")):
         x, y = _xy(sx.child(v, "at"))
         d = _f(sx.value(v, "size", "0.8"))
         layers = sx.child(v, "layers")
@@ -419,9 +422,9 @@ def read_copper(path: str | Path) -> tuple[list[Item], list[str]]:
         i1, i2 = sorted(order.index(n) for n in (ends[0], ends[-1]))
         cams = frozenset(order[i1 : i2 + 1])
         items.append(Item("via", cams, [Cap(x, y, x, y, d / 2)], _net_name(v, nets), x=x, y=y, broca=_f(sx.value(v, "drill", "0") or 0),
-                          **_anel(v, cams, order, x, y)))
+                          origem=("via", n), **_anel(v, cams, order, x, y)))
 
-    for z in sx.children(root, "zone"):
+    for n, z in enumerate(sx.children(root, "zone")):
         if sx.child(z, "keepout") is not None:
             continue
         net = _net_name(z, nets) or sx.value(z, "net_name", "") or ""
@@ -433,7 +436,7 @@ def read_copper(path: str | Path) -> tuple[list[Item], list[str]]:
                 poly = [_xy(p) for p in sx.children(pts, "xy")] if pts else []
                 if lay in cu and len(poly) > 2:
                     P = Poly(poly)
-                    items.append(Item("zona", frozenset([lay]), [P], net, x=P.pts[0][0], y=P.pts[0][1]))
+                    items.append(Item("zona", frozenset([lay]), [P], net, x=P.pts[0][0], y=P.pts[0][1], origem=("zone", n)))
             continue
         if not net:
             continue
@@ -448,7 +451,7 @@ def read_copper(path: str | Path) -> tuple[list[Item], list[str]]:
         cams = _expand([v for v in lays[1:] if isinstance(v, str)], order) if lays else frozenset([_layer(z)]) & cu
         if len(poly) > 2 and cams:
             P = Poly(poly)
-            items.append(Item("zona", cams, [P], net, x=P.pts[0][0], y=P.pts[0][1], so_net=net))
+            items.append(Item("zona", cams, [P], net, x=P.pts[0][0], y=P.pts[0][1], so_net=net, origem=("zone", n)))
             notas.append(f"A zona da net {net} não está preenchida no ficheiro: a simulação supõe que ela liga tudo o que é da "
                          "net dentro do contorno, e um corte no cobre não se vê. Preenche as zonas no KiCad (tecla B) e guarda.")
     for lay, texto, caixa in textos:

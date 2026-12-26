@@ -299,6 +299,17 @@ resultado. É mais lento: na cloud, com a ROM do S3 a escrever na porta série s
 parar, 0,5 s de tempo virtual levaram 9 s reais; sem `--deterministico`, 0,59 s
 levaram 0,9 s. Com firmware real a diferença ainda está por medir.
 
+### Cenários e avarias
+
+O `pcbsim testar` corre cenários com o firmware real e diz quais passam: como a placa arranca, o que muda a meio e o
+que se espera na porta série, no CAN, nos periféricos e nas tensões. Com `--avarias` corta pistas, muda tensões e
+troca valores em cópias da placa e diz o que a verificação não apanha. O formato está em [docs/cenarios.md](docs/cenarios.md).
+
+```sh
+pcbsim testar examples/sem-mcu
+pcbsim testar examples/blink --avarias
+```
+
 ## Projeto de simulação `.pcb_sim`
 
 Tudo o que a simulação precisa fica num ficheiro `.pcb_sim` (texto TOML): a placa,

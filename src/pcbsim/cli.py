@@ -8,6 +8,8 @@
     pcbsim validar projeto.pcb_sim        mostra o ambiente que o .pcb_sim dá
     pcbsim simular projeto.pcb_sim        tudo junto, com a PCB em 3D numa janela própria
                                           (também aceita a pasta do projeto)
+    pcbsim testar cenarios.toml           corre os cenários da placa e diz quais passam
+    pcbsim testar projeto.pcb_sim --avarias   estraga cópias da placa e diz o que não se apanha
     pcbsim mcp [--instalar]               servidor MCP para a IA escrever o .pcb_sim
     pcbsim inicio                         janela Início: lista de projetos, importar do KiCad
     pcbsim projetos [--importar-kicad P]  lista ou acrescenta projetos do espaço de trabalho
@@ -24,7 +26,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import __version__, board, firmware, kicad, projeto_sim, qemu
+from . import __version__, board, firmware, kicad, projeto_sim, qemu, testar
 from .sexpr import SExprError
 
 
@@ -784,6 +786,25 @@ def passo_automatico_ms(amb) -> float:
     return 1.0 if any(p.tipo in rapidos for p in amb.perifericos) else 5.0
 
 
+def valor_da_entrada(sim, ref: str, valor: str):
+    """O texto de uma entrada (`SW2=1`, `J3.1=2.5`, `CAN=100#01`) no valor que o modelo dela recebe."""
+    m = next((m for m in sim.models if m.p.ref == ref and (hasattr(m, "nivel") or m.p.tipo in ("sensor", "bateria", "can", "pre_carga", "pino"))), None)
+    if m is None:
+        raise SystemExit(f"--entrada: {ref} não é uma entrada desta placa")
+    if m.p.tipo in ("can", "pre_carga", "pino"):  # CAN=100#01@3 · TS=f2_aberto=1@2 · U1.GPIO5=solto@1
+        val = valor
+    elif m.p.tipo == "bateria":  # BAT1=20@3: carga a 20 %
+        val = {"carga_pct": float(valor.replace(",", ".").rstrip("%"))}
+    elif m.p.tipo == "sensor":  # SHT1=30@3 (°C) ou SHT1=30/70@3 (°C/% de humidade)
+        t, _, h = valor.partition("/")
+        val = {"temperatura_c": float(t.replace(",", "."))}
+        if h:
+            val["humidade"] = float(h.replace(",", "."))
+    else:
+        val = float(valor.replace(",", ".")) if getattr(m, "analogico", False) else valor.strip() not in ("0", "false", "solto")
+    return val
+
+
 def agendar_entradas(sim, entradas: list[str], duracao: float | None = None) -> None:
     """--entrada SW2=1@3: aos 3 s, premir o SW2 (para testes sem janela)."""
     for txt in entradas or []:
@@ -797,20 +818,7 @@ def agendar_entradas(sim, entradas: list[str], duracao: float | None = None) -> 
             raise SystemExit(f"--entrada {txt!r}: o tempo (depois do @) não pode ser negativo")
         if duracao is not None and atraso > duracao:
             print(f"Aviso: --entrada {txt}: aos {quando} s, depois do fim da simulação (--duracao {duracao:g}); não vai acontecer.")
-        m = next((m for m in sim.models if m.p.ref == ref and (hasattr(m, "nivel") or m.p.tipo in ("sensor", "bateria", "can", "pre_carga", "pino"))), None)
-        if m is None:
-            raise SystemExit(f"--entrada: {ref} não é uma entrada desta placa")
-        if m.p.tipo in ("can", "pre_carga", "pino"):  # CAN=100#01@3 · TS=f2_aberto=1@2 · U1.GPIO5=solto@1
-            val = valor
-        elif m.p.tipo == "bateria":  # BAT1=20@3: carga a 20 %
-            val = {"carga_pct": float(valor.replace(",", ".").rstrip("%"))}
-        elif m.p.tipo == "sensor":  # SHT1=30@3 (°C) ou SHT1=30/70@3 (°C/% de humidade)
-            t, _, h = valor.partition("/")
-            val = {"temperatura_c": float(t.replace(",", "."))}
-            if h:
-                val["humidade"] = float(h.replace(",", "."))
-        else:
-            val = float(valor.replace(",", ".")) if getattr(m, "analogico", False) else valor.strip() not in ("0", "false", "solto")
+        val = valor_da_entrada(sim, ref, valor)
         sim.agendar(atraso, ref, val)
 
 
@@ -1335,6 +1343,20 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--perfil-python", action="store_true", help="como --perfil, e corre o ciclo com o cProfile (mostra as funções com mais tempo)")
     s.add_argument("--spice-paralelo", action="store_true", help="o ngspice do osciloscópio calcula enquanto o QEMU corre (mais rápido; as tensões do circuito chegam ao firmware um passo mais tarde)")
     s.set_defaults(fn=cmd_simular)
+
+    s = sub.add_parser("testar", help="corre os cenários de uma placa e diz quais passam (ou, com --avarias, estraga cópias dela)")
+    s.add_argument("alvo", nargs="?", help="ficheiro de cenários (.toml), .pcb_sim ou pasta do projeto")
+    s.add_argument("--cenario", action="append", metavar="TEXTO", help="só os cenários com este texto no nome (pode repetir-se)")
+    s.add_argument("--avarias", action="store_true", help="corta pistas, muda tensões e troca valores em cópias da placa e diz o que a verificação não apanha")
+    s.add_argument("-j", "--processos", type=int, metavar="N", help="quantos ao mesmo tempo (por omissão, metade dos núcleos)")
+    s.add_argument("--rapido", action="store_true", help="sem icount: mais rápido, mas os tempos podem mudar um pouco entre corridas")
+    s.add_argument("--flash", help="usa esta imagem de flash em vez de compilar")
+    s.add_argument("--passo-ms", type=_positivo, metavar="MS", help="passo do relógio (como no simular)")
+    s.add_argument("--detalhes", action="store_true", help="mostra tudo o que se verificou, e não só o que falhou")
+    s.add_argument("--json", metavar="FICHEIRO", help="escreve também o resultado em JSON")
+    s.add_argument("--sem-kicad-cli", action="store_true")
+    s.add_argument("--interno", nargs=2, help=argparse.SUPPRESS)
+    s.set_defaults(fn=lambda args: testar.comando(args))
 
     s = sub.add_parser("spice", help="netlist SPICE da placa (ligações do cobre) e, com --correr, o ngspice")
     s.add_argument("projeto", help=".pcb_sim, pasta do projeto ou esquemático")

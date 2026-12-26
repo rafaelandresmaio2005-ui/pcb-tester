@@ -261,6 +261,18 @@ is slower: in the cloud, with the S3 ROM writing continuously to the serial port
 0.5 s of virtual time took 9 real seconds; without `--deterministico`, 0.59 s took
 0.9 s. The difference with real firmware remains to be measured.
 
+### Scenarios and faults
+
+`pcbsim testar` runs scenarios with the real firmware and reports which ones pass: how the board starts, what changes
+midway and what to expect on the serial port, CAN, peripherals and voltages. With `--avarias` it cuts tracks, changes
+supply voltages and swaps values in copies of the board and reports what the checks miss. The format is described in
+[docs/cenarios.md](docs/cenarios.md) (in Portuguese).
+
+```sh
+pcbsim testar examples/sem-mcu
+pcbsim testar examples/blink --avarias
+```
+
 ## `.pcb_sim` simulation project
 
 Everything the simulation needs is in one `.pcb_sim` file (TOML text): the board,

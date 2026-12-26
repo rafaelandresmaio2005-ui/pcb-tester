@@ -275,6 +275,8 @@ class SistemaTracao:
 PARAMS_NUM = {"acumulador_v": "acumulador_v", "c_uf": "c_uf", "r_pre_ohm": "r_pre_ohm", "descarga_s": "descarga_s",
               "sdc_min_v": "sdc_min_v", "t_fecho_ms": "t_fecho_ms", "t_abertura_ms": "t_abertura_ms",
               "r_bobina_ohm": "r_bobina_ohm", "l_bobina_mh": "l_bobina_mh"}
+# Valores de peças da netlist do ngspice: com ele a correr já não mudam (o condensador do inversor não se troca a meio).
+PARAMS_NO_CIRCUITO = {"c_uf", "r_pre_ohm", "descarga_s", "r_bobina_ohm", "l_bobina_mh"}
 NOMES_RELES = {"pre": "relé de pré-carga", "air_mais": "AIR+", "air_menos": "AIR−"}
 
 
