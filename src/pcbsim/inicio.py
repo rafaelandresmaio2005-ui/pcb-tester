@@ -39,6 +39,7 @@ class Estado:
         self.lock = threading.Lock()
         self.ao_abrir = None  # chamado depois de responder ao /abrir
         self.carregar = None  # (ficheiro) -> endereço da página do projeto; levanta erro se não abrir
+        self.cancelados: set[str] = set()  # importações que o utilizador cancelou a meio
         self.aberto = None  # () -> {"nome", "ir", "fase"} do projeto aberto, ou None
         self.config_claude: Path | None = None  # outra configuração do Claude Desktop (testes); None = a do sistema
 
@@ -119,6 +120,11 @@ def servir(estado: Estado, host: str = "127.0.0.1", port: int = 0) -> ThreadingH
             if path == "/claude-desktop":
                 self._ligar_claude()
                 return
+            if path == "/cancelar-importar":  # fora do lock: a importação a cancelar tem-no
+                if body.get("pedido"):
+                    estado.cancelados.add(str(body["pedido"]))
+                self._json(200, {"ok": True})
+                return
             try:
                 with estado.lock:
                     esp = espaco.Espaco.carregar()
@@ -165,7 +171,8 @@ def servir(estado: Estado, host: str = "127.0.0.1", port: int = 0) -> ThreadingH
                 if ja:  # a janela pergunta antes de criar uma cópia
                     return {"duplicado": [{"id": p["id"], "nome": p["nome"]} for p in ja]}
                 notas: list[str] = []
-                p = esp.importar_kicad(texto("pasta"), texto("firmware") or None, texto("nome") or None, notas=notas)
+                p = esp.importar_kicad(texto("pasta"), texto("firmware") or None, texto("nome") or None, notas=notas,
+                                       cancelado=lambda: str(body.get("pedido") or "") in estado.cancelados)
                 return {"projeto": p["id"], "notas": notas}
             if path == "/importar-pcb_sim":
                 p = esp.registar(texto("ficheiro"))

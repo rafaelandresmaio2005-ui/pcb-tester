@@ -169,17 +169,20 @@ class Espaco:
         return self._novo(cfg.nome or f.stem, f, resumo, origem={"tipo": "pcb_sim"})
 
     def importar_kicad(self, pasta: str | Path, firmware: str | Path | None = None, nome: str | None = None, analisar: bool = True,
-                       notas: list[str] | None = None) -> dict:
+                       notas: list[str] | None = None, cancelado=None) -> dict:
         """Cria o projeto a partir de uma pasta do KiCad (ou do .kicad_pro / .kicad_sch).
 
         O .pcb_sim é escrito em <raiz>/<id>/<id>.pcb_sim; a pasta do KiCad e a do
         firmware só são lidas. Com `analisar`, os periféricos externos encontrados
         ficam já no ficheiro (como no `pcbsim criar`). `notas` recebe o que se escolheu
-        entre vários (firmwares, esquemáticos); fica também nas notas do .pcb_sim.
+        entre vários (firmwares, esquemáticos); fica também nas notas do .pcb_sim. `cancelado()`
+        vê-se antes de escrever: se for verdade, não fica nada no disco nem na lista.
         """
         from . import cli, kicad
 
         notas = notas if notas is not None else []
+        if not str(pasta).strip():  # Path("") é a pasta atual (na app, a raiz do disco)
+            raise ErroEspaco("escolhe a pasta do projeto KiCad")
         alvo = Path(pasta).expanduser().resolve()
         if alvo.is_file():
             if alvo.suffix not in (".kicad_pro", ".kicad_sch"):
@@ -227,6 +230,8 @@ class Espaco:
             cfg.externos = projeto_sim.externos_para_criar(amb, fw)
             resumo = resumo_de(nl, amb, ver)
         resumo.update(resumo_rapido(cfg))
+        if cancelado is not None and cancelado():
+            raise ErroEspaco("importação cancelada")
         destino.mkdir(parents=True, exist_ok=False)
         f = projeto_sim.guardar(cfg)
         if analisar:
@@ -327,6 +332,9 @@ def resumo_de(nl, amb, ver) -> dict:
     }
 
 
+VERSAO_MINIATURA = 2  # muda com o desenho do svg_placa: as miniaturas em cache fazem-se outra vez
+
+
 def miniatura(ficheiro_pcb_sim: str | Path) -> str | None:
     """SVG da placa vista de cima (contorno, furos e componentes), com cache por data do .kicad_pcb."""
     try:
@@ -337,7 +345,7 @@ def miniatura(ficheiro_pcb_sim: str | Path) -> str | None:
     if pcb is None or not pcb.exists():
         return None
     chave = hashlib.sha1(str(Path(ficheiro_pcb_sim).resolve()).encode()).hexdigest()[:16]
-    cache = casa() / "miniaturas" / f"{chave}-{int(pcb.stat().st_mtime)}.svg"
+    cache = casa() / "miniaturas" / f"{chave}-v{VERSAO_MINIATURA}-{int(pcb.stat().st_mtime)}.svg"
     if cache.exists():
         return cache.read_text(encoding="utf-8")
     from . import kicad_pcb
