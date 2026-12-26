@@ -837,7 +837,7 @@ class QemuRunner:
             self._i2c_paths = {}
             for tipo, nome in (("ecra", "pcbsim-ecra"), ("sensor", "pcbsim-sensor")):
                 caminho = f"{self._gpio_path.rsplit('/', 1)[0]}/{nome}" if self._gpio_path else ""
-                if caminho and self._qmp.has_property(caminho, "pcbsim-ativo"):
+                if caminho and self._qom_existe(caminho) and self._qmp.has_property(caminho, "pcbsim-ativo"):
                     self._i2c_paths[tipo] = caminho
             self.i2c = len(self._i2c_paths) == 2
             for tipo, cfg in self.i2c_inicial.items():

@@ -197,7 +197,7 @@ def test_dois_nucleos_carrega_o_m4(tmp_path):
         texto = repl.read_text()
         assert 'using "platforms/cpus/stm32h747.repl"' in texto and 'cpuType: "cortex-m4"' in texto and "cpu: cpu2" in texto
         assert f"machine LoadPlatformDescription @{repl}" in falso.cmds
-        i = falso.cmds.index(f"sysbus LoadELF @{m4} false true cpu2")
+        i = falso.cmds.index(f"sysbus LoadELF @{m4} false cpu2")
         assert falso.cmds.index(f"sysbus LoadELF @{m7}") < i
         assert "cpu2 VectorTableOffset 0x8100000" in falso.cmds and "sysbus.nvic2 Frequency 240000000" in falso.cmds
         falso.mem[0x58020400] = 1  # GPIOB MODER: PB0 saída
@@ -236,5 +236,45 @@ def test_blink_no_renode_a_serio():
             assert r.avancar()
         subidas = [t for t, g, n in mud if g == 60 and n == 1]
         assert len(subidas) >= 2 and subidas[1] - subidas[0] == pytest.approx(0.5, abs=0.01)
+    finally:
+        r.stop()
+
+
+@pytest.mark.skipif(not _ELF or renode.encontrar() is None, reason="sem PCBSIM_RENODE_ELF ou sem o Renode")
+def test_adc_do_stm32f4_no_renode_a_serio():
+    """A tensão posta no PA3 sai no registo DR do ADC1, numa conversão feita pelos registos."""
+    r = renode.RenodeRunner(_ELF, "stm32f4", [3])
+    r.adc_inicial = {3: 1.65}
+    r.start()
+    try:
+        def converter():
+            for reg, valor in ((0x34, 3), (0x2C, 0), (0x08, 1), (0x08, 1 | 1 << 30)):  # SQR3, SQR1, ADON, SWSTART
+                r.mon.cmd(f"sysbus WriteDoubleWord {0x40012000 + reg:#x} {valor:#x}")
+            r.mon.cmd('emulation RunFor "0.001"')
+            return renode._hex(r.mon.cmd("sysbus ReadDoubleWord 0x4001204C"))
+        assert converter() == pytest.approx(2048, abs=1)
+        r.set_adc({3: 3.3})
+        converter()  # a amostra que já estava na fila
+        assert converter() == 4095
+    finally:
+        r.stop()
+
+
+_H745 = os.environ.get("PCBSIM_RENODE_H745")  # pasta com cm7/firmware.elf e cm4/firmware.elf (scripts/teste-renode-h745)
+
+
+@pytest.mark.skipif(not _H745 or renode.encontrar() is None, reason="sem PCBSIM_RENODE_H745 ou sem o Renode")
+def test_dois_nucleos_no_renode_a_serio():
+    """Cada núcleo do H745 corre o seu firmware e pisca o seu LED (PB0 no M7, PE1 no M4)."""
+    mud = []
+    r = renode.RenodeRunner(f"{_H745}/cm7/firmware.elf", "stm32h745", [16, 4 * 16 + 1], elf_m4=f"{_H745}/cm4/firmware.elf",
+                            on_gpio=lambda st, g, n: mud.append((r.t_virtual, g)))
+    r.start()
+    try:
+        for _ in range(1100):
+            assert r.avancar()
+        for g in (16, 65):
+            t = [x for x, gpio in mud if gpio == g and x > 0.1]
+            assert len(t) >= 3 and t[1] - t[0] == pytest.approx(0.25, abs=0.01)
     finally:
         r.stop()
