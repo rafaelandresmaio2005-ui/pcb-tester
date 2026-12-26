@@ -71,7 +71,7 @@ def net_de(placa: PlacaDC, alvo: str) -> str:
         if comp is not None:
             p = comp.pins.get(pino) or comp.pin_by_name(pino)
             if p is None:
-                raise ErroMedida(f"O {ref} não tem o pino {pino}.")
+                raise ErroMedida(f"O {ref} não tem o pino {pino} no esquemático (um pad só de fixação não se mede).")
             if not p.net:
                 raise ErroMedida(f"O pino {alvo} não está ligado a nada no cobre.")
             return p.net

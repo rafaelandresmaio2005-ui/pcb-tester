@@ -90,6 +90,20 @@ def test_bitrate_pelos_registos_do_twai():
     assert tr.bitrate_can() == pytest.approx(500_000)
 
 
+def test_bitrate_com_um_campo_por_escrita():
+    """O driver do IDF escreve os campos um a um e o QEMU lê 0 nestes registos (rasto real da ELP, a 500 kbit/s)."""
+    tr = GpioTracker(state=GpioState(familia="esp32s3"))
+
+    def escreve(*pares):
+        for reg, v in pares:
+            tr.feed_twai(f"memory_region_ops_write cpu 1 mr 0x0 addr 0x6002b0{reg} value {v:#x} size 4 name 'esp32.twai'")
+
+    escreve(("18", 0x4), ("18", 0x4000), ("1c", 0xA), ("1c", 0x30), ("1c", 0x0))
+    assert tr.bitrate_can() == pytest.approx(500_000)
+    escreve(("18", 0x1), ("18", 0x8000), ("1c", 0xE), ("1c", 0x30), ("1c", 0x0))  # outra configuração: 80 MHz / (2·2·20)
+    assert tr.bitrate_can() == pytest.approx(1_000_000)
+
+
 def test_no_can_envia_com_a_fase_do_patch():
     m = CanModel(SimpleNamespace(detalhes={"periodicos": ["100#00@50"]}))
     m.programar(0.0)

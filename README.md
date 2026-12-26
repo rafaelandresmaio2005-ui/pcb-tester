@@ -220,7 +220,7 @@ Não conta a tolerância das referências, dos condensadores nem dos limiares do
 não se nota); a resistência das pistas conta, a indutância e a capacidade não; o potenciómetro da placa fica
 a meio e um flip-flop começa com Q a 0; os bits do SPI e do I2C não entram no circuito,
 e os da porta série e do CAN só entram com uma ponta analógica do osciloscópio nessas nets ou até duas peças adiante
-(a simulação fica mais lenta enquanto ela lá estiver: na ELP, de 1,9 para 6,6 s reais por s simulado). O baud
+(a simulação fica mais lenta enquanto ela lá estiver: na ELP, de cerca de 2 para 7 a 8,5 s reais por s simulado). O baud
 é sempre 115200 e a força do nó CAN no barramento é a nominal da ISO 11898-2, não a de um nó concreto.
 
 Com as fichas, `src/pcbsim/eletrico.py`:

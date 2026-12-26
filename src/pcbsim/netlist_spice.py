@@ -965,7 +965,8 @@ def gerar(nl: Netlist, bib: Biblioteca, amb, rails: dict[str, float] | None = No
           titulo: str = "pcbsim", externas: dict[str, float] | None = None,
           amperimetros: set[str] | list[str] | None = None, cargas: dict[str, tuple[float, float]] | None = None,
           tracao: dict | None = None, pistas: dict[str, RedeNet] | None = None, i_max: dict[str, float] | None = None,
-          conectores: dict[str, str] | None = None) -> NetlistSpice:
+          conectores: dict[str, str] | None = None,
+          resistencias: list[tuple[str, str, float]] | None = None) -> NetlistSpice:
     """Netlist SPICE da placa `nl` (as ligações usadas na simulação).
 
     `niveis`: GPIO -> "0", "1" ou "z" (z = entrada, alta impedância). `externo`: as saídas
@@ -993,7 +994,8 @@ def gerar(nl: Netlist, bib: Biblioteca, amb, rails: dict[str, float] | None = No
     `pistas` (`pistas.da_placa`): a resistência do cobre de cada net. Com ela, uma net são vários nós, um por grupo de
     pads entre os quais a queda conta (`TOL_PISTAS_V` com a corrente `i_max` da net, em A; `NetlistSpice.nos_pino`).
     `conectores` (net -> "J1.4"): o pino onde se liga o que está fora da placa; a corrente volta pelo pino de
-    massa do mesmo conector."""
+    massa do mesmo conector. `resistencias` [(net, net, Ω)]: o que há fora da placa entre duas nets (a terminação
+    do barramento CAN)."""
     g = _Gerador(nl, bib, pasta)
     g.externo = g.r.externo = externo
     g.cobre = getattr(amb, "origem", "") == "cobre da PCB"
@@ -1126,6 +1128,8 @@ def gerar(nl: Netlist, bib: Biblioteca, amb, rails: dict[str, float] | None = No
             g.linhas += [f"{fonte} ext_{g.no(net)} 0 DC 0 EXTERNAL",
                          _puxar(f"BEXT_{g.no(net)}", no, f"ext_{g.no(net)}", max(r_ohm, 1e-3), massa=ret)]
             g.r.externas[net] = fonte
+        g.linhas += [f"RFORA{k} {g.fora(a, conectores)[0]} {g.fora(b, conectores)[0]} {_num(r)}"
+                     for k, (a, b, r) in enumerate(resistencias or ())]
     for ref in sorted(amperimetros or ()):
         _amperimetro(g, ref)
     usados = _nos_usados("\n".join(g.linhas))

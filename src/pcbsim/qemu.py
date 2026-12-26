@@ -445,7 +445,13 @@ class GpioTracker:
             return False
         off = e[0] & 0xFF
         if off in (0x18, 0x1C):
-            self.btr[(off - 0x18) // 4] = e[1]
+            # O driver do IDF escreve um campo de cada vez (lê, muda e escreve), mas o QEMU lê sempre 0 nestes
+            # registos: cada escrita só traz o seu campo, e o registo real é a junção delas. O BUS_TIMING_0
+            # escreve-se primeiro: depois do BUS_TIMING_1, é uma configuração nova.
+            i = (off - 0x18) // 4
+            if i == 0 and self.btr[1] is not None:
+                self.btr[:] = [None, None]
+            self.btr[i] = (self.btr[i] or 0) | e[1]
             return True
         return False
 

@@ -149,6 +149,7 @@ function PcbsimClaudeMostrar(e) {
   if (e.problema) texto += " " + e.problema;
   t.textContent = texto;
   t.classList.toggle("Problema", !!e.problema);
+  b.removeAttribute("data-i18n"); // senão o TranslatePage da lista punha outra vez o texto de quem ainda não ligou
   b.textContent = !e.ligado ? T("ai_connect", "Connect to Claude Desktop") : e.igual ? "Ligar outra vez" : "Passar a esta versão";
 }
 
