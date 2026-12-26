@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import eletrico, netlist_spice, nomes, osciloscopio, pwm
+from . import eletrico, multimetro, netlist_spice, nomes, osciloscopio, pwm
 from .biblioteca import so_montadas
 from .board import Ambiente, Periferico
 from .energia import MAX_ITER
@@ -45,6 +45,7 @@ ATRASO_BITS_MAX_S = 0.5  # bits da UART e do CAN à espera de vez no circuito; o
 # terminações dão os 3,5 V e 1,5 V nominais da ISO 11898-2.
 V_NO_CAN = (4.0, 1.0)
 R_NO_CAN_OHM = 15.0
+R_BARRAMENTO_CAN_OHM = 60.0  # as duas terminações de 120 Ω: o resto do barramento traz as que a placa não tem
 COSIM_SEM_PEDIDO_S = 3.0  # a co-simulação com o ngspice para se a janela deixar de pedir canais analógicos
 # Placa sem MCU com o circuito no tempo (ngspice sempre a correr): sondas dos LEDs, das bobinas dos relés e
 # dos pinos (a ponte em C tem 1024; ficam algumas para as pontas do osciloscópio) e amostras guardadas por
@@ -1842,6 +1843,19 @@ class Simulacao:
                     out.setdefault(net, R_NO_CAN_OHM)
         return out
 
+    def _terminacoes_can(self) -> list[tuple[str, str, float]]:
+        """(CANH, CANL, Ω) da terminação que o resto do barramento traz, com um nó CAN ligado: a que falta à placa para
+        os 60 Ω. Sem ela, o barramento de uma placa sem terminação própria não voltava ao repouso dentro de um bit."""
+        placa, out = self.ambiente.dc, []
+        if not any(isinstance(m, CanModel) for m in self.models):
+            return out
+        for h, lo in osciloscopio.pares_can(placa, self.ambiente.bib):
+            r = multimetro.resistencia(placa, h, lo).valor
+            g = 1 / R_BARRAMENTO_CAN_OHM - (1 / r if r else 0.0)
+            if r != 0 and g > 1e-3:
+                out.append((h, lo, 1 / g))
+        return out
+
     def _tirar_flancos(self, ate: float) -> tuple[dict[int, list[tuple[float, str]]], set[int]]:
         """O que o firmware escreveu nos pinos até `ate`, com a hora: GPIO -> [(t, nível)]. E os GPIO com
         escritas já depois disso, que ficam guardadas (o QEMU leva uns µs a parar no fim de um passo)."""
@@ -1938,7 +1952,7 @@ class Simulacao:
             amb, placa = self.ambiente, self.ambiente.dc
             try:
                 ns = netlist_spice.gerar(placa.nl, amb.bib, amb, placa.rails, externo=True,
-                                         pasta=getattr(amb, "pasta", None), externas=self._externas_possiveis())
+                                         pasta=getattr(amb, "pasta", None), externas=self._externas_possiveis(), resistencias=self._terminacoes_can())
                 # Só o pedaço da placa ligado às pontas, com os rails como fontes ideais ao valor
                 # da solução DC: menos nós e menos fontes, muito mais depressa.
                 sol = self._ultima_sol or self.solucao_dc()
@@ -2060,7 +2074,7 @@ class Simulacao:
         cobre = getattr(amb, "quedas", None) if self.resistencia_pistas else None
         conectores = {n: m.p.conector for m in self.models for n in self._nets_do_conector(m)}
         return netlist_spice.gerar(placa.nl, amb.bib, amb, placa.rails, externo=True, pasta=getattr(amb, "pasta", None),
-                                   externas=self._externas_possiveis(), amperimetros=leds, cargas=cargas, tracao=tracao,
+                                   externas=self._externas_possiveis(), resistencias=self._terminacoes_can(), amperimetros=leds, cargas=cargas, tracao=tracao,
                                    pistas=cobre.redes if cobre is not None else None, i_max=cobre.i_max if cobre is not None else None,
                                    conectores={**conectores, **(tracao or {}).get("conectores", {})})
 

@@ -231,6 +231,7 @@
   #termica .esc { display: flex; justify-content: space-between; opacity: .8; }
   #termica .topo { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
   #termica input { width: 52px; background: transparent; color: inherit; border: 1px solid #555; border-radius: 4px; font: inherit; padding: 1px 4px; }
+  #ter-sem { max-width: 260px; margin-top: 4px; opacity: .75; }
   #termica ol { margin: 6px 0 0; padding-left: 18px; }
   #termica li.quente { color: #fbbf24; } #termica li.excesso { color: #f87171; font-weight: 700; }
   #multimetro { position: absolute; top: 10px; right: 12px; width: 236px; z-index: 4; background: #f2c230; color: #1d1d1d; border-radius: 14px;
@@ -334,6 +335,7 @@
       <div class="topo"><b>Câmara térmica</b><label>amb. <input id="ter-amb" type="number" value="25" step="1"> °C</label></div>
       <div class="barra"></div><div class="esc"><span id="ter-min">—</span><span id="ter-max">—</span></div>
       <ol id="ter-lista"></ol>
+      <div id="ter-sem"></div>
     </div>
     <div id="multimetro" hidden>
       <div class="marca"><span>PCBSIM · DMM</span><button id="mm-fechar" title="Fechar">✕</button></div>

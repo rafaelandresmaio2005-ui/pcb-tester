@@ -87,3 +87,19 @@ def test_tramas_do_firmware_e_do_no_no_barramento_can(tmp_path):
             assert (em(sim, "CAN_RX", t) > 2.4) == bool(x)
     assert em(sim, "CAN_TX", tramas[0][0] + 0.5 * bit) < 0.3  # o SOF do firmware sai pelo TXD
     assert em(sim, "CAN_TX", tramas[1][0] + 0.5 * bit) > 3.0  # o do nó não
+
+
+@pytest.mark.parametrize("terminacoes, fora", [(0, 60), (1, 120), (2, None)])
+def test_o_resto_do_barramento_traz_a_terminacao_que_falta(tmp_path, terminacoes, fora):
+    u4 = peca("U4", "TCAN334", "Interface_CAN_LIN:TCAN334", {
+        "1": ("TXD", "CAN_TX"), "2": ("GND", "GND"), "3": ("VCC", "+3V3"), "4": ("RXD", "CAN_RX"),
+        "5": ("SHDN", "GND"), "6": ("CANL", "CAN_L"), "7": ("CANH", "CAN_H"), "8": ("STB", "GND")})
+    amb = ambiente(tmp_path, J("J1", "+5V"), LDO(), ESP({5: "CAN_TX", 4: "CAN_RX"}), R("R1", "10k", "+3V3", "EN"), u4,
+                   *[R(f"R{2 + k}", "120", "CAN_H", "CAN_L") for k in range(terminacoes)], R("R4", "10k", "+3V3", "CAN_TX"))
+    sim = correr(amb, None, {"CAN_H", "CAN_L"}, periodicos=[], tramas=[(5, "123", "55")])
+    t = sim._terminacoes_can()
+    assert [r for *_, r in t] == ([pytest.approx(fora, rel=0.02)] if fora else [])
+    t0, bit = sim.osc.canais[osciloscopio.CAN].tramas[0][0], 1 / sim.bitrate_can()
+    for k, x in enumerate(osciloscopio.bits_can(0x123, b"\x55")):  # logo no início do bit já lá está
+        dif = em(sim, "CAN_H", t0 + (k + 0.3) * bit) - em(sim, "CAN_L", t0 + (k + 0.3) * bit)
+        assert (dif < 0.2) if x else (1.4 < dif < 3.0), (k, x, dif)
