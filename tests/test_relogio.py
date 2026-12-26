@@ -1,11 +1,12 @@
 """Modo por passos: o firmware e os modelos de fora do chip no mesmo relógio virtual."""
 
+import math
 import threading
 from pathlib import Path
 
 import pytest
 
-from pcbsim import kicad, qemu
+from pcbsim import kicad, qemu, spice
 from pcbsim.cli import build_environment, passo_automatico_ms
 from pcbsim.sim import Simulacao
 from test_entradas import _qemu_com_entradas
@@ -197,7 +198,9 @@ def test_simulacao_por_passos_com_o_qemu(tmp_path):
         sim.stop()
     assert any(round(t, 3) == 0.011 and r == "SW2" and x.startswith("premido") for t, r, x in eventos if r)
     assert any(round(t, 3) == 0.02 and r == "SW1" for t, r, _ in eventos)
-    assert sim._t_extra == pytest.approx(0.005, abs=0.0015) and not sim.erro
+    # Com o ngspice, o chip só sai do reset quando o EN passa 0,75·VDD: R8 · (C5 + C8) · ln 4 = 2,8 ms depois.
+    carga = 10e3 * 0.2e-6 * math.log(4) if spice.disponivel() else 0.0
+    assert sim._t_extra == pytest.approx(0.0055 + carga, abs=0.0015) and not sim.erro
 
 
 def test_perfil_do_passo(capsys):

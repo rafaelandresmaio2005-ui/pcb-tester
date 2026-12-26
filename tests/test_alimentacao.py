@@ -216,9 +216,9 @@ def test_net_que_nada_alimenta_continua_a_ser_um_erro(tmp_path):
 
 def test_quem_pode_alimentar_a_net_esta_na_mensagem(tmp_path):
     """BSPD: o +5V vem de um conversor sem ficha; o erro diz qual é a peça que falta."""
-    dcdc = peca("U6", "TEN8-1223", "Converter_DCDC:TEN8", {"1": ("+VIN", "+12V"), "2": ("-VIN", "GND"), "3": ("+VOUT", "+5V"), "4": ("COM", "GND")})
+    dcdc = peca("U6", "CONV-9999", "Converter_DCDC:TEN8", {"1": ("+VIN", "+12V"), "2": ("-VIN", "GND"), "3": ("+VOUT", "+5V"), "4": ("COM", "GND")})
     amb = ambiente(tmp_path, J("J1", "+12V"), dcdc, LDO(), *_mcu())
-    assert any("+5V não recebe tensão" in m and "U6" in m and "TEN8-1223" in m for m in _erros(amb))
+    assert any("+5V não recebe tensão" in m and "U6" in m and "CONV-9999" in m for m in _erros(amb))
 
 
 # --- MOSFET, PNP e contactos de relé em série ------------------------------------------
@@ -461,7 +461,7 @@ def test_criar_desliga_o_que_a_principal_ja_alimenta(tmp_path):
 # --- nets sem tensão: uma causa, uma mensagem ---------------------------------------------
 
 
-def _iso(ref="U7", valor="ISOW7821", net="+3V3_TS"):
+def _iso(ref="U7", valor="ISOXX999", net="+3V3_TS"):
     """Um conversor isolado sem ficha: a saída dele é o VISO."""
     return peca(ref, valor, "x:" + valor, {"1": ("VCC", "+5V"), "2": ("GND1", "GND"), "16": ("VISO", net), "15": ("GND2", "GND_TS")})
 
@@ -471,7 +471,7 @@ def test_pode_vir_da_peca_que_tem_ali_uma_saida(tmp_path):
     amp = peca("U9", "LM331N", "Analog:LM331N", {"8": ("VS", "+3V3_TS"), "4": ("GND", "GND_TS")})
     pot = peca("RV1", "10k", "Device:R_Potentiometer", {"1": ("1", "+3V3_TS"), "2": ("2", "N1"), "3": ("3", "GND_TS")})
     (m,) = [m for m in _erros(ambiente(tmp_path, J("J1", "+5V"), LDO(), _iso(), amp, pot, *_mcu())) if "+3V3_TS" in m]
-    assert "U7 (ISOW7821)" in m and "U9" not in m and "RV1" not in m
+    assert "U7 (ISOXX999)" in m and "U9" not in m and "RV1" not in m
 
 
 @pytest.mark.parametrize("entre", [

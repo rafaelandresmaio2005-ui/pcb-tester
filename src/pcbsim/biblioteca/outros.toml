@@ -32,6 +32,17 @@ reconhecer.lib = ["Crystal", "Oscillator", "Resonator"]
 # A frequência depois de um @ é a da impedância de uma ferrite: "600R@100MHz".
 reconhecer.valor = ["^[^@]*[MK]Hz"]
 
+# SiTime SiT8924B Rev 1.72, tabela 1 (p. 1 e 2): Idd 4,0 mA típ. sem carga; VOH >= 90 % e VOL <= 10 % do Vdd
+# a 4 mA (80 Ω, o pior caso); OE com pull-up de 100 kΩ. O relógio entra no ngspice pelo valor médio.
+[[peca]]
+id = "SiT8924"
+tipo = "cristal"
+descricao = "Oscilador MEMS de 3,3 V (SiTime SiT8924)"
+prioridade = 90
+reconhecer.valor = ["SI?T8924"]
+pinos = { en = ["EN", "OE", "ST", "1"], gnd = ["GND", "2"], out = ["OUT", "3"], vdd = ["Vdd", "VDD", "4"] }
+spice = { ficheiro = "modelos/pcbsim.lib", modelo = "pcbsim_oscilador", pinos = ["en", "gnd", "out", "vdd"] }
+
 [[peca]]
 id = "mecanico"
 tipo = "mecanico"
@@ -53,7 +64,18 @@ id = "74LVC1G17"
 tipo = "buffer"
 descricao = "Buffer lógico de uma porta (Schmitt-trigger), entrada tolerante a 5,5 V"
 prioridade = 100
-reconhecer.valor = ["74LVC1G17", "74LVC1G34", "74LVC1G07", "74AHCT1G125", "74LVC1G125"]
+reconhecer.valor = ["74LVC1G17"]
+pinos = { entrada = ["A", "2"], saida = ["Y", "4"], alimentacao = ["VCC", "5"], massa = ["GND", "3"] }
+# TI SCES351Y, 5.5 (p. 6), com VCC = 3 V: VT+ 1,48 a 1,92 V e VT- 0,89 a 1,2 V (o meio de cada gama,
+# em fração do VCC); VOH >= 2,4 V a 16 mA (37,5 Ω, o pior caso); tpd <= 4,6 ns a 3,3 V (p. 7).
+eletrico = { funcao = "buf", schmitt = true, vt_mais_frac = 0.567, vt_menos_frac = 0.348, r_saida_ohm = 37.5, t_atraso_s = 4.6e-9 }
+
+[[peca]]
+id = "buffer-1-porta"
+tipo = "buffer"
+descricao = "Buffer lógico de uma porta (sem modelo no ngspice: faltam os valores da datasheet)"
+prioridade = 99
+reconhecer.valor = ["74LVC1G34", "74LVC1G07", "74AHCT1G125", "74LVC1G125"]
 pinos = { entrada = ["A", "2"], saida = ["Y", "4"], alimentacao = ["VCC", "5"], massa = ["GND", "3"] }
 
 [[peca]]
@@ -63,9 +85,56 @@ descricao = "Transceiver CAN (o bus CAN não é simulado aqui; os pinos ficam em
 prioridade = 90
 reconhecer.valor = ["TCAN\\d{3}", "SN65HVD2[3-5]\\d", "MCP2551", "MCP2562", "TJA10[45]\\d"]
 
+# TI SLLSEQ7F, 5.5 (p. 6 a 8): recessivo 1,85 V; dominante com 60 Ω: CANH 2,45 V a VCC, CANL 0,5 a 1,25 V
+# (r_h e r_l dão 2,9 V e 0,9 V, o meio das gamas); RIN 15 a 40 kΩ; VIT 0,5 a 0,9 V; TXD VIL 0,8 V e
+# VIH 2 V; RXD VOH >= 0,8·VCC e VOL 0,2 V típ. a 2 mA; ICC recessivo 3,5 mA e em standby 15 µA (máx.).
+[[peca]]
+id = "TCAN334"
+tipo = "ci"
+descricao = "Transceiver CAN de 3,3 V com standby e shutdown (TI TCAN334)"
+prioridade = 95
+reconhecer.valor = ["TCAN334"]
+pinos = { txd = ["TXD"], gnd = ["GND"], vcc = ["VCC"], rxd = ["RXD"], canl = ["CANL"], canh = ["CANH"], stb = ["STB"], shdn = ["SHDN"] }
+spice = { ficheiro = "modelos/pcbsim.lib", modelo = "pcbsim_can", pinos = ["txd", "gnd", "vcc", "rxd", "canl", "canh", "stb", "shdn"], saidas = ["rxd"] }
+
+# TI SBAS994B, 6.8 (p. 8 a 10): entradas 250 kΩ (ganho 1 a 4), IDVDD 19,5 mA típ. (alta resolução),
+# DCDC_OUT 3,0 V típ., HLDO_OUT 2,9 V sem carga e 2,8 V com 1 mA (100 Ω).
 [[peca]]
 id = "AMC131M03"
 tipo = "ci"
-descricao = "ADC delta-sigma isolado de 3 canais (TI AMC131M0x), não simulado"
+descricao = "ADC delta-sigma isolado de 3 canais (TI AMC131M03): a conversão corre no QEMU (ESP32-S3), a parte elétrica no ngspice"
 prioridade = 100
-reconhecer.valor = ["AMC131M0[23]"]
+reconhecer.valor = ["AMC131M03"]
+pinos = { dcdc_out = ["DCDC_OUT"], dcdc_hgnd = ["DCDC_HGND"], hldo_out = ["HLDO_OUT"], hgnd = ["HGND"], ain0p = ["AIN0P"], ain0n = ["AIN0N"], ain1p = ["AIN1P"], ain12n = ["AIN12N"], ain2p = ["AIN2P/GPO", "AIN2P"], dvdd = ["DVDD"], dgnd = ["DGND"] }
+spice = { ficheiro = "modelos/pcbsim.lib", modelo = "pcbsim_amc131m03", pinos = ["dcdc_out", "dcdc_hgnd", "hldo_out", "hgnd", "ain0p", "ain0n", "ain1p", "ain12n", "ain2p", "dvdd", "dgnd"] }
+
+[[peca]]
+id = "AMC131M02"
+tipo = "ci"
+descricao = "ADC delta-sigma isolado de 2 canais (TI AMC131M02), não simulado"
+prioridade = 100
+reconhecer.valor = ["AMC131M02"]
+
+# TI SNOSD17G: regula 20 mV entre ânodo e cátodo, toda ligada a 50 mV, corta a −11 mV, porta 11 mA / 2370 mA,
+# bomba de carga 300 µA, UVLO do VCAP 6,6 V, IQ 80 µA (p. 5 a 7). O condensador da porta (5 nF) é suposto.
+[[peca]]
+id = "LM74700"
+tipo = "ci"
+descricao = "Controlador de díodo ideal: comanda um MOSFET N contra inversão de polaridade (TI LM74700-Q1)"
+prioridade = 100
+reconhecer.valor = ["LM74700"]
+pinos = { anodo = ["ANODE", "#6"], catodo = ["CATHODE", "#4"], porta = ["GATE", "#5"], vcap = ["VCAP", "#1"], en = ["EN", "#3"], gnd = ["GND", "#2"] }
+eletrico = { queda_diodo_ideal_v = 0.02 }
+spice = { ficheiro = "modelos/pcbsim.lib", modelo = "pcbsim_diodo_ideal", pinos = ["anodo", "catodo", "porta", "vcap", "en", "gnd"] }
+
+# Diodes DS36625 Rev. 5-2: corrente pelo número (±5 %), 2,5 V mínimos entre os pinos, máx. absoluto 80 V (p. 3 e 4).
+[[peca]]
+id = "AL5809"
+tipo = "fonte_corrente"
+descricao = "Regulador de corrente de dois terminais para LEDs (Diodes AL5809)"
+prioridade = 100
+reconhecer.valor = ["AL5809-\\d+"]
+pinos = { entrada = ["IN", "#1"], saida = ["OUT", "#2"] }
+[peca.eletrico]
+v_min_v = 2.5
+i_a = { "AL5809-15(?!\\d)" = 0.015, "AL5809-20" = 0.020, "AL5809-25" = 0.025, "AL5809-30" = 0.030, "AL5809-40" = 0.040, "AL5809-50" = 0.050, "AL5809-60" = 0.060, "AL5809-90" = 0.090, "AL5809-100" = 0.100, "AL5809-120" = 0.120, "AL5809-150" = 0.150 }

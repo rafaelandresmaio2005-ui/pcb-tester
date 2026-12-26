@@ -64,7 +64,8 @@ def _definir(lib: ctypes.CDLL) -> ctypes.CDLL:
         ("ponte_iniciar", [d, d, d, i], None),
         ("ponte_desativar", [], None),
         ("ponte_parar", [], None),
-        ("ponte_fonte", [cp, d], i),
+        ("ponte_fonte", [cp, d, d, d, d], i),
+        ("ponte_eventos", [cp, pd, pd, i], i),
         ("ponte_sonda", [cp], i),
         ("ponte_lancar", [d], None),
         ("ponte_esperar", [d], i),
@@ -74,6 +75,7 @@ def _definir(lib: ctypes.CDLL) -> ctypes.CDLL:
         ("ponte_n_amostras", [i], i),
         ("ponte_ler", [i, pd, pd, i], i),
         ("ponte_definir_py", [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p], None),
+        ("ponte_definir_quebra", [ctypes.c_void_p], None),
     ):
         f = getattr(lib, nome)
         f.argtypes, f.restype = args, res

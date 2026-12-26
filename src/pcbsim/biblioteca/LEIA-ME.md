@@ -89,7 +89,21 @@ biblioteca do utilizador (um ficheiro `<id>.toml`) e serve para a próxima vez.
 
 Tipos: resistencia, condensador, bobine, fusivel, led, diodo, npn, pnp, nmos, pmos,
 opto, rele, regulador, mcu, conector, botao, interruptor, protecao, ci, buffer, cristal, mecanico,
-jumper, temporizador, ampop, comparador, logica.
+jumper, temporizador, ampop, comparador, logica, flipflop, potenciometro, fonte_corrente.
+
+Uma peça sem ficha pode ainda ser reconhecida pelo símbolo do KiCad (`simbolo.py`); uma ficha ganha sempre.
+Nos `pinos`, `"#7"` é o pino número 7 (e não um pino chamado «7»). `suposto = ["..."]` no `eletrico` é a lista
+do que não vem da datasheet: sai como aviso no `validar`.
+
+- **Fonte de corrente** (AL5809): papéis `entrada` e `saida`; `i_a` (A, número ou tabela pelo valor da peça) e
+  `v_min_v` (2,5), a tensão mínima entre os dois pinos.
+- **Potenciómetro**: papéis `a`, `cursor` e `b`; o cursor fica a meio.
+- **Conversor isolado ou elevador** (`regulador` com `v_min_entrada_v`): dá `vout_v` com a entrada a partir daí, ou
+  `vout_sel_v` se o pino `sel` estiver ligado à saída; `massa_saida` é a massa do lado isolado. Os canais digitais
+  vão em `unidades` (`a`, `y`, `vcc_e`/`gnd_e` do lado da entrada, `vcc`/`gnd` do lado da saída, `oe`), com os campos
+  de `logica`. Exemplos em `isolados.toml`.
+- **Díodo ideal**: `queda_diodo_ideal_v` na ficha do controlador; o MOSFET N com a porta ligada a ele conta como um
+  díodo com essa queda.
 
 ## Modelo SPICE do fabricante (`[peca.spice]`, opcional)
 
@@ -103,6 +117,9 @@ modelo = "BC817"                 # nome do .model ou do .subckt
 elemento = "Q"                   # Q, D, M, X (subcircuito, por omissão)...
 pinos = ["c", "b", "e"]          # papéis da ficha (pinos/unidades), pela ordem do modelo
 ```
+
+`saidas = ["rxd"]` diz que papéis o modelo comanda (o MCU lê-os) e `r_saida_ohm` a resistência deles.
+`extra = "vbr=6"` passa parâmetros ao subcircuito.
 
 Sem `[peca.spice]`, o pcbsim usa os campos `Sim.*` do esquemático do KiCad (se os
 houver) ou um modelo feito com os números do `eletrico` (Vf, hFE, Vgs(th), Rds(on),
@@ -118,22 +135,26 @@ fabricante ou comportamental, com a página de cada valor) em `guardar_ficha` co
 `modelo_spice`. O pcbsim confere o `.subckt`/`.model`, as portas contra os `pinos` e
 corre-o no ngspice (`netlist_spice.validar_modelo`) antes de o guardar ao lado da ficha.
 
-## CIs com modelo comportamental do pcbsim (`temporizador`, `ampop`, `comparador`, `logica`)
+Uma `protecao` com `vbr_v` (tensão de rutura; número, ou tabela por expressão regular do valor),
+`r_din_ohm`, `it_a` e `bidirecional` entra como TVS. Um regulador com `i_ss_a` e o papel `ss` arranca em
+C·Vref/I (ou em `t_arranque_s`; sem nada, um comutado leva 1 ms, suposto) e tira da entrada a corrente que entrega.
+
+## CIs com modelo comportamental do pcbsim (`temporizador`, `ampop`, `comparador`, `logica`, `flipflop`)
 
 Um 555, um ampop, um comparador ou uma porta lógica não precisa de um modelo do fabricante:
 o pcbsim tem um modelo comportamental para cada um destes tipos (`modelos/pcbsim.lib`), com
 os números do `eletrico` da ficha. Um campo em falta fica com o valor de um componente
 ideal (a omissão na tabela); os números vêm da datasheet, como nos outros tipos. Só o
-ngspice corre estes modelos (osciloscópio analógico e o circuito no tempo das placas sem
-MCU): na solução DC (multímetro, câmara térmica, `pcbsim validar`) as saídas destes CIs
-ficam soltas.
+ngspice corre estes modelos: no `pcbsim validar` (só a solução DC) as saídas destes CIs
+ficam soltas; a simular, a solução DC do multímetro e da térmica recebe do ngspice a tensão delas.
 
 | Tipo | Papéis dos pinos | `eletrico` (omissão) |
 |---|---|---|
 | `temporizador` (555) | `gnd`, `vcc`, `disparo`, `limiar`, `saida`; opcionais `reset` (sem ele, nunca em reset), `controlo`, `descarga` | `queda_alta_v` (0), `v_saida_baixa_v` (0), `r_saida_ohm` (10), `r_descarga_ohm` (10), `i_q_a` (0), `v_reset_v` (0,7) |
 | `ampop` | `vcc`, `vee` e, por unidade, `mais`, `menos`, `saida` | `gbw_hz` (1e6), `slew_v_us` (1), `ganho_malha_aberta` (1e5), `queda_alta_v` e `queda_baixa_v` (0: rail a rail), `r_saida_ohm` (50), `i_q_a` (0, da peça inteira) |
 | `comparador` | `vcc`, `gnd` e, por unidade, `mais`, `menos`, `saida` | `saida` (`"coletor_aberto"`, por omissão, ou `"push_pull"`), `r_on_ohm` (50), `t_resposta_s` (1e-6), `i_q_a` (0), `queda_alta_v` (0, só push-pull) |
-| `logica` | `vcc`, `gnd` e, por porta, as entradas `a` a `d` e a saída `y` | `funcao` (obrigatória: `nand`, `and`, `nor`, `or`, `xor`, `xnor`, `not`/`inversor`, `buf`/`buffer`), `schmitt` (false), `vt_frac` (0,5 de VCC), `vt_mais_frac` e `vt_menos_frac` (0,6 e 0,4, com `schmitt`), `r_saida_ohm` (50), `t_atraso_s` (5e-9) |
+| `logica` | `vcc`, `gnd` e, por porta, as entradas `a` a `h` e a saída `y`; opcionais `oe` (saída de três estados), `vcc_e` e `gnd_e` (entrada alimentada de outro lado) | `funcao` (obrigatória: `nand`, `and`, `nor`, `or`, `xor`, `xnor`, `not`/`inversor`, `buf`/`buffer`), `schmitt` (false), `vt_frac` (0,5 de VCC), `vt_mais_frac` e `vt_menos_frac` (0,6 e 0,4, com `schmitt`), `r_saida_ohm` (50), `t_atraso_s` (5e-9), `queda_alta_v` (0), `saida = "coletor_aberto"`, `oe_ativo` (`"alto"`), `oe_solto`, `entrada_solta` e `sem_entrada` (0 ou 1: o nível com a entrada solta ou sem alimentação); `funcao` pode ser uma lista, uma por porta |
+| `flipflop` (tipo D) | `vcc`, `gnd` e, por unidade, `d`, `relogio`, `q`, `nq`; opcionais `set` e `reset` | `sr_ativo` (`"baixo"`), `vt_frac` (0,5), `r_saida_ohm` (50), `t_atraso_s` (20e-9), `queda_alta_v` (0), `i_q_a` (0); começa com Q a 0 |
 
 O que o modelo faz:
 

@@ -55,3 +55,24 @@ reconhecer.lib = ["^(?!Relay_SolidState).*(Relay|Rel[eé])"]
 reconhecer.valor = ["(^|[^\\d.])0?(3|5|6|9|12|24|48)\\s?V(DC)?([^A]|$)", "DC\\s?0?(3|5|6|9|12|24|48)([^\\d]|$)"]
 pinos = { bobina_a = ["A1"], bobina_b = ["A2"], com = ["COM", "11", "11A", "13"], no = ["NO", "14"], nc = ["NC", "12"], com2 = ["COM2", "21"], no2 = ["NO2", "24"], nc2 = ["NC2", "22"] }
 eletrico = { p_bobina_w = 0.36, operar = 0.75, libertar = 0.10, contacto_a = 10, confirmar = true }
+
+# TE T92 (08-2011, Rev. 0811), p. 1 e 3: bobina de 12 V com 86 Ω, opera a 9 V, liberta a 1,2 V; 2 contactos NO de
+# 30 A, 4-2 e 8-6 (o 4 e o 8 são as lâminas).
+[[peca]]
+id = "T92-2NO-12V"
+tipo = "rele"
+descricao = "Relé TE T92 de 12 V, 2 contactos NO de 30 A"
+prioridade = 110
+reconhecer.valor = ["(?<!\\d)1393212-8(?!\\d)", "T92[PS]7D\\d\\d-12(?!\\d)"]
+pinos = { bobina_a = ["#0"], bobina_b = ["#1"], com = ["#4"], no = ["#2"], com2 = ["#8"], no2 = ["#6"] }
+eletrico = { v_bobina_v = 12.0, r_bobina_ohm = 86, operar = 0.75, libertar = 0.10, contacto_a = 30 }
+
+# TE Micro Relay K, pelos distribuidores (futureelectronics.com, buerklin.com 36P2261): SPDT, 12 V, 254 Ω, 25 A.
+[[peca]]
+id = "1393280-6"
+tipo = "rele"
+descricao = "Relé TE Micro Relay K de 12 V, 1 contacto inversor de 25 A"
+prioridade = 110
+reconhecer.valor = ["(?<!\\d)1393280-6(?!\\d)"]
+pinos = { bobina_a = ["#1"], bobina_b = ["#2"], com = ["#4"], no = ["#5"], nc = ["#3"] }
+eletrico = { v_bobina_v = 12.0, r_bobina_ohm = 254, operar = 0.75, libertar = 0.10, contacto_a = 25, suposto = ["pinos pelo desenho do símbolo (bobina 1 e 2, comum 4, NO 5, NC 3)", "fecha a 75 % e abre a 10 % da tensão"] }

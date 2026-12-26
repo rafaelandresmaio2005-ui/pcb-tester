@@ -2,7 +2,9 @@
 
 As fichas são ficheiros TOML (ver `biblioteca/LEIA-ME.md`). Procura-se primeiro na
 biblioteca do projeto, depois na do utilizador e por fim na que vem com o pcbsim.
-O que não for reconhecido fica numa lista: é isso que a IA terá de descrever.
+Sem ficha, tenta-se pelo símbolo do KiCad (`simbolo.py`): os pinos e a descrição dizem se é
+uma porta lógica, um MOSFET, um regulador... O que nem assim se reconhece fica numa lista: é
+isso que a IA terá de descrever.
 """
 
 from __future__ import annotations
@@ -22,11 +24,12 @@ USER_DIR = Path.home() / ".pcbsim" / "biblioteca"  # sem PCBSIM_CASA; ver dir_ut
 PROJECT_DIR = "pcbsim-biblioteca"
 TIPOS = ("resistencia", "condensador", "bobine", "fusivel", "led", "diodo", "npn", "pnp", "nmos", "pmos", "opto", "rele",
          "regulador", "mcu", "conector", "botao", "interruptor", "protecao", "ci", "buffer", "cristal", "mecanico", "jumper",
-         "temporizador", "ampop", "comparador", "logica")
+         "temporizador", "ampop", "comparador", "logica", "flipflop", "potenciometro", "fonte_corrente")
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
 DE_FABRICA = "pcbsim/biblioteca/"  # origem das fichas que vêm com o pcbsim
+ORIGEM_SIMBOLO = "símbolo do KiCad"  # origem das fichas feitas a partir do símbolo (`simbolo.py`)
 # Ligações de cada tipo de peça simples: com mais pinos do que isto, é outra coisa (`Peca._serve`).
-TERMINAIS = {"resistencia": 2, "condensador": 2, "bobine": 2, "fusivel": 2, "led": 2, "diodo": 2,
+TERMINAIS = {"resistencia": 2, "condensador": 2, "bobine": 2, "fusivel": 2, "led": 2, "diodo": 2, "fonte_corrente": 2,
              "npn": 3, "pnp": 3, "nmos": 3, "pmos": 3}
 # Papéis sem os quais a peça não entra no circuito, com o nome deles para as mensagens.
 PAPEIS = {
@@ -35,6 +38,8 @@ PAPEIS = {
     "nmos": {"d": "dreno", "g": "porta", "s": "fonte"}, "pmos": {"d": "dreno", "g": "porta", "s": "fonte"},
     "opto": {"anodo": "ânodo", "catodo": "cátodo", "coletor": "coletor", "emissor": "emissor"},
     "rele": {"bobina_a": "bobina", "bobina_b": "bobina"}, "regulador": {"entrada": "entrada", "saida": "saída"},
+    "potenciometro": {"a": "ponta", "cursor": "cursor", "b": "ponta"},
+    "fonte_corrente": {"entrada": "entrada", "saida": "saída"},
 }
 # Papéis de que o modelo comportamental do pcbsim precisa (netlist_spice.comportamental):
 # em `pinos` ou, nas peças com várias unidades, em cada unidade.
@@ -43,6 +48,7 @@ PAPEIS_MODELO = {
     "ampop": ("vcc", "vee", "mais", "menos", "saida"),
     "comparador": ("vcc", "gnd", "mais", "menos", "saida"),
     "logica": ("vcc", "gnd", "a", "y"),
+    "flipflop": ("vcc", "gnd", "d", "relogio"),
 }
 
 
@@ -122,11 +128,12 @@ class Reconhecido:
         return self.peca.tipo
 
     def pino(self, papel: str, unidade: int = 0) -> Pin | None:
-        mapa = self.peca.unidades[unidade] if self.peca.unidades else self.peca.pinos
-        return resolve_pin(self.comp, mapa.get(papel, []))
+        """O pino deste papel: o da unidade ou, se ela não o tem, o comum a todas."""
+        u = self.peca.unidades[unidade] if self.peca.unidades else {}
+        return resolve_pin(self.comp, u.get(papel) or self.peca.pinos.get(papel, []))
 
     def unidades(self) -> list[dict[str, Pin | None]]:
-        mapas = self.peca.unidades or [self.peca.pinos]
+        mapas = [{**self.peca.pinos, **u} for u in self.peca.unidades or [{}]]
         return [{papel: resolve_pin(self.comp, nomes) for papel, nomes in m.items()} for m in mapas]
 
     def terminais(self) -> tuple[Pin, Pin] | None:
@@ -179,8 +186,8 @@ def e_conector(comp: Component) -> bool:
 
 
 def textos_valor(comp: Component) -> list[str]:
-    """O valor e os campos com o número da peça (MPN, LCSC...), onde se reconhece a peça."""
-    return [comp.value, *(v for k, v in comp.fields.items() if re.search(r"mpn|part|manufacturer_part|lcsc|pn$", k, re.I))]
+    """O valor e os campos com o número da peça (MPN, LCSC, o MP do SnapEDA...), onde se reconhece a peça."""
+    return [comp.value, *(v for k, v in comp.fields.items() if re.search(r"mpn|part|manufacturer_part|lcsc|pn$|^mp$", k, re.I))]
 
 
 TENSOES_BOBINA = (3, 5, 6, 9, 12, 24, 48)
@@ -197,22 +204,33 @@ def tensao_da_bobina(comp: Component) -> float | None:
 
 
 def resolve_pin(comp: Component, nomes: list[str]) -> Pin | None:
-    """Primeiro pelo nome do pino, depois pelo número."""
+    """O pino de um papel: primeiro pelo nome, depois pelo número. `#7` é sempre o pino número 7.
+
+    Com vários iguais (os três S de um MOSFET num encapsulamento de oito pinos), o que está ligado."""
+    ha = [comp.pins[n[1:]] for n in nomes if n[:1] == "#" and n[1:] in comp.pins]
+    if ha:
+        return next((p for p in ha if ligado(p.net)), ha[0])
     for n in nomes:
-        p = comp.pin_by_name(n) or next((q for q in comp.pins.values() if q.name.upper() == n.upper()), None)
-        if p is not None:
-            return p
+        ha = [q for q in comp.pins.values() if q.name == n] or [q for q in comp.pins.values() if q.name.upper() == n.upper()]
+        if ha:
+            return next((p for p in ha if ligado(p.net)), ha[0])
     for n in nomes:
         if n in comp.pins:
             return comp.pins[n]
     return None
 
 
+def ligado(net: str | None) -> bool:
+    """O pino está numa net com nome, e não sozinho (sem net, por ligar no KiCad ou sem pad na PCB)."""
+    return bool(net) and not net.startswith(("unconnected-", "Sem-pad-"))
+
+
 class Biblioteca:
     def __init__(self, pecas: list[Peca]):
         self.pecas = pecas
         self.erros: list[str] = []  # fichas do utilizador ou do projeto que não se conseguem ler (não entram)
-        self._cache: dict[tuple, Reconhecido | None] = {}
+        self._cache: dict[tuple, Peca | None] = {}
+        self._simbolos: dict[tuple, Peca | None] = {}  # as peças sem ficha, reconhecidas pelo símbolo
         self._reles: dict[tuple, Peca] = {}
 
     @classmethod
@@ -256,14 +274,25 @@ class Biblioteca:
                 s = p.pontua(comp)
                 if s > score:
                     best, score = p, s
-            self._cache[key] = Reconhecido(comp, best) if best else None
-        hit = self._cache[key]
-        if hit is None:
+            self._cache[key] = best
+        peca = self._cache[key] or self._pelo_simbolo(comp, key)
+        if peca is None:
             return None
-        peca = hit.peca
         if peca.tipo == "rele" and "v_bobina_v" not in peca.eletrico:
             peca = self._com_a_bobina(peca, comp)
         return Reconhecido(comp, peca)
+
+    def _pelo_simbolo(self, comp: Component, key: tuple) -> Peca | None:
+        """A ficha feita a partir do símbolo (`simbolo.peca`), que não depende das nets."""
+        chave = (key, comp.descricao, comp.palavras, *((p.number, p.name, p.tipo, p.unidade, p.desenho) for p in comp.pins.values()))
+        if chave not in self._simbolos:
+            from . import simbolo
+
+            self._simbolos[chave] = simbolo.peca(comp, self._de_fabrica)
+        return self._simbolos[chave]
+
+    def _de_fabrica(self, fid: str) -> Peca | None:
+        return next((p for p in self.pecas if p.id == fid and p.origem.startswith(DE_FABRICA)), None)
 
     def _com_a_bobina(self, peca: Peca, comp: Component) -> Peca:
         """Ficha genérica de um relé: a tensão da bobina vem do valor («G5LE-1-DC12») ou, se ele não a diz, da
@@ -334,6 +363,13 @@ def validar_ficha(d: dict) -> Peca:
             raise ErroFicha(f"{fid}: {chave} tem de ser uma tabela")
     if "unidades" in d and not (isinstance(d["unidades"], list) and all(isinstance(u, dict) for u in d["unidades"])):
         raise ErroFicha(f"{fid}: unidades tem de ser uma lista de tabelas ([[peca.unidades]])")
+    if d["tipo"] == "regulador" and d.get("unidades"):  # os canais digitais de um conversor isolado
+        comuns = set(d.get("pinos") or {})
+        for k, u in enumerate(d["unidades"], 1):
+            if falta := [x for x in PAPEIS_MODELO["logica"] if x not in comuns and x not in u]:
+                raise ErroFicha(f"{fid}: ao canal {k} faltam os papéis {', '.join(falta)}")
+    if d["tipo"] == "fonte_corrente" and not (d.get("eletrico") or {}).get("i_a"):
+        raise ErroFicha(f"{fid}: uma fonte de corrente precisa de eletrico.i_a (A)")
     if d["tipo"] in PAPEIS_MODELO:
         comuns, unidades = set(d.get("pinos") or {}), d.get("unidades") or [{}]
         falta = [x for x in PAPEIS_MODELO[d["tipo"]] if x not in comuns and not all(x in u for u in unidades)]
@@ -343,10 +379,15 @@ def validar_ficha(d: dict) -> Peca:
         if d["tipo"] == "logica":
             from .netlist_spice import FUNCOES_LOGICAS
 
-            funcao = str((d.get("eletrico") or {}).get("funcao", "")).lower()
-            if funcao not in FUNCOES_LOGICAS:
-                raise ErroFicha(f"{fid}: eletrico.funcao {funcao or '(em falta)'} desconhecida "
-                                f"(uma de: {', '.join(sorted(FUNCOES_LOGICAS))})")
+            dita = (d.get("eletrico") or {}).get("funcao", "")
+            if isinstance(dita, list) and len(dita) != len(unidades):
+                raise ErroFicha(f"{fid}: eletrico.funcao tem {len(dita)} funções para {len(unidades)} unidades")
+            for funcao in dita if isinstance(dita, list) else [dita]:
+                if str(funcao).lower() not in FUNCOES_LOGICAS:
+                    raise ErroFicha(f"{fid}: eletrico.funcao {funcao or '(em falta)'} desconhecida "
+                                    f"(uma de: {', '.join(sorted(FUNCOES_LOGICAS))})")
+        if d["tipo"] == "flipflop" and not all({"q", "nq"} & (comuns | set(u)) for u in unidades):
+            raise ErroFicha(f"{fid}: um flip-flop precisa da saída q ou nq em cada unidade")
     try:
         return _peca(d, "ficha nova")
     except re.error as e:
@@ -405,6 +446,42 @@ def valor_si(texto: str, unidade: str = "") -> float | None:
     return simples if unidade in ("R", "V") else None
 
 
+# O valor dentro do número da peça, para quem escreve o número no lugar do valor. O código é o da EIA: dois
+# algarismos (três nas resistências de 1 %) e o número de zeros, em pF ou em ohms; o R, o K e o M fazem de vírgula.
+# Só séries de que se conhece o sítio do código; num eletrolítico o código é em µF e fica de fora.
+_CODIGOS = {
+    "F": [re.compile(p, re.I) for p in (
+        r"^C\d{3,4}[CFSTX](\d{3}|\dR\d)[BCDFGJKMZ]\d",  # KEMET: C0805C104K5RACTU, C320C104M1U5TA
+        r"^CL\d\d[ABCFX](\d{3}|\dR\d)[BCDFGJKMZ][A-Z]\d",  # Samsung: CL10B104KB8NNNC
+        r"^G[CRJ][JMTU]\w{2,3}[1-9A-F](?:R\d|[5CX]\w|\w\w)[0-9][A-Z](\d{3}|\dR\d)[BCDFGJKMWZ]",  # Murata: GRM188R71H104KA93D
+        r"^CC\d{4}[A-Z]R[A-Z0-9]{3}\d[A-Z]{2}(\d{3}|\dR\d)$",  # Yageo: CC0603KRX7R9BB104
+        r"^C\d{4}(?:X[5678][RST]|C0G|NP0)\d[A-Z](\d{3}|\dR\d)[BCDFGJKM]",  # TDK: C1608X7R1H104K080AA
+        r"^(?:0201|0402|0603|0805|1206|1210)[0-9A-Z][ACDGZ](\d{3}|\dR\d)[BCDFGJKMZ]A[TJ]",  # Kyocera AVX: 08055C104KAT2A
+    )],
+    "R": [re.compile(p, re.I) for p in (
+        r"^RC\d{4}[A-Z]R-\d{2}(\d+(?:[RKM]\d*)?)L?$",  # Yageo: RC0603FR-0710KL
+        r"^CRCW\d{4}(\d+[RKM]\d*)[A-Z]",  # Vishay: CRCW060310K0FKEA
+        r"^RMCF\d{4}[A-Z]T(\d+[RKM]\d*)$",  # Stackpole: RMCF0603FT10K0
+        r"^NCP\d\d[A-Z]{2}(\d{3})[A-Z]\d",  # termístores da Murata, a 25 °C: NCP18XH103F03RB
+    )],
+}
+
+
+def valor_de(comp: Component, unidade: str) -> float | None:
+    """O valor de uma resistência ("R"), de um condensador ("F") ou de uma bobine ("H"): o que está escrito no
+    valor ou, se lá não está, o código no número da peça ("C320C104M1U5TA" -> 100 nF)."""
+    v = valor_si(comp.value, unidade)
+    if v is not None:
+        return v
+    for t in textos_valor(comp):
+        for padrao in _CODIGOS.get(unidade, ()):
+            if m := padrao.search((t or "").strip()):
+                c = m[1].upper()
+                n = float(c[:-1]) * 10 ** int(c[-1]) if re.fullmatch(r"\d{3}", c) else valor_si(c, "R")
+                return n if n is None or unidade != "F" else n * 1e-12
+    return None
+
+
 def nao_montado(comp: Component) -> bool:
     """DNP ou valor 'NA(...)' (convenção da Olimex)."""
     return comp.fields.get("dnp") == "yes" or bool(re.match(r"^(NA|DNP|NC)(\(|$)", comp.value or "", re.I))
@@ -414,7 +491,7 @@ def so_montadas(nl: Netlist) -> Netlist:
     """A netlist sem as peças por montar: na placa ficam só os pads, que não ligam nada."""
     if not any(nao_montado(c) for c in nl.components.values()):
         return nl
-    return Netlist({r: c for r, c in nl.components.items() if not nao_montado(c)}, nl.source)
+    return replace(nl, components={r: c for r, c in nl.components.items() if not nao_montado(c)})
 
 
 _DEFAULT: Biblioteca | None = None

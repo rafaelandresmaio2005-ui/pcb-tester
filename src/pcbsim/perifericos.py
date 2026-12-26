@@ -45,13 +45,13 @@ PARAMETROS: dict[str, set[str]] = {
     "sinal": set(),
     "botao": {"premido"},
     "interruptor": {"premido"},
-    "entrada": {"nivel"},
+    "entrada": {"nivel", "tensao_v"},
     "analogico": {"tensao_v", "tensao_max_v"},
     "ecra": {"endereco", "sda", "scl"},
     "sensor": {"endereco", "sda", "scl", "temperatura_c", "humidade"},
     "can": {"periodicos", "descodificar"},
     "pre_carga": set(precarga.PARAMS_NUM)
-    | {"acumulador", "entrada_pre", "veiculo", "sdc", "colados", "nao_fecham", "aux_partidos", "f2_aberto"}
+    | {"acumulador", "acumulador_menos", "entrada_pre", "veiculo", "sdc", "colados", "nao_fecham", "aux_partidos", "f2_aberto"}
     | {f"{papel}_{nome}" for papel in ("saida", "aux") for nome in precarga.NOMES_RELES},
 }
 

@@ -23,8 +23,8 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from .biblioteca import Biblioteca, Reconhecido, _natural, nao_montado, so_montadas, valor_si, textos_valor
-from .board import Ambiente, Aviso, Periferico, _led_colour, _supply_voltage, nome_familia, nome_gpio
+from .biblioteca import Biblioteca, Reconhecido, _natural, nao_montado, so_montadas, textos_valor, valor_de
+from .board import Ambiente, Aviso, Periferico, _supply_voltage, cor_do_led, nome_familia, nome_gpio
 from .netlist import Netlist
 from .nomes import e_massa
 
@@ -229,6 +229,32 @@ class Mosfet:
     def corrente(self, c: _Ctx) -> float:
         """Corrente do dreno para a fonte."""
         return self.i_e_derivadas(c.v(self.g) - c.v(self.s), c.v(self.d) - c.v(self.s))[0]
+
+
+@dataclass
+class FonteCorrente:
+    """Regulador de corrente de dois terminais (AL5809): passa `i` de `a` para `b` com pelo menos `v_min` entre os dois;
+    com menos passa menos, e ao contrário nada."""
+
+    ref: str
+    a: str
+    b: str
+    i: float
+    v_min: float = 2.5
+
+    def _i_e_g(self, v: float) -> tuple[float, float]:
+        if v <= 0:
+            return GMIN * v, GMIN
+        t = math.tanh(3 * v / self.v_min)  # tanh(3) = 0,995
+        return self.i * t, 3 * self.i / self.v_min * (1 - t * t) + GMIN
+
+    def stamp(self, c: _Ctx, F, J):
+        i, g = self._i_e_g(c.v(self.a) - c.v(self.b))
+        _add(F, J, c.idx, self.a, i, [(self.a, g), (self.b, -g)])
+        _add(F, J, c.idx, self.b, -i, [(self.a, -g), (self.b, g)])
+
+    def corrente(self, c: _Ctx) -> float:
+        return self._i_e_g(c.v(self.a) - c.v(self.b))[0]
 
 
 @dataclass
@@ -445,7 +471,8 @@ def sobretensoes(nl: Netlist, bib: Biblioteca, amb: Ambiente, rails: dict[str, f
 
 # --- circuito de cada GPIO --------------------------------------------------------
 
-_SIMULA = {"resistencia", "bobine", "fusivel", "led", "diodo", "npn", "pnp", "nmos", "pmos", "opto", "rele"}
+_SIMULA = {"resistencia", "bobine", "fusivel", "led", "diodo", "npn", "pnp", "nmos", "pmos", "opto", "rele", "potenciometro", "fonte_corrente"}
+CURSOR = 0.5  # onde está o cursor de um potenciómetro da placa, a contar do pino 3 (suposto: a meio)
 
 
 @dataclass
@@ -504,9 +531,11 @@ _VZ_1N47 = (3.3, 3.6, 3.9, 4.3, 4.7, 5.1, 5.6, 6.2, 6.8, 7.5, 8.2, 9.1, 10, 11, 
             62, 68, 75, 82, 91, 100)
 
 
-def zener(comp) -> tuple[float, float] | None:
+def zener(comp, r: Reconhecido | None = None) -> tuple[float, float] | None:
     """(tensão nominal, corrente a que se mede) de um zener, pelo valor ou MPN: BZX84C3V3, BZT52C12, 1N4733A, "5V1",
-    "12V". None se não se consegue ler."""
+    "12V". Uma ficha pode dizê-las (`vz_v`, `iz_a`: uma referência LM4040). None se não se consegue ler."""
+    if r is not None and (vz := r.limite("vz_v")):
+        return vz, r.limite("iz_a") or 0.005
     for t in textos_valor(comp):
         if m := re.search(r"1N47([2-6]\d)", t, re.I):
             k = int(m[1]) - 28
@@ -526,19 +555,28 @@ def _elements(comp, r: Reconhecido, pior: bool) -> list:
     t = r.tipo
     pins = list(comp.pins.values())
     if t == "resistencia":
-        v, lados = valor_si(comp.value, "R"), r.terminais()
+        v, lados = valor_de(comp, "R"), r.terminais()
         if v is None or lados is None or not lados[0].net or not lados[1].net:
             return []
         return [Resistor(comp.ref, lados[0].net, lados[1].net, v)]
+    if t == "potenciometro":
+        v, a, cursor, b = valor_de(comp, "R"), r.pino("a"), r.pino("cursor"), r.pino("b")
+        if v is None or cursor is None or not cursor.net:
+            return []
+        lados = ((":a", a, 1 - CURSOR), (":b", b, CURSOR))
+        return [Resistor(comp.ref + nome, p.net, cursor.net, max(v * parte, 1e-3)) for nome, p, parte in lados if p is not None and p.net]
     if t in ("bobine", "fusivel"):
         lados = r.terminais()
         if lados is None or not lados[0].net or not lados[1].net:
             return []
         return [Resistor(comp.ref, lados[0].net, lados[1].net, e.get("r_ohm", 0.1))]
+    if t == "fonte_corrente":
+        a, b, i = r.pino("entrada"), r.pino("saida"), r.limite("i_a")
+        return [FonteCorrente(comp.ref, a.net, b.net, i, e.get("v_min_v", 2.5))] if i and a and b and a.net and b.net else []
     if t in ("led", "diodo"):
-        vf = e.get("vf_por_cor", {}).get(_led_colour(comp.value), 2.0) if t == "led" else e.get("vf_v", 0.7)
+        vf = e.get("vf_por_cor", {}).get(cor_do_led(comp), 2.0) if t == "led" else e.get("vf_v", 0.7)
         # Num par (BAT54C, BAV99) o segundo díodo é o "D1:2".
-        vz, iz = zener(comp) or (0.0, 0.005) if e.get("zener") else (0.0, 0.005)
+        vz, iz = zener(comp, r) or (0.0, 0.005) if e.get("zener") else (0.0, 0.005)
         return [Diode(comp.ref if i == 0 else f"{comp.ref}:{i + 1}", u["anodo"].net, u["catodo"].net, vf, e.get("if_a", 0.01), e.get("n", 1.9), vz, iz)
                 for i, u in enumerate(r.unidades()) if u.get("anodo") and u.get("catodo") and u["anodo"].net and u["catodo"].net]
     if t in ("npn", "pnp"):
@@ -552,10 +590,9 @@ def _elements(comp, r: Reconhecido, pior: bool) -> list:
                 out.append(BJT(name, c.net, b.net, em.net, beta, e.get("vbe_v", 0.65), pnp=t == "pnp"))
         return out
     if t in ("nmos", "pmos"):
-        d, g, s = r.pino("d"), r.pino("g"), r.pino("s")
-        if d and g and s and d.net and g.net and s.net:
-            return [Mosfet(comp.ref, d.net, g.net, s.net, e.get("vgs_th_v", 2.0), e.get("vgs_on_v", 4.5), e.get("rds_on_ohm", 0.5), pmos=t == "pmos")]
-        return []
+        return [Mosfet(comp.ref if i == 0 else f"{comp.ref}:{i + 1}", u["d"].net, u["g"].net, u["s"].net, e.get("vgs_th_v", 2.0), e.get("vgs_on_v", 4.5),
+                       e.get("rds_on_ohm", 0.5), pmos=t == "pmos")  # num duplo, o segundo é o "Q1:2"
+                for i, u in enumerate(r.unidades()) if all(u.get(x) is not None and u[x].net for x in "dgs")]
     if t == "opto":
         a, k, c, em = r.pino("anodo"), r.pino("catodo"), r.pino("coletor"), r.pino("emissor")
         if not all(p is not None and p.net for p in (a, k, c, em)):

@@ -22,6 +22,7 @@ Não chama a IA nem o QEMU: recebe os níveis dos GPIOs e as tensões dos rails.
 
 from __future__ import annotations
 
+import re
 import threading
 from dataclasses import dataclass, field
 
@@ -33,6 +34,7 @@ from .eletrico import (
     _SIMULA,
     BJT,
     Diode,
+    FonteCorrente,
     Mosfet,
     Resistor,
     Source,
@@ -154,6 +156,13 @@ def _media(partes: list[tuple[float, Solucao]]) -> Solucao:
                    rth={n: max(s.rth.get(n, float("inf")) for s in sols) for n in {n for s in sols for n in s.rth}})
 
 
+def _chave(ref: str, el) -> str:
+    """A chave da passagem de alimentação (`energia.Ligacao`) que este elemento de uma peça pode ser: o ref, ou
+    «D1:2» para a segunda unidade (que nos BJT se chama «Q1.2»)."""
+    m = re.fullmatch(r"[.:](\d+)", el.ref[len(ref):])
+    return ref if m is None or m[1] == "1" else f"{ref}:{m[1]}"
+
+
 def _congelar(d: dict) -> tuple:
     return tuple(sorted(d.items(), key=lambda kv: str(kv[0])))
 
@@ -238,22 +247,22 @@ class PlacaDC:
             if r.tipo not in _SIMULA:
                 continue
             els = _elements(comp, r, pior=False)
-            if r.tipo == "diodo":  # um par pode ter um díodo em série na alimentação e o outro não
-                em_serie = [el for el in els if el.ref in na_alimentacao]
+            if r.tipo in ("diodo", "nmos", "pmos", "npn", "pnp"):
+                # Um par pode ter um díodo (ou um transístor) em série na alimentação e o outro não.
+                em_serie = [el for el in els if _chave(comp.ref, el) in na_alimentacao]
                 if em_serie:
                     placa.originais[comp.ref] = els
-                    placa.passa.update({el.ref: (el.a, el.k, 0.0) for el in em_serie})
-                    els = [el for el in els if el not in em_serie]
+                    els = [el for el in els if not any(el is x for x in em_serie)]
+                for el in em_serie:
+                    chave = _chave(comp.ref, el)
+                    if isinstance(el, BJT):  # do PNP em série fica a junção emissor-base, que a base tem de aguentar
+                        placa.passa[chave] = (el.e, el.c, 0.0)
+                        els.append(Diode(chave, el.e, el.b, el.vbe, 0.01 / el.beta, 1.0))
+                    else:
+                        placa.passa[chave] = (el.d, el.s, 0.0) if isinstance(el, Mosfet) else (el.a, el.k, 0.0)
             elif comp.ref in na_alimentacao and r.tipo != "rele" and els:
-                el = els[0]
                 placa.originais[comp.ref] = els
-                if isinstance(el, BJT):  # do PNP em série fica a junção emissor-base, que a base tem de aguentar
-                    placa.passa[comp.ref] = (el.e, el.c, 0.0)
-                    placa.elementos[comp.ref] = [Diode(comp.ref, el.e, el.b, el.vbe, 0.01 / el.beta, 1.0)]
-                elif isinstance(el, Mosfet):
-                    placa.passa[comp.ref] = (el.d, el.s, 0.0)
-                else:
-                    placa.passa[comp.ref] = (el.a, el.b, el.r)
+                placa.passa[comp.ref] = (els[0].a, els[0].b, els[0].r)
                 continue
             if els:
                 placa.elementos[comp.ref] = els
@@ -541,6 +550,9 @@ class PlacaDC:
                     i = el.corrente(c)
                     p_w += i * i * el.r
                     i_a = i
+                elif isinstance(el, FonteCorrente):
+                    i_a = el.corrente(c)
+                    p_w += i_a * (c.v(el.a) - c.v(el.b))
                 elif isinstance(el, Diode):
                     i = el.corrente(c)
                     p_w += max(i * (c.v(el.a) - c.v(el.k)), 0.0)
@@ -561,7 +573,7 @@ class PlacaDC:
                 elif isinstance(el, Mosfet):
                     i = el.corrente(c)
                     p_w += abs(i * (c.v(el.d) - c.v(el.s)))
-                    d["id_a"] = abs(i)
+                    d["id_a"] = max(abs(i), d.get("id_a", 0.0))
             if i_a is not None:
                 d["i_a"] = i_a
             d["p_w"] = p_w

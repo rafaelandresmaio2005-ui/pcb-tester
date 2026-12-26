@@ -1,0 +1,75 @@
+# Conversores DC/DC isolados, com ou sem canais digitais.
+# `massa` é a do lado da entrada e `massa_saida` a do lado isolado: a saída refere-se a ela. A partir de
+# v_min_entrada_v na entrada a saída dá `vout_v`, ou `vout_sel_v` se o pino `sel` estiver ligado à saída.
+# Cada unidade é um canal digital: a entrada `a` é alimentada por vcc_e/gnd_e e a saída `y` por vcc/gnd, no
+# outro lado; `oe` liga a saída. `sem_entrada`: a saída quando o lado da entrada não tem tensão.
+# Simplificação: a massa isolada fica perto de 0 V, por isso uma ligação errada entre os dois lados não se nota.
+
+# TI SLLSFP4A: saída e corrente (110 mA de 5 para 5 V, 140 mA de 5 para 3,3 V, 60 mA de 3,3 para 3,3 V) e
+# eficiência 46/36/43 % (p. 11 a 14); VDD a partir de 2,95 V no pior caso (2,7 V típico); máx. absoluto 6 V (p. 6);
+# canais: 100 Ω no pior caso, 3,5 mA de cada lado (até 5 mA no VISOIN). EN: 0,7 e 0,3 da alimentação, aqui os
+# valores para 3,3 V; com 5 V no VDD o EN precisa de 3,5 V.
+[[peca]]
+id = "ISOW7721"
+tipo = "regulador"
+descricao = "Conversor isolado 3,3/5 V com dois canais digitais, um em cada sentido (saída alta sem entrada)"
+prioridade = 100
+reconhecer.valor = ["ISOW7721(?!F)"]
+pinos = { entrada = ["VDD"], saida = ["VISOOUT"], massa = ["GND1"], massa_saida = ["GND2"], enable = ["EN"], sel = ["VSEL"] }
+unidades = [
+  { a = ["INA"], y = ["OUTA"], vcc_e = ["VIO"], gnd_e = ["GNDIO"], vcc = ["VISOIN"], gnd = ["GISOIN"], oe = ["EN_IO2"] },
+  { a = ["INB"], y = ["OUTB"], vcc_e = ["VISOIN"], gnd_e = ["GISOIN"], vcc = ["VIO"], gnd = ["GNDIO"], oe = ["EN_IO1"] },
+]
+eletrico = { vout_v = 3.3, vout_sel_v = 5.0, v_min_entrada_v = 2.7, i_max_a = 0.11, eficiencia = 0.46, iq_a = 0.00028, en_liga_v = 2.3, en_desliga_v = 1.0, v_max_entrada_v = 6.0, i_q_a = 0.008, r_saida_ohm = 100, t_atraso_s = 11e-9, entrada_solta = 1, sem_entrada = 1, oe_solto = 1 }
+
+[[peca]]
+id = "ISOW7721F"
+tipo = "regulador"
+descricao = "Conversor isolado 3,3/5 V com dois canais digitais, um em cada sentido (saída baixa sem entrada)"
+prioridade = 100
+reconhecer.valor = ["ISOW7721F"]
+pinos = { entrada = ["VDD"], saida = ["VISOOUT"], massa = ["GND1"], massa_saida = ["GND2"], enable = ["EN"], sel = ["VSEL"] }
+unidades = [
+  { a = ["INA"], y = ["OUTA"], vcc_e = ["VIO"], gnd_e = ["GNDIO"], vcc = ["VISOIN"], gnd = ["GISOIN"], oe = ["EN_IO2"] },
+  { a = ["INB"], y = ["OUTB"], vcc_e = ["VISOIN"], gnd_e = ["GISOIN"], vcc = ["VIO"], gnd = ["GNDIO"], oe = ["EN_IO1"] },
+]
+eletrico = { vout_v = 3.3, vout_sel_v = 5.0, v_min_entrada_v = 2.7, i_max_a = 0.11, eficiencia = 0.46, iq_a = 0.00028, en_liga_v = 2.3, en_desliga_v = 1.0, v_max_entrada_v = 6.0, i_q_a = 0.008, r_saida_ohm = 100, t_atraso_s = 11e-9, entrada_solta = 0, sem_entrada = 0, oe_solto = 1 }
+
+# TI SLLSF40B: 3 a 5,5 V, 130 mA, eficiência 48 %, 14 a 21 mA sem carga já com os canais (p. 7 e 11 a 13);
+# máx. absoluto 6 V (p. 6); saídas de 50 Ω; EN1 solto = OUTB ligado; SEL solto ou no GND2 = 3,3 V (p. 4).
+[[peca]]
+id = "ISOW7821"
+tipo = "regulador"
+descricao = "Conversor isolado 3,3/5 V com dois canais digitais, um em cada sentido (saída alta sem entrada)"
+prioridade = 100
+reconhecer.valor = ["ISOW7821(?!F)"]
+pinos = { entrada = ["VCC"], saida = ["VISO"], massa = ["GND1"], massa_saida = ["GND2"], sel = ["SEL"] }
+unidades = [
+  { a = ["INA"], y = ["OUTA"], vcc_e = ["VCC"], gnd_e = ["GND1"], vcc = ["VISO"], gnd = ["GND2"] },
+  { a = ["INB"], y = ["OUTB"], vcc_e = ["VISO"], gnd_e = ["GND2"], vcc = ["VCC"], gnd = ["GND1"], oe = ["EN1"] },
+]
+eletrico = { vout_v = 3.3, vout_sel_v = 5.0, v_min_entrada_v = 2.7, i_max_a = 0.13, eficiencia = 0.48, iq_a = 0.019, v_max_entrada_v = 6.0, r_saida_ohm = 50, t_atraso_s = 13e-9, entrada_solta = 1, sem_entrada = 1, oe_solto = 1 }
+
+# Analog Devices ADuM5200W/5201W/5202W, Rev. 0: 80 mA e eficiência 34 % de 5 para 5 V, 10 mA parado, 45 ns
+# (tabela 2, p. 3); VOH 4,8 V e VOL 0,2 V a 4 mA = 50 Ω (tabela 5, p. 4); máx. absoluto do VDD1 7,0 V (tabela 18,
+# p. 11); UVLO 2,7 V; VSEL no VISO = 5 V e no GNDISO = 3,3 V, VE1 solto = saídas ativas (tabela 23, p. 14); saídas
+# a 0 sem dados do outro lado (p. 22 e 23). O RCSEL e o RCIN (regulação vinda de outro ADuM) não se simulam.
+[[peca]]
+id = "ADUM5202"
+tipo = "regulador"
+descricao = "Conversor isolado 3,3/5 V com dois canais digitais do lado isolado para o outro"
+prioridade = 100
+reconhecer.valor = ["ADUM5202"]
+pinos = { entrada = ["VDD1"], saida = ["VISO"], massa = ["GND1"], massa_saida = ["GNDISO"], sel = ["VSEL"], vcc_e = ["VISO"], gnd_e = ["GNDISO"], vcc = ["VDD1"], gnd = ["GND1"], oe = ["VE1"] }
+unidades = [{ a = ["VIA"], y = ["VOA"] }, { a = ["VIB"], y = ["VOB"] }]
+eletrico = { vout_v = 3.3, vout_sel_v = 5.0, v_min_entrada_v = 2.7, i_max_a = 0.08, eficiencia = 0.34, iq_a = 0.010, v_max_entrada_v = 7.0, r_saida_ohm = 50, t_atraso_s = 45e-9, sem_entrada = 0, oe_solto = 1 }
+
+# Traco Power, pelos distribuidores (buerklin.com, art. 26K2810): 9 a 18 V, ±15 V, 265 mA, 84 %.
+[[peca]]
+id = "TEN8-1223"
+tipo = "regulador"
+descricao = "Conversor isolado 9-18 V para ±15 V / 8 W: só se simula a saída positiva"
+prioridade = 100
+reconhecer.valor = ["TEN\\s?8-1223"]
+pinos = { entrada = ["+Vin", "#22", "#23"], saida = ["+Vout", "#14"], massa = ["-Vin", "#2", "#3"], massa_saida = ["GND", "#16", "#9"] }
+eletrico = { vout_v = 15.0, v_min_entrada_v = 9.0, i_max_a = 0.265, eficiencia = 0.84, suposto = ["ligado com o On/Off solto", "saída de −15 V fora da simulação"] }

@@ -3,12 +3,14 @@
 As pontas põem-se num pino ("R1.1", "U1.25") ou numa net ("+3V3", "/LED_STATUS").
 A preta fica na massa se não for dada.
 
-- V: diferença de tensão entre as pontas na solução DC atual (com o firmware a
-  correr, o estado dos GPIOs desse instante). Uma net flutuante dá «—».
+- V: diferença de tensão entre as pontas. Com a placa a correr no ngspice é a média das
+  tensões dele nesses pads (com a queda nas pistas); senão, a da solução DC, com o estado dos
+  GPIOs desse instante. Uma net flutuante dá «—».
 - A: corrente que passa numa peça (como um multímetro em série com ela).
 - Ω, continuidade e díodo: como um multímetro real, com a placa **sem energia**: o
   aparelho injeta uma corrente de teste entre as pontas e mede a tensão. Díodos e
-  transístores conduzem (ou não) como na realidade; condensadores ficam abertos.
+  transístores conduzem (ou não) como na realidade; condensadores ficam abertos. Entre dois
+  pads da mesma net, é a resistência do cobre (`pistas.py`).
 
 Não precisa do QEMU nem da IA.
 """
@@ -28,6 +30,7 @@ R_OHM_INT = 1e3  # resistência interna da escala de Ω (só limita a corrente; 
 I_DIODO = 1e-3  # corrente de teste da escala de díodo
 V_DIODO_MAX = 3.0  # tensão em aberto da escala de díodo
 LIMIAR_BIP = 30.0  # continuidade: apita abaixo disto (Ω)
+V_SOLTA = 1e-3  # abaixo disto, uma net que a solução DC dá como solta não tem carga nenhuma a segurá-la
 
 MODOS = ("v", "a", "ohm", "continuidade", "diodo")
 
@@ -68,7 +71,7 @@ def net_de(placa: PlacaDC, alvo: str) -> str:
         if comp is not None:
             p = comp.pins.get(pino) or comp.pin_by_name(pino)
             if p is None:
-                raise ErroMedida(f"O {ref} não tem o pino {pino}.")
+                raise ErroMedida(f"O {ref} não tem o pino {pino} no esquemático (um pad só de fixação não se mede).")
             if not p.net:
                 raise ErroMedida(f"O pino {alvo} não está ligado a nada no cobre.")
             return p.net
@@ -96,10 +99,12 @@ def formatar(valor: float | None, unidade: str) -> str:
         return "OL" if unidade == "Ω" else "—"
     a = abs(valor)
     if unidade == "Ω":
+        if 0 < a < 0.01:
+            return f"{_num(valor * 1e3, 2)} mΩ"
         for lim, div, pre in ((999.5, 1, ""), (999.5e3, 1e3, "k"), (float("inf"), 1e6, "M")):
             if a < lim:
                 v = valor / div
-                return f"{_num(v, 2 if abs(v) < 10 else 1 if abs(v) < 100 else 0)} {pre}Ω"
+                return f"{_num(v, 3 if abs(v) < 1 and not pre else 2 if abs(v) < 10 else 1 if abs(v) < 100 else 0)} {pre}Ω"
     if unidade == "A":
         if a < 1e-3:
             return f"{_num(valor * 1e6, 1)} µA"
@@ -116,10 +121,24 @@ def formatar(valor: float | None, unidade: str) -> str:
 # --- V e A (placa com energia) --------------------------------------------------------
 
 
-def tensao(sol: Solucao, placa: PlacaDC, vermelha: str, preta: str | None = None) -> Medida:
+def _ponto(placa: PlacaDC, net: str, alvo: str | None) -> str:
+    """A ponta para o ngspice: a net, ou o pad onde ela está ("+3V3@U2.2")."""
+    ref, _, num = (alvo or "").strip().rpartition(".")
+    comp = placa.nl.components.get(ref)
+    p = (comp.pins.get(num) or comp.pin_by_name(num)) if comp is not None else None
+    return f"{net}@{ref}.{p.number}" if p is not None and p.net == net else net
+
+
+def tensao(sol: Solucao, placa: PlacaDC, vermelha: str, preta: str | None = None, ler=None) -> Medida:
+    """`ler` (`Simulacao.tensao_no_ngspice`): a tensão de um pad com a placa a correr no ngspice, ou None."""
     nv = net_de(placa, vermelha)
     np_ = net_de(placa, preta) if preta else massa(placa)
     a, b = sol.tensao(nv), sol.tensao(np_)
+    if ler is not None:
+        x, y = ler(_ponto(placa, nv, vermelha)), ler(_ponto(placa, np_, preta))
+        # Uma net solta fica a 0 V no ngspice (as fugas): aí vale a solução DC, que a dá como flutuante.
+        if x is not None and y is not None and (a is not None and b is not None or abs(x - y) > V_SOLTA):
+            return Medida("v", x - y, "V", formatar(x - y, "V"), nv, np_)
     if a is None or b is None:
         solta = nv if a is None else np_
         return Medida("v", None, "V", "—", nv, np_, nota=f"A net {solta.lstrip('/')} está flutuante (não liga a nenhuma alimentação nem a um pino com nível).")
@@ -175,18 +194,23 @@ def _sem_energia(placa: PlacaDC, nv: str, np_: str, fonte: Source, fechados: dic
 
 
 def resistencia(placa: PlacaDC, vermelha: str, preta: str | None = None, modo: str = "ohm",
-                fechados: dict[str, bool] | None = None) -> Medida:
+                fechados: dict[str, bool] | None = None, redes=None) -> Medida:
+    """`redes` (`Quedas.redes`): a resistência do cobre de cada net, para dois pads da mesma."""
     nv = net_de(placa, vermelha)
     np_ = net_de(placa, preta) if preta else massa(placa)
+    nota = "Medido com a placa sem energia."
     if nv == np_:
         r = 0.0
+        rede = (redes or {}).get(nv)
+        pads = [tuple(_ponto(placa, nv, x).rpartition("@")[2].rpartition(".")[::2]) for x in (vermelha, preta)]
+        if rede is not None and all(p in rede.indice for p in pads):
+            r, nota = rede.resistencia(*pads), "Resistência do cobre entre os dois pads."
     else:
         v, i, _ = _sem_energia(placa, nv, np_, Source("multimetro", nv, V_OHM, R_OHM_INT), fechados)
         r = v / i if i > 1e-15 else float("inf")
         if r > OL_OHM:
             r = None
     bip = r is not None and r < LIMIAR_BIP
-    nota = "Medido com a placa sem energia."
     if modo == "continuidade":
         return Medida("continuidade", r, "Ω", formatar(r, "Ω") if r is not None and r < 1e3 else "OL", nv, np_, bip=bip, nota=nota)
     return Medida("ohm", r, "Ω", formatar(r, "Ω"), nv, np_, bip=False, nota=nota)
@@ -206,19 +230,20 @@ def diodo(placa: PlacaDC, vermelha: str, preta: str | None = None, fechados: dic
 
 
 def medir(placa: PlacaDC, sol: Solucao | None, modo: str, vermelha: str = "", preta: str | None = None, ref: str = "",
-          fechados: dict[str, bool] | None = None) -> Medida:
-    """`fechados`: botão/interruptor -> premido/ligado (em Ω, continuidade e díodo; em V e A já vêm na solução)."""
+          fechados: dict[str, bool] | None = None, ler=None, redes=None) -> Medida:
+    """`fechados`: botão/interruptor -> premido/ligado (em Ω, continuidade e díodo; em V e A já vêm na solução).
+    `ler`: a tensão no ngspice (`tensao`); `redes`: a resistência das pistas (`resistencia`)."""
     modo = (modo or "v").lower()
     if modo not in MODOS:
         raise ErroMedida(f"Modo desconhecido: {modo} (usa {', '.join(MODOS)}).")
     if modo == "v":
         if sol is None:
             raise ErroMedida("Sem solução DC da placa.")
-        return tensao(sol, placa, vermelha, preta)
+        return tensao(sol, placa, vermelha, preta, ler)
     if modo == "a":
         if sol is None:
             raise ErroMedida("Sem solução DC da placa.")
         return corrente(sol, ref or vermelha)
     if modo == "diodo":
         return diodo(placa, vermelha, preta, fechados)
-    return resistencia(placa, vermelha, preta, modo, fechados)
+    return resistencia(placa, vermelha, preta, modo, fechados, redes)

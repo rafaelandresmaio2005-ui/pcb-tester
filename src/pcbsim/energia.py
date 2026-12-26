@@ -94,6 +94,7 @@ class Ligacao:
     queda: float = 0.0  # díodo; num transístor, a do díodo interno que passa neste sentido mesmo desligado
     eficiencia: float = 0.0  # regulador comutado (buck): 0 = linear (corrente de entrada = de saída)
     vin_nominal: float = 0.0  # tensão de entrada do buck, para passar a corrente para a entrada
+    vin_min: float = 0.0  # conversor isolado ou elevador: dá `vout` com a entrada a partir daqui (0: LDO ou buck)
     r: float = 0.0  # resistência em série; num MOSFET, o Rds(on)
     vsat: float = 0.0  # PNP a conduzir: Vce(sat)
     chave: str = ""  # a mesma nos dois sentidos de uma peça ("SW1", "K1:no")
@@ -102,7 +103,8 @@ class Ligacao:
     fechada: bool = True  # interruptor: como começa
     fixa: bool = False  # jumper de solda: fica como está (não se muda na janela)
     divisor: tuple[str, ...] = ()  # regulador ajustável: as peças ligadas ao FB que dão a tensão da saída
-    vout_suposta: str = ""  # regulador ajustável: a peça do divisor que não se simula (a tensão é a do nome da net)
+    # Regulador cuja tensão é a do nome da net: a peça do divisor que não se simula, ou ele próprio se a ficha não a sabe.
+    vout_suposta: str = ""
 
     def __post_init__(self):
         self.chave = self.chave or self.ref
@@ -156,6 +158,7 @@ class Fonte:
     carga_pct: float = 100.0
     r_interna: float = 0.0
     celulas: float = 1.0  # tensão nominal / 3,7 V
+    conector: str = ""  # o pino do conector onde liga ("J1.1")
 
     def tensao_vazio(self) -> float:
         if self.tipo != "bateria":
@@ -295,6 +298,8 @@ class Energia:
         if lig.tipo == "regulador":
             if aberta:
                 return 0.0
+            if lig.vin_min:
+                return lig.vout if vin >= lig.vin_min else 0.0
             # Queda do LDO cresce com a corrente (o valor da ficha é à corrente máxima).
             drop = lig.dropout_min + (lig.dropout - lig.dropout_min) * min(i / lig.i_max, 1.5) if lig.i_max and i > 0 else (
                 lig.dropout if i > 0 else lig.dropout_min)
@@ -387,11 +392,15 @@ class Energia:
         return ordem
 
     # --- passo -----------------------------------------------------------------
-    def passo(self, niveis: dict[int, str], dt_s: float = 0.0, circuito: dict[str, float] | None = None) -> Estado:
+    def passo(self, niveis: dict[int, str], dt_s: float = 0.0, circuito: dict[str, float] | None = None,
+              medidas: dict[str, float] | None = None) -> Estado:
         """`circuito`: corrente (A) que a solução DC da placa tira a cada rail, em vez das tabelas por
-        GPIO (ver `correntes`)."""
+        GPIO (ver `correntes`). `medidas`: a corrente total da fonte ou do regulador de cada rail (do
+        ngspice, com o MCU e o que os reguladores tiram da entrada), em vez da soma pela árvore."""
         cargas = self.correntes(niveis, circuito)
         total = self._subir(cargas)
+        if medidas:
+            total.update({net: max(i, 0.0) for net, i in medidas.items()})
         tensoes: dict[str, float] = {}
         fontes: dict[str, dict] = {}
         avisos: list[str] = []
@@ -437,7 +446,7 @@ class Energia:
                     avisos.append(f"{lig.ref}: {i * 1000:.0f} mA na saída, acima do máximo do regulador ({lig.i_max * 1000:.0f} mA).")
                 if vout < lig.vout - 0.02 and vin > 0.5:
                     n = lambda x: f"{x:.2f}".replace(".", ",")  # noqa: E731
-                    avisos.append(f"{lig.ref}: só tem {n(vin)} V na entrada; a saída cai para {n(vout)} V (precisa de {n(lig.vout + vin - vout)} V).")
+                    avisos.append(f"{lig.ref}: só tem {n(vin)} V na entrada; a saída cai para {n(vout)} V (precisa de {n(lig.vin_min or lig.vout + vin - vout)} V).")
             if vout > tensoes.get(lig.saida, -1):
                 tensoes[lig.saida] = vout
         for net in self.rails:  # a jusante de uma passagem aberta: sem tensão

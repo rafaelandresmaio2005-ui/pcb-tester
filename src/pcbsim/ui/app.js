@@ -1946,7 +1946,8 @@ async function mmLer() {
     if (mm.vermelha) mm.vermelha.netSim = d.vermelha;
     if (mm.preta) mm.preta.netSim = d.preta;
     mmMostrarPonta("vermelha"); mmMostrarPonta("preta");
-    if (d.nota) { $("mm-nota").className = "nota"; $("mm-nota").textContent = d.nota; }
+    // Uma medida que deu certo apaga o erro da anterior.
+    if (d.nota || $("mm-nota").classList.contains("err")) { $("mm-nota").className = "nota"; $("mm-nota").textContent = d.nota || ""; }
   } catch (e) { /* a janela pode estar a mudar de fase */ }
 }
 
@@ -2034,6 +2035,7 @@ function terMat(ref) {
 function terPintar() {
   markers.traverse((o) => (o.userData.terIgnorar = true));
   for (const b of hlBoxes.values()) b.userData.terIgnorar = true;
+  terLuzes(false);
   root.traverse((o) => {
     if (!o.isMesh || o.userData.terIgnorar) return;
     if (o.material && o.material.isSpriteMaterial) return;
@@ -2048,7 +2050,16 @@ function terPintar() {
   });
 }
 
+// A luz dos LEDs acesos mudava as cores do mapa: apaga-se enquanto a câmara está aberta.
+function terLuzes(on) {
+  for (const e of byRef.values()) {
+    if (e.light) e.light.visible = on;
+    if (e.halo) e.halo.visible = on;
+  }
+}
+
 function terRepor() {
+  terLuzes(true);
   root.traverse((o) => {
     if (o.isMesh && o.userData.terOrig) { o.material = o.userData.terOrig; delete o.userData.terOrig; }
     if (o.isMesh && o.userData.terVis !== undefined) { o.visible = o.userData.terVis; delete o.userData.terVis; }
@@ -2115,6 +2126,7 @@ async function terLer() {
     ter.pecas = d.pecas;
     for (const [ref] of byRef) {
       const p = d.pecas[ref];
+      if (p && p.t_c == null && p.p_w > 0.001) { pintar(terMat(ref), new THREE.Color(0x9a9a9a)); continue; } // aquece, mas não se sabe quanto
       const t = p && p.t_c != null ? p.t_c : lo;
       pintar(terMat(ref), terCor(0.08 + 0.92 * (t - lo) / (hi - lo)));
     }
@@ -2122,6 +2134,8 @@ async function terLer() {
     const top = Object.entries(d.pecas).filter(([, p]) => p.t_c != null).sort((a, b) => b[1].t_c - a[1].t_c).slice(0, 6);
     $("ter-lista").innerHTML = top.map(([ref, p]) =>
       `<li class="${p.estado}">${ref} ${fmt(p.t_c)} · ${(p.p_w * 1000).toFixed(0)} mW</li>`).join("");
+    const sem = Object.entries(d.pecas).filter(([, p]) => p.t_c == null && p.p_w > 0.001).sort((a, b) => b[1].p_w - a[1].p_w);
+    $("ter-sem").textContent = sem.length ? `A cinzento, sem ficha térmica: ${sem.slice(0, 5).map(([ref, p]) => `${ref} ${(p.p_w * 1000).toFixed(0)} mW`).join(", ")}${sem.length > 5 ? "…" : ""}` : "";
   } catch (e) { /* a janela pode estar a mudar de fase */ }
 }
 
@@ -2175,7 +2189,7 @@ function oscNome(id) {
   if (id === "can") return "CAN";
   if (id === "can_tx") return "CAN TX";
   if (id.startsWith("clk:")) return "relógio " + id.slice(4);
-  return id === "uart" ? "UART" : id.startsWith("V:") ? "V " + id.slice(2) : /^GPIO\d+$/.test(id) ? nomeGpio(+id.slice(4)) : id; }
+  return id === "uart" ? "UART" : id.startsWith("V:") ? "V " + id.slice(2).replace("@", " · ") : /^GPIO\d+$/.test(id) ? nomeGpio(+id.slice(4)) : id; }
 
 function oscCanal(i) { const p = osc.pontas[i]; return p ? p.canais[p.modo] || "" : ""; }
 function oscCanalTrigger() { const v = $("osc-trig").value; return v === "" ? "" : oscCanal(+v); }
@@ -2325,7 +2339,7 @@ function oscDesenhar() {
     g.stroke();
     g.fillStyle = cor; g.font = "11px ui-monospace, Menlo, monospace";
     const extra = c.relogio ? `  ${oscFreq(c.frequencia_hz)}${c.parado ? " · parado (sem VDD ou EN em baixo)" : ""}`
-      : c.bitrate ? `  ${(c.bitrate / 1000).toString().replace(".", ",")} kbit/s` : "";
+      : c.bitrate ? `  ${(+(c.bitrate / 1000).toFixed(1)).toString().replace(".", ",")} kbit/s` : "";
     g.fillText(`${i + 1} ${osc.pontas[i].ponta} · ${oscNome(nome)}${extra}`, 4, faixa * i + 12);
     // tramas CAN por cima do traço
     for (const [a, b, txt] of c.tramas || []) {

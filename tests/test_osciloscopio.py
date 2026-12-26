@@ -101,8 +101,10 @@ def test_ponta_num_pad_como_no_multimetro():
     # No pino do TX da UART0 (GPIO1 no ESP32), a UART descodificada.
     p = osciloscopio.ponta(sim, "U1.35")
     assert p["canais"]["logico"] == "GPIO1" and p["padrao"] == "uart"
+    # A massa do MCU é a referência; a do LED, ao fundo da pista, já não está à mesma tensão.
     with pytest.raises(osciloscopio.ErroPonta, match="massa"):
-        osciloscopio.ponta(sim, "D1.1")
+        osciloscopio.ponta(sim, "U1.1")
+    assert osciloscopio.ponta(sim, "D1.1")["canais"]["analogico"] == "V:GND@D1.1"
     with pytest.raises(osciloscopio.ErroPonta, match="Não encontro"):
         osciloscopio.ponta(sim, "X9.1")
     httpd = serve(sim, port=0)
@@ -111,7 +113,7 @@ def test_ponta_num_pad_como_no_multimetro():
         req = urllib.request.Request(url, json.dumps({"ponta": "R1.1"}).encode(), {"Content-Type": "application/json"})
         with urllib.request.urlopen(req) as r:
             assert json.loads(r.read())["canais"]["logico"] == "GPIO2"
-        req = urllib.request.Request(url, json.dumps({"ponta": "D1.1"}).encode(), {"Content-Type": "application/json"})
+        req = urllib.request.Request(url, json.dumps({"ponta": "U1.1"}).encode(), {"Content-Type": "application/json"})
         with pytest.raises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(req)
         assert e.value.code == 400 and "massa" in json.loads(e.value.read())["erro"]

@@ -588,7 +588,8 @@ def parametros_de(p: Periferico) -> dict:
             out["humidade"] = float(d.get("humidade", 50.0))
         return out
     if p.tipo in ENTRADAS:
-        return {"premido": bool(d.get("premido", False))} if p.tipo != "entrada" else {"nivel": int(d.get("nivel", 0))}
+        return {"premido": bool(d.get("premido", False))} if p.tipo != "entrada" else {
+            "nivel": int(d.get("nivel", 0)), **({"tensao_v": d["tensao_v"]} if d.get("tensao_v") and not d.get("tensao_suposta") else {})}
     if p.tipo == "can":
         out = {"periodicos": list(d.get("periodicos", []))}
         if d.get("descodificar"):
@@ -598,7 +599,7 @@ def parametros_de(p: Periferico) -> dict:
         from .precarga import NOMES_RELES, PARAMS_NUM
 
         out = {k: d[k] for k in PARAMS_NUM if d.get(k) is not None and not (k == "r_pre_ohm" and d.get("r_pre_refs"))}
-        for k in ("acumulador", "entrada_pre", "veiculo", "sdc"):
+        for k in ("acumulador", "acumulador_menos", "entrada_pre", "veiculo", "sdc"):
             if d.get(k):
                 out[k] = d[k]
         for nome in NOMES_RELES:
@@ -612,6 +613,34 @@ def parametros_de(p: Periferico) -> dict:
             out["f2_aberto"] = True
         return out
     return {}
+
+
+def niveis_altos(nl: Netlist, amb: Ambiente) -> None:
+    """Tensão do nível alto das entradas digitais de fora da placa que não a dizem (`tensao_v`). Uma entrada
+    com um divisor que a alimentação do MCU não chega a pôr a 1 foi feita para um sinal da tensão de
+    entrada da placa: supõe-se essa, e diz-se."""
+    from .precarga import _resolve_divisor
+
+    vio = 3.3
+    fontes = [float(p.detalhes.get("tensao_v") or 0) for p in amb.perifericos if p.tipo in ("fonte", "bateria")]
+    v_placa = max(fontes, default=0.0)
+    supostas = []
+    for p in amb.perifericos:
+        if p.tipo != "entrada" or p.local != "externo" or p.detalhes.get("tensao_v") or amb.mcu is None or "." not in p.conector:
+            continue
+        comp, pino = _pino(nl, p.conector)
+        if pino is None or not pino.net:
+            continue
+        buf = nl.components.get(p.detalhes.get("buffer", ""))
+        ent = board._papel(buf, "entrada") if buf is not None else None
+        frac = _resolve_divisor(nl, pino.net, "", ent.net, 0.0) if ent is not None and ent.net and ent.net != pino.net else (
+            board.divisor(nl, amb.mcu, pino.net, comp.ref)[0])
+        if frac * vio < 0.75 * vio <= frac * v_placa:
+            p.detalhes["tensao_v"], p.detalhes["tensao_suposta"] = v_placa, True
+            supostas.append(p.ref)
+    if supostas:
+        amb.avisos.append(Aviso("info", f"{', '.join(supostas)}: o divisor da placa não chega a 1 com 3,3 V; suponho que o sinal de fora é de "
+                                f"{v_placa:g} V, como a alimentação (muda-se com tensao_v nos parâmetros).", supostas, "config"))
 
 
 def _pino(nl: Netlist, conector: str):
@@ -781,6 +810,9 @@ def _periferico(e: dict, base: Periferico | None, nl: Netlist, amb: Ambiente, ca
         det["premido"] = bool(par.get("premido", False))
     elif tipo == "entrada":
         det["nivel"] = int(par.get("nivel", 0))
+        if par.get("tensao_v") is not None:
+            det["tensao_v"] = float(par["tensao_v"])
+            det.pop("tensao_suposta", None)
     elif tipo == "analogico":
         comp_pin = _pino(nl, conector) if "." in conector else (None, None)
         if amb.mcu is not None and comp_pin[1] is not None and comp_pin[1].net:

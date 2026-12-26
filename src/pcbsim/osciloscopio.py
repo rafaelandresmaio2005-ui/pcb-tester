@@ -445,6 +445,35 @@ def nets_can(placa, bib) -> tuple[set[str], set[str]]:
     return barramento, tx
 
 
+def pares_can(placa, bib) -> list[tuple[str, str]]:
+    """(net do CANH, net do CANL) de cada transcetor CAN da placa."""
+    from .biblioteca import so_montadas
+
+    out: list[tuple[str, str]] = []
+    for comp in so_montadas(placa.nl).components.values() if placa is not None else ():
+        rec = bib.identificar(comp) if bib is not None else None
+        h = _pino_de(rec, comp, ("canh",), ["CANH", "CAN_H"])
+        lo = _pino_de(rec, comp, ("canl",), ["CANL", "CAN_L"])
+        if h is not None and lo is not None and h.net and lo.net and (h.net, lo.net) not in out:
+            out.append((h.net, lo.net))
+    return out
+
+
+def transicoes(bits: list[int], t: float, bit: float) -> list[tuple[float, int]]:
+    """Os flancos de uma sequência de bits que começa em t, com a linha antes em repouso (1)."""
+    out, antes = [], 1
+    for k, x in enumerate(bits):
+        if x != antes:
+            out.append((t + k * bit, x))
+            antes = x
+    return out
+
+
+def bits_uart(dados: bytes) -> list[int]:
+    """8N1: start, 8 bits com o LSB primeiro e stop, por byte."""
+    return [x for b in dados for x in ([0] + [(b >> i) & 1 for i in range(8)] + [1])]
+
+
 # --- relógio de um oscilador ------------------------------------------------------------
 def frequencia_hz(texto: str) -> float | None:
     """'8.192MHz', '8,192 MHz', '32.768kHz' -> Hz."""
@@ -463,7 +492,7 @@ R_SERIE_RELOGIO = 1000.0  # uma resistência em série mais pequena do que isto 
 def relogios(placa, bib) -> dict[str, tuple[str, float]]:
     """net -> (ref, Hz): a saída dos osciladores (tipo `cristal` com um pino OUT e a
     frequência no valor) e as nets do outro lado de uma resistência em série pequena."""
-    from .biblioteca import textos_valor, valor_si
+    from .biblioteca import textos_valor, valor_de, valor_si
 
     out: dict[str, tuple[str, float]] = {}
     if placa is None or bib is None:
@@ -482,7 +511,7 @@ def relogios(placa, bib) -> dict[str, tuple[str, float]]:
             if r.ref == comp.ref or len(r.pins) != 2:
                 continue
             rr = bib.identificar(r)
-            ohm = valor_si(r.value, "R") if rr is not None and rr.tipo == "resistencia" else None
+            ohm = valor_de(r, "R") if rr is not None and rr.tipo == "resistencia" else None
             nets = [q.net for q in r.pins.values()]
             if ohm is not None and ohm < R_SERIE_RELOGIO and p.net in nets:
                 outra = nets[1] if nets[0] == p.net else nets[0]
@@ -580,8 +609,9 @@ def ponta(sim, alvo: str) -> dict:
     alvo: 'REF.pino' (ou o nome de uma net). Diz a net e os canais que se podem ver lá:
     lógico (o GPIO do MCU nessa net), UART (se a net é a do TX), CAN (nets de um transcetor:
     `can` no barramento e no RXD, `can_tx` no TXD), relógio (saída de um oscilador) e
-    analógico (V:<net>, ngspice). `padrao` é o que a janela escolhe primeiro: UART, CAN,
-    relógio, lógico e por fim analógico.
+    analógico (V:<net>, ngspice; V:<net>@REF.pino num pad que a resistência das pistas põe a outra
+    tensão, incluindo os de massa). `padrao` é o que a janela escolhe primeiro: UART, CAN, relógio,
+    lógico e por fim analógico.
     """
     from . import multimetro
 
@@ -604,8 +634,8 @@ def ponta(sim, alvo: str) -> dict:
     rel = relogios(placa, getattr(sim.ambiente, "bib", None)).get(net)
     if rel is not None:
         canais["relogio"] = PREFIXO_RELOGIO + rel[0]
-    if hasattr(sim, "nets_analogicas") and net in sim.nets_analogicas():
-        canais["analogico"] = canal_v(net)
+    if hasattr(sim, "ponta_do_pad") and (p := sim.ponta_do_pad(net, alvo)):
+        canais["analogico"] = canal_v(p)
     padrao = canais["uart"] or canais["can"] or canais["relogio"] or canais["logico"] or canais["analogico"]
     if padrao is None:
         if net in getattr(placa, "rails", {}) and placa.rails[net] == 0.0:

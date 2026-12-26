@@ -57,6 +57,7 @@ class Mcu:
     familia: str
     modelo: str
     gpio_por_pino: dict[str, int] = field(default_factory=dict)  # número do pino -> GPIO
+    corre: bool = True  # o pcbsim corre o firmware desta família; senão, os pinos põem-se à mão no painel
 
 
 @dataclass
@@ -98,6 +99,7 @@ class Ambiente:
     dc: object = None  # dc.PlacaDC: o circuito da placa inteira, para o multímetro e a térmica (cli._build)
     bib: object = None  # biblioteca.Biblioteca usada (a netlist SPICE da co-simulação; cli._build)
     pasta: object = None  # pasta do projeto (modelos SPICE relativos), ou None
+    quedas: object = None  # quedas.Quedas: a resistência das pistas e o que ela faz à placa (cli._build; None sem PCB)
     rails: dict[str, float] = field(default_factory=dict)  # tensão de cada alimentação
     sem_fonte_ok: set[str] = field(default_factory=set)  # nets de fontes desligadas no .pcb_sim (ex.: USB por ligar)
 
@@ -163,6 +165,8 @@ def nome_familia(familia: str | None) -> str:
         return "STM32H745/H747"
     if familia and familia.startswith("stm32"):
         return familia.upper()
+    if m := re.fullmatch(r"esp32([a-z]\d)", familia or ""):
+        return f"ESP32-{m[1].upper()}"
     return "ESP32"
 
 
@@ -201,11 +205,35 @@ def mcus(nl: Netlist) -> list[Mcu]:
         familia = "esp32s3" if re.search(r"ESP32-?S3", text) else "esp32"
         out.append(Mcu(ref=comp.ref, familia=familia, modelo=comp.value or comp.lib_id, gpio_por_pino=_gpios_do_esp32(comp, familia)))
     com_gpio = [m for m in out if m.gpio_por_pino]
+    if not out:
+        return _sem_modelo(pecas)
     return com_gpio or [m for m in out if len(nl.components[m.ref].pins) > 2][:1]
+
+
+def _sem_modelo(pecas: list[Component]) -> list[Mcu]:
+    """Os MCU cujo firmware o pcbsim não corre (STM32G4, ESP32-C3...) mas de que se sabem os pinos."""
+    out = []
+    for comp in pecas:
+        texto = f"{comp.value} {comp.lib_id}".upper().replace(" ", "")
+        if m := re.search(r"ESP32-?(S2|C2|C3|C5|C6|H2|P4)", texto):
+            familia = f"esp32{m[1].lower()}"
+            gpios = _gpios_do_esp32(comp, familia)
+        elif m := re.search(r"STM32([A-Z]{1,2}\d)", texto):
+            familia = f"stm32{m[1].lower()}"
+            gpios = {num: g for num, pin in comp.pins.items() if (g := stm32_gpio(pin.name)) is not None}
+        else:
+            continue
+        if gpios:
+            out.append(Mcu(comp.ref, familia, comp.value or comp.lib_id, gpios, corre=False))
+    return out
 
 
 def _avisos_mcu(nl: Netlist, mcu: Mcu, outros: list[Mcu]) -> list[Aviso]:
     out = []
+    if not mcu.corre:
+        out.append(Aviso("aviso", f"O pcbsim não corre o firmware do {mcu.ref} ({mcu.modelo}): os pinos dele põem-se à mão no painel "
+                         "(0, 1 ou solto) e o resto da placa simula-se. Corre o do ESP32 clássico, do ESP32-S3 e dos STM32 "
+                         "F0, F1, F4, F7, G0, H7, L0, L1 e L5.", [mcu.ref]))
     if not mcu.gpio_por_pino:
         nomes = [p.name or f"(pino {p.number} sem nome)" for p in nl.components[mcu.ref].pins.values()]
         como = "PA5" if mcu.familia.startswith("stm32") else "IO4 ou GPIO4"
@@ -214,7 +242,7 @@ def _avisos_mcu(nl: Netlist, mcu: Mcu, outros: list[Mcu]) -> list[Aviso]:
                          f"os GPIO têm de ter nomes como {como}.", [mcu.ref]))
     if outros:
         lista = ", ".join(f"{m.ref} ({m.modelo})" for m in outros)
-        out.append(Aviso("aviso", f"A placa tem mais do que um microcontrolador: só o firmware do {mcu.ref} corre. "
+        out.append(Aviso("aviso", f"A placa tem mais do que um microcontrolador: só {'o firmware do ' + mcu.ref + ' corre' if mcu.corre else 'os pinos do ' + mcu.ref + ' se põem à mão'}. "
                          f"Os pinos do {lista} ficam soltos.", [m.ref for m in outros]))
     return out
 
@@ -261,6 +289,8 @@ def analise_de(nl: Netlist, bib: _biblioteca.Biblioteca | None):
     """`com_biblioteca` com as tensões que os conectores de `nl` dão às nets sem nome."""
     with com_biblioteca(bib):
         tensoes = _tensoes_pelos_pinos(nl)
+        with com_biblioteca(bib, tensoes):
+            tensoes = {**_tensoes_pela_jusante(nl), **tensoes}
     with com_biblioteca(bib, tensoes):
         yield
 
@@ -332,14 +362,14 @@ def divisor(nl: Netlist, mcu: Mcu, net: str, exclude: str) -> tuple[float, str]:
     g, gnet, res = _trace_to_gpio(nl, mcu, net, exclude)
     if g is None or res is None:
         return 1.0, ""
-    r_cima = _biblioteca.valor_si(res.value, "R") or 0.0
+    r_cima = _biblioteca.valor_de(res, "R") or 0.0
     g_baixo = 0.0
     nomes = []
     for comp, pin in nl.members(gnet):
         if comp.ref in (res.ref, mcu.ref) or not _is_resistor(comp):
             continue
         outro = next((p for p in comp.pins.values() if p.number != pin.number), None)
-        r = _biblioteca.valor_si(comp.value, "R") or 0.0
+        r = _biblioteca.valor_de(comp, "R") or 0.0
         if outro is not None and e_massa(outro.net) and r > 0:
             g_baixo += 1 / r
             nomes.append(f"{comp.ref} ({comp.value})")
@@ -655,7 +685,7 @@ def analyse(nl: Netlist, bib: _biblioteca.Biblioteca | None = None, da_placa: se
 
 
 def _analyse(nl: Netlist, da_placa: set[str] | None = None) -> Ambiente:
-    avisos: list[Aviso] = []
+    avisos: list[Aviso] = [Aviso("aviso", t) for t in nl.avisos]
     todos = mcus(nl)
     mcu = todos[0] if todos else None
     perifericos: list[Periferico] = []
@@ -699,7 +729,7 @@ def _analyse(nl: Netlist, da_placa: set[str] | None = None) -> Ambiente:
         else:
             g, gnet, res = _trace_to_gpio(nl, mcu, k.net, comp.ref)
             ativo = "baixo" if g is not None else ""
-        detalhes = {"cor": _led_colour(comp.value)}
+        detalhes = {"cor": cor_do_led(comp)}
         if g is None:
             # LED comandado por um transístor (ex.: indicador de relé).
             driver, base = _switch_driving(nl, k.net)
@@ -813,13 +843,13 @@ def _entrada_por_buffer(nl: Netlist, mcu: Mcu, comp: Component, num: str, pin) -
     lógico: uma entrada digital para o firmware (ex.: contacto auxiliar de um relé)."""
     if _is_rail(pin.net):
         return None
-    vistas, fila = {pin.net}, [(pin.net, 0, None)]
+    vistas, fila = {pin.net}, [(pin.net, 0, None, False)]
     while fila:
-        net, d, buf = fila.pop(0)
+        net, d, buf, inverte = fila.pop(0)
         g = _gpio_on_net(nl, mcu, net) if buf else None
         if g is not None:
             det = {"nome": pin.net.lstrip("/"), "buffer": buf}
-            return Periferico("entrada", f"{comp.ref}.{num}", g, "alto", net, det, local="externo", conector=f"{comp.ref}.{num}")
+            return Periferico("entrada", f"{comp.ref}.{num}", g, "baixo" if inverte else "alto", net, det, local="externo", conector=f"{comp.ref}.{num}")
         if d >= 3:
             continue
         for c, p in nl.members(net):
@@ -827,16 +857,29 @@ def _entrada_por_buffer(nl: Netlist, mcu: Mcu, comp: Component, num: str, pin) -
                 continue
             seguintes = []
             if _is_resistor(c):
-                seguintes = [(q.net, buf) for q in c.pins.values() if q.number != p.number]
+                seguintes = [(q.net, buf, inverte) for q in c.pins.values() if q.number != p.number]
             elif _tipo(c) == "buffer":
                 ent, sai = _papel(c, "entrada"), _papel(c, "saida")
                 if ent is not None and ent.number == p.number and sai is not None:
-                    seguintes = [(sai.net, c.ref)]
-            for n2, b2 in seguintes:
+                    seguintes = [(sai.net, c.ref, inverte)]
+            elif _tipo(c) == "logica":  # uma porta de uma entrada (74HC14, 74HC04, 74HC125)
+                seguintes = [(sai.net, c.ref, inverte ^ troca) for ent, sai, troca in _portas_de_uma_entrada(c) if ent.number == p.number]
+            for n2, b2, i2 in seguintes:
                 if n2 and n2 not in vistas and not _is_rail(n2):
                     vistas.add(n2)
-                    fila.append((n2, d + 1, b2))
+                    fila.append((n2, d + 1, b2, i2))
     return None
+
+
+def _portas_de_uma_entrada(comp: Component) -> list[tuple]:
+    """As portas lógicas de uma entrada da peça: (pino de entrada, pino de saída, inverte?)."""
+    r = _bib().identificar(comp)
+    if r is None:
+        return []
+    unidades, funcao = r.unidades(), r.peca.eletrico.get("funcao", "")
+    funcoes = funcao if isinstance(funcao, list) else [funcao] * len(unidades)
+    return [(u["a"], u["y"], f in ("not", "inversor")) for u, f in zip(unidades, funcoes)
+            if f in ("buf", "buffer", "not", "inversor") and u.get("a") is not None and u.get("y") is not None and u["y"].net]
 
 
 def _circuito_sem_mcu(nl: Netlist, avisos: list[Aviso], da_placa: set[str] | None = None) -> list[Periferico]:
@@ -863,7 +906,7 @@ def _circuito_sem_mcu(nl: Netlist, avisos: list[Aviso], da_placa: set[str] | Non
             if not a or not k or not a.net or not k.net:
                 avisos.append(Aviso("aviso", f"{comp.ref}: LED com pinos por ligar.", [comp.ref]))
                 continue
-            det = {"cor": _led_colour(comp.value)}
+            det = {"cor": cor_do_led(comp)}
             res = _series_resistor(nl, a.net, {comp.ref}) or _series_resistor(nl, k.net, {comp.ref})
             if res is not None:
                 det["resistencia"] = {"ref": res.ref, "valor": res.value}
@@ -948,6 +991,29 @@ def _tensoes_pelos_pinos(nl: Netlist) -> dict[str, float]:
     return out
 
 
+def _tensoes_pela_jusante(nl: Netlist) -> dict[str, float]:
+    """Entradas de alimentação só reconhecíveis pelo que vem a seguir: a net de um conector («LV_IN») que, por um
+    fusível, um díodo ou um MOSFET em série, é a única a poder dar uma alimentação com tensão no nome («+12V»)."""
+    from . import alimentacao
+
+    ligs = alimentacao.ligacoes(nl, _bib(), find_mcu(nl))
+    dadas = alimentacao.geradas(nl, _bib())
+    nos_conectores = {p.net for c in nl.components.values() if _is_connector(c) for p in c.pins.values() if p.net and not e_massa(p.net)}
+    out: dict[str, float] = {}
+    for net in sorted(n for n in nos_conectores if not n.startswith("unconnected-") and not _is_rail(n) and n not in dadas):
+        vistas, fila = {net}, [net]
+        while fila:
+            n = fila.pop()
+            for lig in ligs:
+                if lig.entrada == n and lig.tipo != "regulador" and lig.r < 1 and lig.saida not in vistas:
+                    vistas.add(lig.saida)
+                    fila.append(lig.saida)
+        vs = {v for n in vistas if _is_rail(n) and (v := nomes.tensao(n))}
+        if len(vs) == 1 and not vistas & dadas and not (vistas - {net}) & nos_conectores:
+            out[net] = vs.pop()
+    return out
+
+
 def _tensao_do_conector(comp: Component) -> float | None:
     """A tensão que o valor de um conector ou de uma bateria diz: «BATERIA 12V» -> 12, «LiPo 2S» -> 7,4."""
     t = comp.value or ""
@@ -959,7 +1025,18 @@ def _tensao_do_conector(comp: Component) -> float | None:
     return None
 
 
+def cor_do_led(comp: Component) -> str:
+    """A cor de um LED: pelo valor ou, se ele não a diz («LATCH», um MPN), pela descrição e pelo nome do símbolo."""
+    return next((cor for t in (comp.value, comp.descricao, *_biblioteca.textos_valor(comp)[1:], comp.lib_id.rpartition(":")[2], comp.palavras)
+                 if (cor := _cor(t or ""))), "vermelho")
+
+
 def _led_colour(value: str) -> str:
+    return _cor(value) or "vermelho"
+
+
+def _cor(value: str) -> str:
+    """A cor escrita num texto («Red 0805» -> vermelho); "" se não diz nenhuma."""
     v = value.lower()
     if re.search(r"infra|(?<![a-z])ir(?![a-z])", v):
         return "infravermelho"  # antes do "red" de "infrared"
@@ -968,6 +1045,6 @@ def _led_colour(value: str) -> str:
         ("blue", "azul"), ("azul", "azul"), ("yellow", "amarelo"), ("amarel", "amarelo"),
         ("orange", "laranja"), ("white", "branco"), ("branc", "branco"),
     ]:
-        if key in v:
+        if re.search(rf"{key}(?!uc|und|ist)", v):  # nem «reduced» nem «redundant»
             return col
-    return "vermelho"
+    return ""

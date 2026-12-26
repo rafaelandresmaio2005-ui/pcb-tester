@@ -30,7 +30,7 @@ def test_netlist_externa_dos_gpio_e_botoes():
     linhas = ns.texto.splitlines()
     assert "VGPIO2 gpio2 0 DC 0 EXTERNAL" in linhas and not any("_EN " in x for x in linhas)
     # uma só fonte por pino: a resistência do pino está na fonte B que puxa a net
-    assert any(x.startswith("BGPIO2 ") and "(V(gpio2) > -5000)" in x and "/25 : V(" in x for x in linhas)
+    assert any(x.startswith("BGPIO2 ") and "(V(gpio2) > -5000)" in x and "/25 : (V(pull2)" in x for x in linhas)
     assert not any(x.startswith("RGPIO") for x in linhas)
     assert not any(x.startswith(".param fechado_") for x in linhas)
     if "/LED_EXT" in ns.nos:
@@ -336,8 +336,8 @@ def test_ponta_no_terminal_pede_a_net(capsys):
             def running():
                 return _Sim.vivo
 
-        def nets_analogicas(self):
-            return ["/CAN_H"]
+        def ponta_v(self, texto):
+            return "/CAN_H" if texto == "CAN_H" else None
 
         def pedir_analogico(self, nets):
             self.pedidos.append(list(nets))

@@ -19,13 +19,13 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter, defaultdict, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import sexpr as sx
 from .biblioteca import e_conector, nao_montado, so_montadas
 from .kicad_pcb import _arc_points, _f, _layer, _net_name, _rot, _shape_polylines, _xy
-from .netlist import Component, Netlist, Pin
+from .netlist import Component, Netlist
 from .nomes import e_massa
 
 EPS = 1e-4  # mm: cobre a esta distância conta como a tocar
@@ -225,6 +225,7 @@ class Item:
     # para o resto só lá está o furo.
     sem_anel: frozenset = frozenset()
     furo: object = None
+    broca: float = 0.0  # vias: diâmetro do furo acabado (mm)
     bbox: tuple = (0, 0, 0, 0)
 
     def __post_init__(self):
@@ -417,7 +418,8 @@ def read_copper(path: str | Path) -> tuple[list[Item], list[str]]:
         ends = [n for n in (layers[1:] if layers else []) if n in cu] or ["F.Cu", "B.Cu"]
         i1, i2 = sorted(order.index(n) for n in (ends[0], ends[-1]))
         cams = frozenset(order[i1 : i2 + 1])
-        items.append(Item("via", cams, [Cap(x, y, x, y, d / 2)], _net_name(v, nets), x=x, y=y, **_anel(v, cams, order, x, y)))
+        items.append(Item("via", cams, [Cap(x, y, x, y, d / 2)], _net_name(v, nets), x=x, y=y, broca=_f(sx.value(v, "drill", "0") or 0),
+                          **_anel(v, cams, order, x, y)))
 
     for z in sx.children(root, "zone"):
         if sx.child(z, "keepout") is not None:
@@ -718,7 +720,7 @@ def verify(nl: Netlist, cobre: Cobre) -> Verificacao:
             names[g] = own[0]
     fis = Netlist(source=f"{nl.source} + cobre da PCB")
     for comp in nl.components.values():
-        c = Component(comp.ref, comp.value, comp.lib_id, comp.footprint, dict(comp.fields))
+        c = replace(comp, fields=dict(comp.fields), pins={})
         for p in comp.pins.values():
             k = (comp.ref, p.number)
             if k in pin_group:
@@ -731,7 +733,7 @@ def verify(nl: Netlist, cobre: Cobre) -> Verificacao:
                 net = p.net
             else:
                 net = f"Sem-pad-({comp.ref}-{p.number})"
-            c.pins[p.number] = Pin(p.number, p.name, net)
+            c.pins[p.number] = replace(p, net=net)
         fis.components[c.ref] = c
     erros.sort(key=lambda e: ({"curto": 0, "aberto": 1, "falta": 2, "solto": 3, "ponte": 4}[e.tipo], e.mensagem))
     return Verificacao(fis, erros, len({group(i) for i in range(len(items))}), list(cobre.notas))

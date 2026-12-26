@@ -17,10 +17,11 @@ G, S = 0x3ff44000, 0x3ff48800  # GPIO e SENS (ADC)
 GPIO = "/machine/soc/gpio"
 
 pytestmark = pytest.mark.skipif(_qemu_com_entradas() is None, reason="sem o QEMU com o patch das entradas")
+em_dia = pytest.mark.skipif(bool(qemu.aviso_patch(_qemu_com_entradas())), reason="este QEMU tem outro patch (instalar-qemu --compilar)")
 
 
 class _Qtest:
-    def __init__(self, exe, pasta):
+    def __init__(self, exe, pasta, rasto=None):
         flash = pasta / "vazia.bin"
         flash.write_bytes(b"\xff" * (4 * 1024 * 1024))
         # No macOS o tmp_path do pytest é longo demais para um socket unix (104 bytes).
@@ -33,7 +34,8 @@ class _Qtest:
         srv.settimeout(20)
         self.proc = subprocess.Popen(
             [exe, "-machine", "esp32", "-accel", "qtest", "-qtest", f"unix:{qt_sock}", "-display", "none", "-nic", "none",
-             "-drive", f"file={flash},if=mtd,format=raw", "-qmp", f"unix:{qmp_sock},server=on,wait=off"],
+             "-drive", f"file={flash},if=mtd,format=raw", "-qmp", f"unix:{qmp_sock},server=on,wait=off",
+             *(["-trace", "memory_region_ops_write", "-D", str(rasto)] if rasto else [])],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         c, _ = srv.accept()
         self._qt = c.makefile("rw")
@@ -141,10 +143,9 @@ def test_adc2(qt):
     assert v & (1 << 16) and abs((v & 0xFFFF) - 3465) <= 2
 
 
+@em_dia
 def test_i2c_sem_nada_ligado_nao_responde(qt):
     """Só responde o que a placa tem: o QEMU da Espressif punha sempre um TMP105 no 0x48."""
-    if qemu.aviso_patch(_qemu_com_entradas()):
-        pytest.skip("este QEMU tem outro patch (instalar-qemu --compilar)")
     i2c, ack_err = 0x3FF53000, 1 << 10
     for endereco in (0x48, 0x3C, 0x44):
         qt.w(i2c + 0x24, 0x3FFF)  # INT_CLR
@@ -154,3 +155,38 @@ def test_i2c_sem_nada_ligado_nao_responde(qt):
         qt.w(i2c + 0x60, 3 << 11)  # STOP
         qt.w(i2c + 0x04, (1 << 4) | (1 << 5))  # mestre + TRANS_START
         assert qt.r(i2c + 0x20) & ack_err, hex(endereco)
+
+
+@em_dia
+def test_dreno_aberto_le_o_nivel_de_fora(qt):
+    for pino, ler, saida, enable, prop, bit in ((4, 0x3C, 0x04, 0x20, "", 4), (33, 0x40, 0x10, 0x2C, "1", 1)):
+        qt.w(G + saida, 1 << bit)
+        qt.w(G + enable, 1 << bit)
+        qt.pos(f"pcbsim-mask{prop}", 1 << bit)
+        qt.pos(f"pcbsim-in{prop}", 0)
+        assert qt.r(G + ler) == 1 << bit  # saída normal: lê-se o que o chip lá põe
+        qt.w(G + 0x88 + 4 * pino, 1 << 2)  # PAD_DRIVER: a 1 solta o pino, e lá fora está a 0
+        assert qt.r(G + ler) == 0
+        qt.pos(f"pcbsim-in{prop}", 1 << bit)
+        assert qt.r(G + ler) == 1 << bit
+        qt.w(G + saida, 0)  # a 0 é o chip que manda
+        assert qt.r(G + ler) == 0
+
+
+@em_dia
+def test_o_rasto_diz_quando_foi_cada_escrita(tmp_path):
+    rasto, vistos = tmp_path / "rasto.txt", []
+    q = _Qtest(_qemu_com_entradas(), tmp_path, rasto)
+    try:
+        q._cmd("clock_set 1000000")
+        q.w(G + 0x20, 1 << 4)
+        q._cmd("clock_step 250500")
+        q.w(G + 0x04, 1 << 4)
+        q.r(G + 0x04)
+    finally:
+        q.fechar()
+    t = qemu.GpioTracker(por_passos=True)
+    t.on_change = lambda st, g, n: vistos.append((g, n, t.hora()))
+    for linha in rasto.read_text().splitlines():
+        t.feed_line(linha)
+    assert vistos == [(4, 0, 1e-3), (4, 1, 1.2505e-3)]

@@ -99,7 +99,7 @@ pcbsim projetos --remover ID                      # only removes it from the lis
 
 | Part | Location | How it works |
 | --- | --- | --- |
-| KiCad import | `src/pcbsim/kicad.py`, `sexpr.py` | Uses `kicad-cli` if KiCad is installed; otherwise, its own reader for a single-sheet `.kicad_sch` calculates nets from wires, labels, and power symbols |
+| KiCad import | `src/pcbsim/kicad.py`, `sexpr.py` | Uses `kicad-cli` if KiCad is installed; otherwise, its own reader for `.kicad_sch` files (one or more sheets) calculates nets from wires, labels, and power symbols |
 | Internal model | `src/pcbsim/netlist.py` | Components, pins, and nets; every format converts to this model |
 | Physical board | `src/pcbsim/kicad_pcb.py` | Reads `.kicad_pcb`: outline, holes, components, pads, traces, vias, zones, and silkscreen |
 | Copper connections | `src/pcbsim/cobre.py` | Calculates real connections from copper (pads, traces, vias, filled zones, copper drawings), layer by layer, without trusting the file's nets. Compares them with the schematic (missing traces, shorts, missing parts or pins, pins that should be unconnected) and generates the "as manufactured" netlist used by the simulation |
@@ -312,8 +312,6 @@ pull request on Linux with Python 3.11 and 3.14.
 
 ## Known limitations
 
-- Own KiCad reader: single-sheet schematics only (with KiCad installed,
-  hierarchical projects work through `kicad-cli`).
 - Inputs, ADC, and simulated peripherals reach firmware only with QEMU built
   with the pcbsim patch (`pcbsim instalar-qemu --compilar`); with official QEMU,
   inputs remain only in the window.

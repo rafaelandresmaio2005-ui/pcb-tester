@@ -103,6 +103,8 @@ def _print_ambiente(nl, amb, ver=None) -> None:
                 print(f"  Energia: não consegui estimar o consumo com tudo ligado ({type(e).__name__}: {e})")
         for linha in resumo.splitlines():
             print(f"  Energia: {linha}")
+    if getattr(amb, "quedas", None) is not None and not amb.alimentacao and (cobre := amb.quedas.resumo()):
+        print(f"  Cobre: {cobre}")
     for a in amb.avisos:
         print(f"  [{a.gravidade}] {a.mensagem}")
 
@@ -299,7 +301,7 @@ def _build(nl, sch: Path, usar_cobre: bool = True, cfg=None, pcb: Path | None = 
 def _montar(amb, usada, bib, sch: Path, pcb: Path | None, usar_cobre: bool, cfg) -> None:
     """Junta ao ambiente (de `usada`, as ligações da simulação) os externos do .pcb_sim, o modelo elétrico,
     a energia, a solução DC e a térmica, com os avisos de cada um."""
-    from . import biblioteca, eletrico, projeto_sim
+    from . import biblioteca, eletrico, projeto_sim, simbolo
 
     amb.avisos[:0] = _avisos_cobre(cfg, sch, pcb, usar_cobre)
     if falta := _falta_firmware(cfg):
@@ -315,9 +317,13 @@ def _montar(amb, usada, bib, sch: Path, pcb: Path | None, usar_cobre: bool, cfg)
         amb.avisos.append(
             board.Aviso("info", f"Peças sem ficha na biblioteca (não entram na simulação elétrica): {lista}.", amb.nao_reconhecidas, "biblioteca")
         )
+    pelo_simbolo = [(c, r.peca) for c in sorted(usada.components.values(), key=lambda c: biblioteca._natural(c.ref))
+                    if (r := bib.identificar(c)) is not None and not biblioteca.nao_montado(c)
+                    and (r.peca.origem == biblioteca.ORIGEM_SIMBOLO or r.peca.eletrico.get("suposto"))]
+    amb.avisos += [board.Aviso(gravidade, texto, refs, "biblioteca") for gravidade, texto, refs in simbolo.avisos(pelo_simbolo)]
     ilegiveis = [
         c for c in usada.components.values()
-        if bib.tipo(c) == "resistencia" and not biblioteca.nao_montado(c) and biblioteca.valor_si(c.value, "R") is None
+        if bib.tipo(c) == "resistencia" and not biblioteca.nao_montado(c) and biblioteca.valor_de(c, "R") is None
     ]
     for c in sorted(ilegiveis, key=lambda c: biblioteca._natural(c.ref)):
         amb.avisos.append(board.Aviso(
@@ -325,7 +331,7 @@ def _montar(amb, usada, bib, sch: Path, pcb: Path | None, usar_cobre: bool, cfg)
             "na simulação fica como circuito aberto.", [c.ref], "biblioteca"))
     for c in sorted(usada.components.values(), key=lambda c: biblioteca._natural(c.ref)):
         r = bib.identificar(c)
-        if r is not None and r.peca.eletrico.get("zener") and not biblioteca.nao_montado(c) and eletrico.zener(c) is None:
+        if r is not None and r.peca.eletrico.get("zener") and not biblioteca.nao_montado(c) and eletrico.zener(c, r) is None:
             amb.avisos.append(board.Aviso(
                 "aviso", f"{c.ref} ({c.value}): não sei a tensão deste zener e na simulação ele não segura nada; escreve-a no valor (ex.: 3V3).",
                 [c.ref], "biblioteca"))
@@ -343,6 +349,7 @@ def _montar(amb, usada, bib, sch: Path, pcb: Path | None, usar_cobre: bool, cfg)
 
     amb.energia = energia.construir(usada, bib, amb, res)
     amb.dc = dc.construir(usada, bib, amb, res.rails)
+    projeto_sim.niveis_altos(usada, amb)
     eletrico.apply(amb, usada, bib, res)
     if not amb.dc.resolver({}).convergiu:
         amb.avisos.append(board.Aviso("aviso", "A solução DC da placa não convergiu: as tensões e as correntes do circuito podem estar erradas.", [], "eletrico"))
@@ -352,6 +359,10 @@ def _montar(amb, usada, bib, sch: Path, pcb: Path | None, usar_cobre: bool, cfg)
         res.avisos.extend(dc.avisos_pinos(amb.dc, amb))
         res.avisos.extend(dc.avisos_strapping(amb.dc, amb))
         res.avisos.extend(dc.avisos_correntes(amb.dc, amb, bib, res.comandos))
+        from . import tolerancias
+
+        res.avisos.extend(tolerancias.avisos_entradas(amb.dc, amb, bib))
+        res.avisos.extend(tolerancias.avisos_reguladores(amb.dc, bib))
     from . import termica
 
     pasta = getattr(cfg, "pasta", None) if cfg is not None and getattr(cfg, "caminho", None) else None
@@ -367,6 +378,15 @@ def _montar(amb, usada, bib, sch: Path, pcb: Path | None, usar_cobre: bool, cfg)
             res.avisos.append(board.Aviso("aviso", f"Não consegui calcular as temperaturas ({type(e).__name__}: {e}).", [], "termica"))
     if not amb.alimentacao:
         res.avisos.extend(energia.avisos_estaticos(amb.energia))
+    if pcb is not None:
+        from . import pistas, quedas
+
+        try:
+            amb.quedas = quedas.analisar(amb, pistas.da_placa(pcb, usada, bib, amb.mcu))
+            res.avisos.extend(amb.quedas.avisos())
+        except Exception as e:  # noqa: BLE001 — sem a resistência das pistas, cada net é um só nó (como no esquemático)
+            res.avisos.append(board.Aviso("aviso", f"Não consegui calcular a resistência das pistas ({type(e).__name__}: {e}): "
+                                          "a simulação usa cobre sem resistência.", [], "cobre"))
     vistos = {a.mensagem for a in amb.avisos}
     novos = [a for a in res.avisos if a.mensagem not in vistos]
     amb.avisos = [a for a in amb.avisos if a.gravidade == "erro"] + [a for a in novos if a.gravidade == "erro"] + [
@@ -878,7 +898,9 @@ def cmd_simular(args) -> int:
                         circuito_spice=not getattr(args, "circuito_dc", False))
         return _correr(sim, args, amb)
     args.env = args.env or cfg.env or None
-    sem_firmware = getattr(args, "sem_firmware", False)
+    sem_firmware = getattr(args, "sem_firmware", False) or not amb.mcu.corre
+    if not amb.mcu.corre:
+        print(f"O pcbsim não corre o firmware do {amb.mcu.ref} ({amb.mcu.modelo}): os pinos dele põem-se à mão (0, 1 ou solto).")
     imagem, a_compilar = (None, None) if sem_firmware else escolher_firmware(cfg, fw, args.flash)
     if imagem is None and a_compilar is None:
         # MCU sem firmware: o MCU fica parado e os pinos põem-se à mão (--entrada U1.GPIO5=1@2).
@@ -1033,8 +1055,7 @@ def _manter_pontas(sim, pontas: list[str]) -> None:
     import threading
 
     nets = [p.removeprefix("V:") for p in pontas]
-    conhecidas = {n.lstrip("/") for n in sim.nets_analogicas()}
-    fora = [n for n in nets if n.lstrip("/") not in conhecidas]
+    fora = [n for n in nets if sim.ponta_v(n) is None]
     if fora:
         print(f"Aviso: sem estas nets no circuito SPICE: {', '.join(fora)}")
 
@@ -1295,7 +1316,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--flash", help="usa esta imagem de flash em vez de compilar")
     s.add_argument("--duracao", type=_positivo, help="segundos a simular (por omissão, até Ctrl+C)")
     s.add_argument("--sem-interface", action="store_true", help="não abre a janela (só terminal)")
-    s.add_argument("--circuito-dc", action="store_true", help="placa sem MCU ou sem firmware: só a solução DC (sem o ngspice a correr o circuito no tempo)")
+    s.add_argument("--circuito-dc", action="store_true", help="só a solução DC: a placa não corre no ngspice a par do firmware")
     s.add_argument("--sem-firmware", action="store_true", help="não compila nem corre o firmware: os pinos do MCU põem-se à mão no painel (ou com --entrada U1.GPIO5=1@2)")
     s.add_argument("--preparar", action="store_true", help="abre a janela no Preparar (sem compilar nem arrancar o QEMU)")
     s.add_argument("--serie", action="store_true", help="mostra a porta série no terminal")
