@@ -90,15 +90,21 @@ def test_qemu_com_patch_le_o_nivel_no_gpio_in(tmp_path):
         r.stop()
 
 
-@pytest.mark.skipif(not (qemu.find_qemu() and shutil.which(qemu.find_qemu() or "")), reason="sem QEMU")
-def test_qemu_oficial_arranca_sem_entradas(tmp_path):
+def _qemu_oficial() -> str | None:
+    """O do `pcbsim instalar-qemu`, mesmo que haja também um com o patch (o find_qemu prefere esse)."""
+    local = qemu.QEMU_HOME / "qemu" / "bin" / "qemu-system-xtensa"
+    exe = str(local) if local.exists() else shutil.which(qemu.find_qemu() or "")
+    return None if not exe or exe == _qemu_com_entradas() or qemu.tem_relogio(exe) else exe
+
+
+@pytest.mark.skipif(_qemu_oficial() is None, reason="sem o QEMU oficial (sem o patch)")
+@pytest.mark.parametrize("familia", ["esp32", "esp32s3"])
+def test_qemu_oficial_arranca_sem_entradas(tmp_path, familia):
     """Com o QEMU oficial continua tudo a funcionar; só as entradas não chegam ao firmware."""
-    exe = qemu.find_qemu()
-    if _qemu_com_entradas() == exe or qemu.tem_relogio(exe):
-        pytest.skip("o QEMU encontrado já tem o patch")
+    exe = _qemu_oficial()
     flash = tmp_path / "vazia.bin"
     flash.write_bytes(b"\xff" * (4 * 1024 * 1024))
-    r = qemu.QemuRunner(flash, qemu=exe)
+    r = qemu.QemuRunner(flash, qemu=exe, familia=familia)
     r.start()
     try:
         assert not r.entradas and r.set_inputs({4: 1}) is False

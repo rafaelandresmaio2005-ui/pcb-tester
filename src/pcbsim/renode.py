@@ -24,11 +24,11 @@ GPIO do pcbsim num STM32: porto·16 + pino (PA0 = 0, PB0 = 16, PC13 = 45); o nom
 
 Dois núcleos (STM32H745/H747, família "stm32h745"): o M7 corre o ELF dado e, se houver
 um `cm4.elf` ao lado (ou `elf_m4`), um Cortex-M4 junta-se à plataforma com o seu NVIC
-(`REPL_M4`). Os GPIO são os mesmos para os dois núcleos (lidos pelos registos). Por
-confirmar no Mac: `scripts/teste-renode-h745/`.
+(`REPL_M4`). Os GPIO são os mesmos para os dois núcleos (lidos pelos registos).
+Confirmado no Mac com o Renode 1.17.1: `scripts/teste-renode-h745/`.
 
-Por confirmar no Mac (aqui não há Renode): os nomes das `.repl` de cada família além do
-F4, os nomes `gpioPortX`/`usartN` em cada uma e o `OnGPIO` das portas.
+Confirmado também que a `.repl` de cada família carrega, com o GPIO nos endereços de
+`FAMILIAS`. Firmware só correu no F4 e no H745; falta confirmar os `usartN` nas outras.
 """
 
 from __future__ import annotations
@@ -65,7 +65,7 @@ FAMILIAS: dict[str, tuple[str, int, int, str, int]] = {
 }
 # Dois núcleos (H745/H747): o Renode só traz o M7. Junta-se um Cortex-M4 com o seu NVIC,
 # visível só para ele; o NVIC do M7 passa também a ser só do M7 (um registo global tapa os
-# por núcleo). Variante "por_nucleo" do scripts/teste-renode-h745 — por confirmar no Mac.
+# por núcleo). Variante "por_nucleo" do scripts/teste-renode-h745, confirmada no Mac com o Renode 1.17.1.
 DOIS_NUCLEOS = {"stm32h745": {"relogio_m4_hz": 240_000_000, "vtor_m4": 0x08100000}}
 REPL_M4 = """using "{base}"
 
@@ -89,7 +89,7 @@ ADC_VREF_V = 3.3  # VDDA/VREF+ suposto
 ADC_STM32 = {
     "stm32f4": {
         "nome": "adc1",
-        "repl": "adc1: Analog.STM32_ADC @ sysbus 0x40012000\n    -> nvic@18\n",
+        "repl": "adc1: Analog.STM32_ADC @ sysbus 0x40012000\n    IRQ -> nvic@18\n",
         "canais": {**{g: g for g in range(8)}, 16: 8, 17: 9, **{32 + i: 10 + i for i in range(6)}},
         "texto": "PA0-PA7, PB0, PB1, PC0-PC5",
     },
@@ -332,7 +332,7 @@ class RenodeRunner:
         """Carrega o ELF do M4 no cpu2 (o PC e a pilha vêm da tabela de vetores no banco 2
         da flash) e põe o SysTick dele no relógio do M4."""
         d = DOIS_NUCLEOS[self.familia]
-        return [f"sysbus LoadELF @{self.elf_m4} false true cpu2", f"cpu2 VectorTableOffset {d['vtor_m4']:#x}",
+        return [f"sysbus LoadELF @{self.elf_m4} false cpu2", f"cpu2 VectorTableOffset {d['vtor_m4']:#x}",
                 f"sysbus.nvic2 Frequency {d['relogio_m4_hz']}"]
 
     def _ler_saida(self) -> None:

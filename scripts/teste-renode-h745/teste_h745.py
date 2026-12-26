@@ -119,9 +119,9 @@ def tentar(renode: list[str], ajuda: str, nome: str, repl: str, elfs: dict[str, 
             return rel
         rel["cpus"] = mon.cmd("sysbus GetCPUs")[:300]
         rel["carregar_cm7"] = mon.cmd(f"sysbus LoadELF @{elfs['cm7']}")[:300]
-        # O LoadELF põe o PC/VTOR do CPU indicado (o 4.º argumento); se a forma não servir,
+        # O LoadELF põe o PC/VTOR do CPU indicado (o 3.º argumento); se a forma não servir,
         # tenta-se a seguinte e fica registado o que respondeu.
-        for forma in (f"sysbus LoadELF @{elfs['cm4']} false true cpu2", f"sysbus LoadELF @{elfs['cm4']} false true sysbus.cpu2"):
+        for forma in (f"sysbus LoadELF @{elfs['cm4']} false cpu2", f"sysbus LoadELF @{elfs['cm4']} false sysbus.cpu2"):
             r = mon.cmd(forma)
             rel.setdefault("carregar_cm4", []).append(f"{forma.split('@')[0]}… → {r[:200]}")
             if not ("error" in r.lower() or "could not" in r.lower() or "exception" in r.lower()):
