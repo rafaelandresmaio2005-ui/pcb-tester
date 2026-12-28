@@ -50,6 +50,7 @@ Em desenvolvimento, só macOS (Apple Silicon). Simula placas com **ESP32** e
 | PWM (LEDC: `ledcWrite`, `analogWrite`) | sim¹ | sim¹ |
 | ADC (`analogRead`, modo RTC) | sim¹ | sim¹, com a calibração do eFuse |
 | I2C: ecrã SSD1306 e sensor SHT3x | sim¹ | sim¹ (I2C0) |
+| I2C: monitor de corrente INA226 na placa | sim¹ (I2C0) | sim¹ (I2C0) |
 | SPI: ADC isolado AMC131M03 no GP-SPI2 | não | sim¹ |
 | CAN (TWAI) com um nó do pcbsim | não | sim¹ |
 | `Serial` pelo USB-Serial-JTAG (USB CDC on boot) | não se aplica | sim¹ |
@@ -432,6 +433,20 @@ SCL aparece no painel: o ecrã mostra o que o firmware desenha e o sensor tem cu
 de temperatura e humidade. Os dois são modelos do patch do pcbsim ao QEMU, no I2C0
 do ESP32 clássico e do ESP32-S3. Sem janela: `--entrada SHT1=30/70@4` (°C/%) e, no fim, o ecrã é escrito no
 terminal.
+
+## INA226 (corrente e tensão)
+
+Um INA226 na placa é encontrado sozinho: o pcbsim lê o endereço pelos pinos A0 e A1 e procura
+a resistência de medida entre o IN+ e o IN−. O firmware lê pelo I2C a queda real nessa
+resistência e a tensão no VBUS. Com a placa no ngspice, a queda inclui a das pistas até aos
+pinos do INA226, por isso uma ligação mal feita à resistência aparece no valor lido. Sem o
+ngspice, a tensão é a corrente da solução DC vezes a resistência.
+
+O modelo tem os registos todos, os tempos de conversão, as médias, os disparos e os alertas
+(só pelo registo Mask/Enable). Fora do modelo: o pino ALERT, os erros de offset e de ganho do
+chip, e placas com mais de quatro INA226 ou com eles noutro controlador que não o I2C0.
+As tensões chegam ao chip no fim de cada passo do relógio (1 ms). Precisa do QEMU
+recompilado (`pcbsim instalar-qemu --compilar`).
 
 ## A IA a preparar e a correr a simulação (MCP)
 

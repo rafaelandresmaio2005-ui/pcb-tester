@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import eletrico, multimetro, netlist_spice, nomes, osciloscopio, pwm
+from . import eletrico, monitores, multimetro, netlist_spice, nomes, osciloscopio, pwm
 from .biblioteca import so_montadas
 from .board import Ambiente, Periferico
 from .energia import MAX_ITER
@@ -453,6 +453,72 @@ class AdcIsoladoModel:
 
 
 @dataclass
+class MonitorModel:
+    """INA226 na placa: mede a corrente numa resistência e a tensão do VBUS, e o firmware lê-o pelo I2C."""
+
+    p: Periferico
+    firmware: bool = False
+    alimentado: bool = False
+    shunt_v: float = 0.0  # entre IN+ e IN−
+    bus_v: float = 0.0
+    transicoes: int = 0
+    enviado: tuple = ()  # (alimentado, shunt, bus) que o QEMU tem
+    mostrado: tuple = (-1e9, False, 0.0, 0.0)  # (t, alimentado, shunt, bus) do último cartão
+    fora_de_escala: bool = False  # já se disse
+
+    def update(self, gpio: GpioState) -> bool:
+        return False
+
+    @property
+    def ativo(self) -> bool:
+        return not self.p.detalhes.get("avaria")
+
+    @property
+    def corrente(self) -> float | None:
+        r = self.p.detalhes.get("shunt_ohm")
+        return self.shunt_v / r if r else None
+
+    def medir(self, vs: float, shunt_v: float, bus_v: float) -> bool:
+        """As tensões nos pinos agora. True se o QEMU ainda não as tem (uma diferença de meio bit não conta)."""
+        self.alimentado = vs >= (monitores.VS_POR_V if self.alimentado else monitores.VS_MIN_V)
+        self.shunt_v, self.bus_v = shunt_v, bus_v
+        antes = self.enviado
+        if antes and antes[0] == self.alimentado and abs(antes[1] - shunt_v) < monitores.SHUNT_LSB_V / 2 and abs(antes[2] - bus_v) < monitores.BUS_LSB_V / 2:
+            return False
+        self.enviado = (self.alimentado, shunt_v, bus_v)
+        return True
+
+    def mostrar(self, t: float) -> bool:
+        """O cartão mudou o bastante para se mostrar outra vez (no máximo a cada 0,25 s)?"""
+        _, alimentado, shunt, bus = self.mostrado
+        mudou = alimentado != self.alimentado or abs(shunt - self.shunt_v) > max(1e-5, 0.02 * abs(shunt)) or abs(bus - self.bus_v) > max(0.01, 0.01 * abs(bus))
+        if not mudou or t - self.mostrado[0] < 0.25:
+            return False
+        self.mostrado = (t, self.alimentado, self.shunt_v, self.bus_v)
+        return True
+
+    def card(self) -> dict:
+        d, i = self.p.detalhes, self.corrente
+        avaria = d.get("avaria", "")
+        partes = [f"{self.shunt_v * 1000:.3f} mV no shunt", f"{self.bus_v:.2f} V"]
+        if i is not None:
+            partes.insert(0, f"{i:.3f} A" if abs(i) >= 1 else f"{i * 1000:.1f} mA")
+        texto = " · ".join(partes).replace(".", ",")
+        if avaria:
+            texto = "não responde"
+        elif not self.alimentado:
+            texto = "sem alimentação no VS"
+        elif not self.firmware:
+            texto += " (o firmware não o lê: este QEMU não tem o INA226)"
+        return {
+            "tipo": self.p.tipo, "ref": self.p.ref, "gpio": d.get("sda_gpio", -1), "local": self.p.local, "conector": "",
+            "detalhes": d, "aceso": self.firmware and self.alimentado, "transicoes": self.transicoes, "texto": texto, "avaria": avaria,
+            "firmware": self.firmware, "i2c": True, "shunt_v": round(self.shunt_v, 8), "bus_v": round(self.bus_v, 5),
+            "corrente_a": round(i, 6) if i is not None else None,
+        }
+
+
+@dataclass
 class CanModel:
     """Nó CAN externo: mensagens periódicas para o firmware e as que o firmware envia."""
 
@@ -783,6 +849,8 @@ def make_model(p: Periferico):
         return I2cModel(p)
     if p.tipo == "adc_isolado":
         return AdcIsoladoModel(p)
+    if p.tipo == "monitor_i2c":
+        return MonitorModel(p)
     if p.tipo == "can":
         return CanModel(p)
     if p.tipo == "pre_carga":
@@ -1068,6 +1136,9 @@ class Simulacao:
         self.runner.i2c_inicial = self._i2c()
         self._passo_tracao(0.0, aplicar=False)
         self.runner.amc_inicial = self._amc()
+        self._passo_monitores(aplicar=False)
+        self.runner.ina_inicial = {m.p.detalhes["indice"]: {"endereco": m.p.detalhes["endereco"], "ativo": m.alimentado,
+                                                            "shunt_v": m.shunt_v, "bus_v": m.bus_v} for m in self._monitores()}
         self.runner.can_inicial = self._can()
         for m in self.models:
             if isinstance(m, CanModel):
@@ -1243,6 +1314,8 @@ class Simulacao:
                     t_c = time.perf_counter()
                     self._passo_cosim(agora)
                     t_cosim = time.perf_counter() - t_c
+                if self._tempo_spice:
+                    self._passo_monitores()
             except Exception as e:  # noqa: BLE001 — o QEMU a fechar; um modelo não pode parar a simulação
                 if not r.running():
                     break
@@ -1316,6 +1389,63 @@ class Simulacao:
         if m is None:
             return {"ativo": False}
         return {"ativo": True, "drdy": int(m.p.detalhes.get("drdy", -1)), "ain_uv": m.ain_uv()}
+
+    def _monitores(self) -> list[MonitorModel]:
+        return [m for m in self.models if isinstance(m, MonitorModel) and m.ativo]
+
+    def _ponta_monitor(self, m: MonitorModel, papel: str) -> str:
+        """Um pino do INA226 como ponta do ngspice: a net no pad dele ("VLOAD@U3.9"), com a queda das pistas até lá."""
+        net, pad = m.p.detalhes.get(papel), m.p.detalhes.get("pad_" + papel)
+        return f"{net}@{pad}" if net and pad else ""
+
+    def _passo_monitores(self, aplicar: bool = True) -> None:
+        """Dá a cada INA226 da placa as tensões que ele mede."""
+        sol = None
+        for m in self._monitores():
+            v = self._tensoes_monitor_ngspice(m)
+            if v is None:
+                if sol is None and (sol := self._ultima_sol or self.solucao_dc()) is None:
+                    return
+                v = self._tensoes_monitor_dc(m, sol)
+            mudou = m.medir(*v)
+            if not aplicar:
+                continue
+            if mudou and self.runner.running() and getattr(self.runner, "ina", False):
+                self.runner.set_ina(m.p.detalhes["indice"], ativo=m.alimentado, shunt_v=m.shunt_v, bus_v=m.bus_v)
+            if not m.fora_de_escala and m.alimentado and abs(m.shunt_v) > monitores.SHUNT_MAX_V:
+                m.fora_de_escala = True
+                n = f"{abs(m.shunt_v) * 1000:.1f}".replace(".", ",")
+                self._emit("sistema", {"estado": "INA226", "aviso": True, "motivo":
+                                       f"{m.p.ref}: {n} mV entre o IN+ e o IN−, acima dos 81,92 mV que o INA226 mede; o firmware lê o máximo"})
+            if m.mostrar(self.tempo()):
+                self._emit("periferico", m.card())
+
+    def _tensoes_monitor_ngspice(self, m: MonitorModel) -> tuple[float, float, float] | None:
+        """(VS, IN+ − IN−, VBUS) à massa do INA226, no último ponto do ngspice."""
+        cs = self.cosim
+        if not self._tempo_spice or cs is None:
+            return None
+        v = {}
+        for papel in ("in_mais", "in_menos", "vbus", "vcc", "gnd"):
+            ponta = self._ponta_monitor(m, papel)
+            v[papel] = 0.0 if not ponta or cs.ns.no(ponta) == "0" else cs.ultimo.get(ponta)
+            if v[papel] is None:
+                return None
+        return v["vcc"] - v["gnd"], v["in_mais"] - v["in_menos"], v["vbus"] - v["gnd"]
+
+    def _tensoes_monitor_dc(self, m: MonitorModel, sol) -> tuple[float, float, float]:
+        """O mesmo pela solução DC. Um shunt em série na alimentação não tem lá queda (os dois lados são o mesmo
+        rail): a tensão nele é a corrente que o atravessa vezes a resistência."""
+        d = m.p.detalhes
+        v = {papel: sol.tensao(d[papel]) or 0.0 for papel in ("in_mais", "in_menos", "vbus", "vcc", "gnd")}
+        queda = v["in_mais"] - v["in_menos"]
+        em_serie = [ref for ref in d.get("shunts", ()) if ref in self.ambiente.dc.passa]
+        if em_serie:  # com vários em paralelo, a energia põe a corrente toda num deles
+            i = max(abs(sol.componentes.get(ref, {}).get("i_a") or 0.0) for ref in em_serie)
+            en = getattr(self.ambiente, "energia", None)
+            lig = next((x for x in en._ordem() if x.chave in em_serie), None) if en is not None else None
+            queda = i * d["shunt_ohm"] * (-1 if lig is not None and lig.entrada == d["shunt_menos"] else 1)
+        return v["vcc"] - v["gnd"], queda, v["vbus"] - v["gnd"]
 
     def _can(self) -> dict:
         m = next((m for m in self.models if isinstance(m, CanModel)), None)
@@ -1710,6 +1840,8 @@ class Simulacao:
             self._corrente_circuito(self._i_tempo or placa.consumo(sol) or {})
         else:  # a energia usa-a no próximo passo dela (nas placas com MCU, a cada 0,25 s)
             self._i_circuito = placa.consumo(sol)
+            if not self._tempo_spice:
+                self._passo_monitores()
 
     def _corrente_circuito(self, i_rails: dict[str, float]) -> None:
         """Placa sem MCU: a corrente que o circuito tira a cada rail (da solução DC, ou do
@@ -2206,6 +2338,8 @@ class Simulacao:
                         nets |= {c[k] for c in m.p.detalhes.get("canais", []) for k in ("net", "ref", "no") if c.get(k)}
             else:
                 nets = set(ns.saidas_ci)
+            for m in self._monitores():
+                nets |= {p for papel in ("in_mais", "in_menos", "vbus", "vcc", "gnd") if (p := self._ponta_monitor(m, papel))}
             for net in sorted(nets | self._cosim_quer):
                 if net in self._cosim_quer or ns.tem(net):
                     cs.sondar(net)
@@ -2541,6 +2675,8 @@ class Simulacao:
                 m.firmware = bool(getattr(self.runner, "i2c", False)) and m.ativo
             if isinstance(m, AdcIsoladoModel):
                 m.firmware = bool(getattr(self.runner, "amc", False))
+            if isinstance(m, MonitorModel):
+                m.firmware = bool(getattr(self.runner, "ina", False)) and m.ativo
             if isinstance(m, CanModel):
                 m.firmware = bool(getattr(self.runner, "can", False))
             if isinstance(m, InputModel):

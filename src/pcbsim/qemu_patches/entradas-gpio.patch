@@ -704,7 +704,7 @@ index c3cf32e..cd1fd06 100644
  
      object_initialize_child(obj, "dport", &s->dport, TYPE_ESP32_DPORT);
  
-@@ -765,8 +790,15 @@ static void esp32_machine_init_i2c(Esp32SocState *s)
+@@ -765,8 +790,16 @@ static void esp32_machine_init_i2c(Esp32SocState *s)
       */
      DeviceState *i2c_master = DEVICE(&s->i2c[0]);
      I2CBus* i2c_bus = I2C_BUS(qdev_get_child_bus(i2c_master, "i2c"));
@@ -719,10 +719,11 @@ index c3cf32e..cd1fd06 100644
 +    I2CSlave *sht = i2c_slave_new("pcbsim-sht3x", 0x44);
 +    object_property_add_child(OBJECT(s), "pcbsim-sensor", OBJECT(sht));
 +    i2c_slave_realize_and_unref(sht, i2c_bus, &error_fatal);
++    pcbsim_ina226_cria(OBJECT(s), i2c_bus);
  }
  
  static void esp32_machine_init_openeth(Esp32SocState *ss)
-@@ -806,6 +838,9 @@ static void esp32_machine_init_sd(Esp32SocState *ss)
+@@ -806,6 +839,9 @@ static void esp32_machine_init_sd(Esp32SocState *ss)
      }
  }
  
@@ -732,7 +733,7 @@ index c3cf32e..cd1fd06 100644
  static void esp32_machine_init(MachineState *machine)
  {
      BlockBackend* blk = NULL;
-@@ -847,6 +882,9 @@ static void esp32_machine_init(MachineState *machine)
+@@ -847,6 +883,9 @@ static void esp32_machine_init(MachineState *machine)
  
      esp32_machine_init_sd(ss);
  
@@ -839,7 +840,7 @@ index 5a60acf..96cd9b8 100644
      }
  
      /* SPI1 controller (SPI Flash) */
-@@ -889,6 +940,55 @@ static void esp32s3_machine_init(MachineState *machine)
+@@ -889,6 +940,56 @@ static void esp32s3_machine_init(MachineState *machine)
          sysbus_realize(SYS_BUS_DEVICE(&ss->gpio), &error_fatal);
          MemoryRegion *mr = sysbus_mmio_get_region(SYS_BUS_DEVICE(&ss->gpio), 0);
          memory_region_add_subregion_overlap(sys_mem, DR_REG_GPIO_BASE, mr, 0);
@@ -891,6 +892,7 @@ index 5a60acf..96cd9b8 100644
 +            I2CSlave *sht = i2c_slave_new("pcbsim-sht3x", 0x44);
 +            object_property_add_child(OBJECT(ss), "pcbsim-sensor", OBJECT(sht));
 +            i2c_slave_realize_and_unref(sht, bus, &error_fatal);
++            pcbsim_ina226_cria(OBJECT(ss), bus);
 +        }
      }
  
@@ -899,17 +901,18 @@ diff --git a/hw/xtensa/meson.build b/hw/xtensa/meson.build
 index c1deccb..0c7d6f3 100644
 --- a/hw/xtensa/meson.build
 +++ b/hw/xtensa/meson.build
-@@ -3,6 +3,9 @@ xtensa_ss.add(files(
+@@ -3,6 +3,10 @@ xtensa_ss.add(files(
    'mx_pic.c',
    'pic_cpu.c',
    'xtensa_memory.c',
 +  'pcbsim_relogio.c',
 +  'pcbsim_i2c.c',
++  'pcbsim_ina226.c',
 +  'pcbsim_ledc.c',
  ))
  xtensa_ss.add(when: 'CONFIG_XTENSA_SIM', if_true: files('sim.c'))
  xtensa_ss.add(when: 'CONFIG_XTENSA_VIRT', if_true: files('virt.c'))
-@@ -12,6 +15,10 @@ xtensa_ss.add(when: 'CONFIG_XTENSA_ESP32S3', if_true: files(
+@@ -12,6 +16,10 @@ xtensa_ss.add(when: 'CONFIG_XTENSA_ESP32S3', if_true: files(
    'esp32s3_clk.c',
    'esp32s3_intc.c',
    'esp32s3.c',
@@ -2014,6 +2017,371 @@ index 0000000..d74fb8b
 +}
 +
 +type_init(i2c_s3_register_types)
+diff --git a/hw/xtensa/pcbsim_ina226.c b/hw/xtensa/pcbsim_ina226.c
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/hw/xtensa/pcbsim_ina226.c
+@@ -0,0 +1,359 @@
++/*
++ * pcbsim: monitor de corrente e tensão INA226 (I2C).
++ *
++ * Registos e contas da datasheet da TI (SBOS547). O pcbsim põe por
++ * QMP a tensão que o circuito dá entre IN+ e IN- ("pcbsim-shunt-nv", em nV) e no pino
++ * VBUS ("pcbsim-bus-uv", em µV). Cada conversão dá a média dessas tensões no tempo que
++ * dura (AVG x os tempos de VSHCT e VBUSCT), como o conversor delta-sigma. A conversão da
++ * tensão do shunt e a do VBUS contam como simultâneas: o chip faz uma a seguir à outra.
++ *
++ * Só responde (ACK) com "pcbsim-ativo", que o pcbsim liga quando o VS tem tensão. Ao
++ * ligá-lo, os registos voltam aos valores de arranque. Um reset do ESP32 não lhes mexe.
++ * O pino ALERT não está ligado a nada: as funções de alerta veem-se no bit AFF.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include "qemu/osdep.h"
++#include <math.h>
++#include "hw/i2c/i2c.h"
++#include "qapi/error.h"
++#include "qapi/visitor.h"
++#include "qemu/module.h"
++#include "qemu/timer.h"
++#include "qom/object.h"
++
++#define TYPE_PCBSIM_INA226 "pcbsim-ina226"
++OBJECT_DECLARE_SIMPLE_TYPE(PcbsimIna226, PCBSIM_INA226)
++
++#define PCBSIM_INA226_N 4
++
++enum { R_CONFIG, R_SHUNT, R_BUS, R_POWER, R_CURRENT, R_CAL, R_MASK, R_LIMIT, R_FABRICANTE = 0xfe, R_DIE = 0xff };
++
++#define CONFIG_ARRANQUE 0x4127
++#define M_SOL  (1 << 15)
++#define M_SUL  (1 << 14)
++#define M_BOL  (1 << 13)
++#define M_BUL  (1 << 12)
++#define M_POL  (1 << 11)
++#define M_AFF  (1 << 4)
++#define M_CVRF (1 << 3)
++#define M_OVF  (1 << 2)
++#define M_LEN  (1 << 0)
++#define M_ESCREVE 0xfc03 /* os bits que o firmware escreve; AFF, CVRF e OVF são só de leitura */
++
++struct PcbsimIna226 {
++    I2CSlave parent_obj;
++    bool ativo;
++    int32_t shunt_nv, bus_uv;       /* as tensões agora */
++    double soma_shunt, soma_bus;    /* integral delas desde o início da conversão (nV·ns, µV·ns) */
++    int64_t t_soma, t_inicio;       /* ns do relógio virtual */
++    QEMUTimer *fim;                 /* fim da conversão em curso */
++    uint16_t config, cal, mask, limite;
++    uint16_t bus, potencia;
++    int16_t shunt, corrente;
++    uint8_t ptr, msb, lsb;
++    int nsend, nrecv;
++};
++
++static const int ct_us[8] = {140, 204, 332, 588, 1100, 2116, 4156, 8244};
++static const int medias[8] = {1, 4, 16, 64, 128, 256, 512, 1024};
++
++static bool mede_shunt(PcbsimIna226 *s)
++{
++    return s->config & 1;
++}
++
++static bool mede_bus(PcbsimIna226 *s)
++{
++    return s->config & 2;
++}
++
++static void ina_somar(PcbsimIna226 *s)
++{
++    int64_t agora = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++    s->soma_shunt += (double)s->shunt_nv * (agora - s->t_soma);
++    s->soma_bus += (double)s->bus_uv * (agora - s->t_soma);
++    s->t_soma = agora;
++}
++
++static void ina_comecar(PcbsimIna226 *s)
++{
++    int64_t us = 0;
++
++    timer_del(s->fim);
++    if (!s->ativo || !(s->config & 3)) {
++        return; /* sem alimentação ou em power-down */
++    }
++    us += mede_shunt(s) ? ct_us[(s->config >> 3) & 7] : 0;
++    us += mede_bus(s) ? ct_us[(s->config >> 6) & 7] : 0;
++    s->soma_shunt = s->soma_bus = 0;
++    s->t_inicio = s->t_soma = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++    timer_mod(s->fim, s->t_inicio + us * 1000 * medias[(s->config >> 9) & 7]);
++}
++
++static void ina_contas(PcbsimIna226 *s)
++{
++    int32_t i = (int32_t)s->shunt * s->cal / 2048;
++    int64_t p;
++    bool alerta = false;
++
++    s->mask &= ~M_OVF;
++    if (i > INT16_MAX || i < INT16_MIN) {
++        s->mask |= M_OVF;
++        i = i < 0 ? INT16_MIN : INT16_MAX;
++    }
++    s->corrente = i;
++    p = (int64_t)ABS(i) * s->bus / 20000;
++    if (p > UINT16_MAX) {
++        s->mask |= M_OVF;
++        p = UINT16_MAX;
++    }
++    s->potencia = p;
++
++    /* com várias funções ligadas, só conta a do bit mais alto */
++    if (s->mask & M_SOL) {
++        alerta = s->shunt > (int16_t)s->limite;
++    } else if (s->mask & M_SUL) {
++        alerta = s->shunt < (int16_t)s->limite;
++    } else if (s->mask & M_BOL) {
++        alerta = s->bus > s->limite;
++    } else if (s->mask & M_BUL) {
++        alerta = s->bus < s->limite;
++    } else if (s->mask & M_POL) {
++        alerta = s->potencia > s->limite;
++    }
++    if (alerta) {
++        s->mask |= M_AFF;
++    } else if (!(s->mask & M_LEN)) {
++        s->mask &= ~M_AFF;
++    }
++}
++
++static void ina_fim(void *opaque)
++{
++    PcbsimIna226 *s = opaque;
++    double dt;
++
++    ina_somar(s);
++    dt = MAX(s->t_soma - s->t_inicio, 1);
++    if (mede_shunt(s)) {
++        double v = round(s->soma_shunt / dt / 2500.0); /* 2,5 µV por bit */
++        s->shunt = v > INT16_MAX ? INT16_MAX : v < INT16_MIN ? INT16_MIN : v;
++    }
++    if (mede_bus(s)) {
++        double v = round(s->soma_bus / dt / 1250.0); /* 1,25 mV por bit; o bit 15 é sempre 0 */
++        s->bus = v > INT16_MAX ? INT16_MAX : v < 0 ? 0 : v;
++    }
++    ina_contas(s);
++    s->mask |= M_CVRF;
++    if (s->config & 4) {
++        ina_comecar(s); /* modo contínuo */
++    }
++}
++
++static void ina_arranque(PcbsimIna226 *s)
++{
++    s->config = CONFIG_ARRANQUE;
++    s->cal = s->mask = s->limite = 0;
++    s->bus = s->potencia = 0;
++    s->shunt = s->corrente = 0;
++    ina_comecar(s);
++}
++
++static uint16_t ina_ler(PcbsimIna226 *s)
++{
++    uint16_t v;
++
++    switch (s->ptr) {
++    case R_CONFIG: return s->config;
++    case R_SHUNT: return s->shunt;
++    case R_BUS: return s->bus;
++    case R_POWER: return s->potencia;
++    case R_CURRENT: return s->corrente;
++    case R_CAL: return s->cal;
++    case R_MASK:
++        v = s->mask;
++        s->mask &= ~M_CVRF;
++        if (s->mask & M_LEN) {
++            s->mask &= ~M_AFF; /* com LEN, o alerta fica até esta leitura */
++        }
++        return v;
++    case R_LIMIT: return s->limite;
++    case R_FABRICANTE: return 0x5449; /* "TI" */
++    case R_DIE: return 0x2260;
++    default: return 0;
++    }
++}
++
++static void ina_escrever(PcbsimIna226 *s, uint16_t v)
++{
++    switch (s->ptr) {
++    case R_CONFIG:
++        if (v & 0x8000) {
++            ina_arranque(s); /* RST */
++            break;
++        }
++        s->config = (v & 0x0fff) | 0x4000;
++        if (v & 3) {
++            s->mask &= ~M_CVRF;
++        }
++        ina_comecar(s); /* interrompe a conversão em curso; nos modos com disparo, faz uma */
++        break;
++    case R_CAL:
++        s->cal = v & 0x7fff;
++        break;
++    case R_MASK:
++        s->mask = (v & M_ESCREVE) | (s->mask & ~M_ESCREVE);
++        break;
++    case R_LIMIT:
++        s->limite = v;
++        break;
++    default:
++        break; /* só de leitura */
++    }
++}
++
++static int ina_event(I2CSlave *i2c, enum i2c_event ev)
++{
++    PcbsimIna226 *s = PCBSIM_INA226(i2c);
++
++    if (ev == I2C_START_SEND || ev == I2C_START_RECV || ev == I2C_START_SEND_ASYNC) {
++        if (!s->ativo) {
++            return -1; /* NACK: não está na placa, ou não tem alimentação */
++        }
++        s->nsend = s->nrecv = 0;
++    }
++    return 0;
++}
++
++static int ina_send(I2CSlave *i2c, uint8_t d)
++{
++    PcbsimIna226 *s = PCBSIM_INA226(i2c);
++
++    if (s->nsend == 0) {
++        s->ptr = d; /* o apontador fica para as leituras seguintes */
++    } else if (s->nsend == 1) {
++        s->msb = d;
++    } else if (s->nsend == 2) {
++        ina_escrever(s, s->msb << 8 | d);
++    }
++    s->nsend++;
++    return 0;
++}
++
++static uint8_t ina_recv(I2CSlave *i2c)
++{
++    PcbsimIna226 *s = PCBSIM_INA226(i2c);
++
++    if (s->nrecv++ % 2 == 0) {
++        uint16_t v = ina_ler(s); /* os dois bytes são da mesma leitura */
++        s->lsb = v & 0xff;
++        return v >> 8;
++    }
++    return s->lsb;
++}
++
++static void ina_get_endereco(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
++{
++    uint8_t a = I2C_SLAVE(obj)->address;
++    visit_type_uint8(v, name, &a, errp);
++}
++
++static void ina_set_endereco(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
++{
++    uint8_t a;
++
++    if (!visit_type_uint8(v, name, &a, errp)) {
++        return;
++    }
++    if (a > 0x7f) {
++        error_setg(errp, "endereço I2C inválido: 0x%x", a);
++        return;
++    }
++    I2C_SLAVE(obj)->address = a;
++}
++
++static bool ina_get_ativo(Object *obj, Error **errp)
++{
++    return PCBSIM_INA226(obj)->ativo;
++}
++
++static void ina_set_ativo(Object *obj, bool v, Error **errp)
++{
++    PcbsimIna226 *s = PCBSIM_INA226(obj);
++
++    if (v != s->ativo) {
++        s->ativo = v;
++        ina_arranque(s); /* sem alimentação, os registos perdem-se */
++    }
++}
++
++static void ina_get_tensao(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
++{
++    visit_type_int32(v, name, (int32_t *)opaque, errp);
++}
++
++static void ina_set_tensao(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
++{
++    int32_t x;
++
++    if (visit_type_int32(v, name, &x, errp)) {
++        ina_somar(PCBSIM_INA226(obj)); /* até agora contou a tensão anterior */
++        *(int32_t *)opaque = x;
++    }
++}
++
++static void ina_init(Object *obj)
++{
++    PcbsimIna226 *s = PCBSIM_INA226(obj);
++
++    s->fim = timer_new_ns(QEMU_CLOCK_VIRTUAL, ina_fim, s);
++    ina_arranque(s);
++    object_property_add_bool(obj, "pcbsim-ativo", ina_get_ativo, ina_set_ativo);
++    object_property_add(obj, "pcbsim-endereco", "uint8", ina_get_endereco, ina_set_endereco, NULL, NULL);
++    object_property_add(obj, "pcbsim-shunt-nv", "int32", ina_get_tensao, ina_set_tensao, NULL, &s->shunt_nv);
++    object_property_add(obj, "pcbsim-bus-uv", "int32", ina_get_tensao, ina_set_tensao, NULL, &s->bus_uv);
++}
++
++static void ina_finalize(Object *obj)
++{
++    timer_free(PCBSIM_INA226(obj)->fim);
++}
++
++static void ina_class_init(ObjectClass *klass, void *data)
++{
++    DeviceClass *dc = DEVICE_CLASS(klass);
++    I2CSlaveClass *k = I2C_SLAVE_CLASS(klass);
++
++    k->event = ina_event;
++    k->send = ina_send;
++    k->recv = ina_recv;
++    dc->desc = "pcbsim: monitor de corrente e tensão INA226 (I2C)";
++}
++
++/* Os INA226 que uma placa pode ter no I2C0, desligados até o pcbsim os ativar por QMP. */
++void pcbsim_ina226_cria(Object *soc, I2CBus *bus);
++void pcbsim_ina226_cria(Object *soc, I2CBus *bus)
++{
++    for (int i = 0; i < PCBSIM_INA226_N; i++) {
++        g_autofree char *nome = g_strdup_printf("pcbsim-ina226-%d", i);
++        I2CSlave *ina = i2c_slave_new(TYPE_PCBSIM_INA226, 0x40 + i);
++
++        object_property_add_child(soc, nome, OBJECT(ina));
++        i2c_slave_realize_and_unref(ina, bus, &error_fatal);
++    }
++}
++
++static const TypeInfo pcbsim_ina226_types[] = {
++    {
++        .name = TYPE_PCBSIM_INA226,
++        .parent = TYPE_I2C_SLAVE,
++        .instance_size = sizeof(PcbsimIna226),
++        .instance_init = ina_init,
++        .instance_finalize = ina_finalize,
++        .class_init = ina_class_init,
++    },
++};
++
++DEFINE_TYPES(pcbsim_ina226_types)
 diff --git a/hw/xtensa/pcbsim_ledc.c b/hw/xtensa/pcbsim_ledc.c
 new file mode 100644
 index 0000000..982f13b
@@ -3126,13 +3494,16 @@ index 39d8733..7bfd11f 100644
  
      /* IO_MUX state */
      uint32_t iomux_regs[ESP_GPIO_MAX_PINS];
-@@ -49,3 +81,6 @@ typedef struct Esp32GpioState {
+@@ -49,3 +81,9 @@ typedef struct Esp32GpioState {
  typedef struct Esp32GpioClass {
      SysBusDeviceClass parent_class;
  } Esp32GpioClass;
 +
 +/* pcbsim: nível de um pino comandado por um periférico (0/1), ou -1 para o largar */
 +void esp32_gpio_set_dev_level(Esp32GpioState *s, int pin, int level);
++
++/* pcbsim: hw/xtensa/pcbsim_ina226.c */
++void pcbsim_ina226_cria(Object *soc, I2CBus *bus);
 diff --git a/system/memory.c b/system/memory.c
 index 85f6834..5928892 100644
 --- a/system/memory.c

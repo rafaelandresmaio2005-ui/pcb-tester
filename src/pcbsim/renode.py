@@ -259,7 +259,7 @@ class RenodeRunner:
         self.t_virtual = 0.0
         self.em_reset = False
         self.niveis_iniciais: dict[int, int] = {}
-        self.adc_inicial = self.i2c_inicial = self.amc_inicial = self.can_inicial = None
+        self.adc_inicial = self.i2c_inicial = self.amc_inicial = self.can_inicial = self.ina_inicial = None
         self.proc: subprocess.Popen | None = None
         self.mon: Monitor | None = None
         self.stderr_tail: list[str] = []
@@ -480,7 +480,7 @@ class RenodeRunner:
     def set_i2c(self, *a, **k) -> bool:
         return False
 
-    set_amc = set_can = set_i2c
+    set_amc = set_can = set_ina = set_i2c
 
     def can_recebidas(self) -> list:
         return []

@@ -760,6 +760,8 @@ class QemuRunner:
         self.adc_inicial: dict[int, float] = {}  # GPIO -> tensão (V)
         self.i2c = False  # True se este QEMU tem o ecrã e o sensor I2C do pcbsim
         self.i2c_inicial: dict[str, dict] = {}  # "ecra"/"sensor" -> {ativo, endereco, temperatura_c, humidade}
+        self.ina = False  # True se este QEMU tem os INA226 do pcbsim (I2C0)
+        self.ina_inicial: dict[int, dict] = {}  # índice -> {ativo, endereco, shunt_v, bus_v}
         # ESP32-S3: ADC isolado no GP-SPI2 e nó CAN do pcbsim (patch do QEMU)
         self.amc = False
         self.amc_inicial: dict = {}  # {"ativo", "drdy", "ain_uv": [ch0, ch1, ch2]}
@@ -842,6 +844,9 @@ class QemuRunner:
             self.i2c = len(self._i2c_paths) == 2
             for tipo, cfg in self.i2c_inicial.items():
                 self.set_i2c(tipo, **cfg)
+            self.ina = bool(self._gpio_path) and self._qom_existe(self._ina_path(0))
+            for i, cfg in self.ina_inicial.items():
+                self.set_ina(i, **cfg)
             if self.familia == "esp32s3":
                 self.amc = self._qmp.has_property("/machine/soc/pcbsim-amc", "pcbsim-ativo") if self._qom_existe("/machine/soc/pcbsim-amc") else False
                 self.can = self._qmp.has_property("/machine/soc/pcbsim-can", "pcbsim-ativo") if self._qom_existe("/machine/soc/pcbsim-can") else False
@@ -935,6 +940,21 @@ class QemuRunner:
             self._qmp.cmd("qom-set", path=caminho, property="pcbsim-temperatura", value=round(temperatura_c * 1000))
         if humidade is not None:
             self._qmp.cmd("qom-set", path=caminho, property="pcbsim-humidade", value=round(humidade * 1000))
+        return True
+
+    def _ina_path(self, i: int) -> str:
+        return f"{self._gpio_path.rsplit('/', 1)[0]}/pcbsim-ina226-{i}"
+
+    def set_ina(self, i: int, ativo: bool | None = None, endereco: int | None = None,
+                shunt_v: float | None = None, bus_v: float | None = None) -> bool:
+        """INA226 n.º `i` no I2C0: com alimentação, endereço, e as tensões entre IN+ e IN− e no VBUS (V)."""
+        if not self.ina or self._qmp is None:
+            return False
+        limita = lambda x: max(-2**31, min(2**31 - 1, round(x)))  # noqa: E731
+        for prop, v in (("endereco", endereco), ("shunt-nv", None if shunt_v is None else limita(shunt_v * 1e9)),
+                        ("bus-uv", None if bus_v is None else limita(bus_v * 1e6)), ("ativo", ativo)):  # o ativo no fim: já com as tensões
+            if v is not None:
+                self._qmp.cmd("qom-set", path=self._ina_path(i), property=f"pcbsim-{prop}", value=v)
         return True
 
     def _qom_existe(self, caminho: str) -> bool:

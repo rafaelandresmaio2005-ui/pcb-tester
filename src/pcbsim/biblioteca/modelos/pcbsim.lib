@@ -228,3 +228,13 @@ Rd dcdc_out dcdc_hgnd 100k
 Rh hldo_out hgnd 100k
 Bi dvdd dgnd I={i_dvdd}*V(on)
 .ends pcbsim_amc131m03
+
+* --- Monitor de corrente e tensão INA226 ------------------------------------------------------
+* Só a parte elétrica: o consumo e a entrada VBUS. As tensões entre IN+ e IN- e no VBUS passam para
+* o modelo do QEMU (pcbsim_ina226.c). As entradas têm uma fuga alta, para existirem no circuito.
+.subckt pcbsim_ina226 vs gnd vbus inp inn params: r_vbus=830k i_q=330e-6
+Rbus vbus gnd {r_vbus}
+Rinp inp gnd 1e9
+Rinn inn gnd 1e9
+Biq vs gnd I={i_q}*0.5*(1+tanh(5*(V(vs,gnd)-2)))
+.ends pcbsim_ina226

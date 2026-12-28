@@ -108,6 +108,20 @@ reconhecer.valor = ["AMC131M03"]
 pinos = { dcdc_out = ["DCDC_OUT"], dcdc_hgnd = ["DCDC_HGND"], hldo_out = ["HLDO_OUT"], hgnd = ["HGND"], ain0p = ["AIN0P"], ain0n = ["AIN0N"], ain1p = ["AIN1P"], ain12n = ["AIN12N"], ain2p = ["AIN2P/GPO", "AIN2P"], dvdd = ["DVDD"], dgnd = ["DGND"] }
 spice = { ficheiro = "modelos/pcbsim.lib", modelo = "pcbsim_amc131m03", pinos = ["dcdc_out", "dcdc_hgnd", "hldo_out", "hgnd", "ain0p", "ain0n", "ain1p", "ain12n", "ain2p", "dvdd", "dgnd"] }
 
+# TI SBOS547: pinos do encapsulamento DGS (VSSOP-10); VS 2,7 a 5,5 V, máximo absoluto 6 V; 330 µA típ.; entrada
+# VBUS de 830 kΩ. As entradas IN+ e IN− (0,1 nA) não contam. Quem o lê é o monitores.py.
+[[peca]]
+id = "INA226"
+tipo = "ci"
+descricao = "Monitor de corrente e tensão I2C (TI INA226): os registos e as conversões correm no QEMU, com as tensões do circuito"
+prioridade = 100
+reconhecer.valor = ["INA226"]
+reconhecer.lib = ["INA226"]
+datasheet = "https://www.ti.com/lit/ds/symlink/ina226.pdf"
+pinos = { a1 = ["#1"], a0 = ["#2"], alerta = ["#3"], sda = ["#4"], scl = ["#5"], vcc = ["#6"], gnd = ["#7"], vbus = ["#8"], in_menos = ["#9"], in_mais = ["#10"] }
+eletrico = { v_max_alim_v = 6.0 }
+spice = { ficheiro = "modelos/pcbsim.lib", modelo = "pcbsim_ina226", pinos = ["vcc", "gnd", "vbus", "in_mais", "in_menos"] }
+
 [[peca]]
 id = "AMC131M02"
 tipo = "ci"

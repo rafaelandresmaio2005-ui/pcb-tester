@@ -82,6 +82,10 @@ def _print_ambiente(nl, amb, ver=None) -> None:
             d = p.detalhes
             chs = ", ".join(f"CH{c['canal']} = {c['net'].lstrip('/')} ({'/'.join(c['conectores']) or 'sem conector'}) ÷{1 / c['ganho']:.1f}" for c in d["canais"] if c["ganho"] > 0)
             print(f"  Periférico: {d['nome']}, /DRDY no {ng(d['drdy'])}: {chs} ({onde})")
+        elif p.tipo == "monitor_i2c":
+            from . import monitores
+
+            print(f"  Periférico: {monitores.resumo(p)} ({onde})")
         elif p.tipo == "can":
             print(f"  Periférico: {p.ref} nó CAN, envia {', '.join(p.detalhes.get('periodicos', [])) or 'nada'} ({onde})")
         elif p.tipo == "pre_carga":
@@ -311,9 +315,12 @@ def _montar(amb, usada, bib, sch: Path, pcb: Path | None, usar_cobre: bool, cfg)
     amb.avisos += [board.Aviso("aviso", x, [], "config") for x in getattr(cfg, "leitura", None) or []]
     amb.avisos += [board.Aviso("aviso", f"Fichas de peças ignoradas: {x}", [], "config") for x in bib.erros]
     amb.pecas, amb.nao_reconhecidas = bib.relatorio(usada)
-    from . import precarga
+    from . import monitores, precarga
 
     amb.perifericos += [p for p in precarga.adc_isolados(usada, amb.mcu, bib) if p.ref not in {q.ref for q in amb.perifericos}]
+    medem, avisos_medem = monitores.monitores(usada, amb.mcu, bib)
+    amb.perifericos += medem
+    amb.avisos += avisos_medem
     if amb.nao_reconhecidas:
         lista = ", ".join(f"{r} ({usada.components[r].value})" if usada.components[r].value else r for r in amb.nao_reconhecidas)
         amb.avisos.append(
@@ -351,6 +358,7 @@ def _montar(amb, usada, bib, sch: Path, pcb: Path | None, usar_cobre: bool, cfg)
 
     amb.energia = energia.construir(usada, bib, amb, res)
     amb.dc = dc.construir(usada, bib, amb, res.rails)
+    amb.avisos += monitores.avisos_tensoes(medem, res.rails)
     projeto_sim.niveis_altos(usada, amb)
     eletrico.apply(amb, usada, bib, res)
     if not amb.dc.resolver({}).convergiu:
@@ -794,8 +802,8 @@ def cmd_mcp(args) -> int:
 
 def passo_automatico_ms(amb) -> float:
     """Passo do relógio do pcbsim: 1 ms quando há modelos com tempos curtos (relés do
-    sistema de tração, timeouts do CAN), senão 5 ms (botões, LEDs, energia)."""
-    rapidos = {"pre_carga", "adc_isolado", "can"}
+    sistema de tração, timeouts do CAN, conversões do INA226), senão 5 ms (botões, LEDs, energia)."""
+    rapidos = {"pre_carga", "adc_isolado", "can", "monitor_i2c"}
     return 1.0 if any(p.tipo in rapidos for p in amb.perifericos) else 5.0
 
 

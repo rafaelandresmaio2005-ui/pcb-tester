@@ -50,6 +50,7 @@ simulation runs without it.
 | PWM (LEDC: `ledcWrite`, `analogWrite`) | yes¹ | yes¹ |
 | ADC (`analogRead`, RTC mode) | yes¹ | yes¹, with eFuse calibration |
 | I2C: SSD1306 display and SHT3x sensor | yes¹ | yes¹ (I2C0) |
+| I2C: on-board INA226 current monitor | yes¹ (I2C0) | yes¹ (I2C0) |
 | SPI: isolated AMC131M03 ADC on GP-SPI2 | no | yes¹ |
 | CAN (TWAI) with one pcbsim node | no | yes¹ |
 | `Serial` over USB-Serial-JTAG (USB CDC on boot) | not applicable | yes¹ |
