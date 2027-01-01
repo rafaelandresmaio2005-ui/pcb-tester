@@ -34,6 +34,7 @@ from . import projeto_sim
 FORMATO = "pcbsim-espaco"
 VERSAO = 1
 TEMAS = ("escuro", "claro")
+IDIOMAS = ("pt", "en")
 
 
 class ErroEspaco(Exception):
@@ -287,6 +288,11 @@ class Espaco:
         if tema not in TEMAS:
             raise ErroEspaco(f"tema desconhecido: {tema!r}")
         self.preferencias["tema"] = tema
+
+    def definir_idioma(self, idioma: str) -> None:
+        if idioma not in IDIOMAS:
+            raise ErroEspaco(f"idioma desconhecido: {idioma!r}")
+        self.preferencias["idioma"] = idioma
 
 
 def _dentro(p: Path, pasta: Path) -> bool:

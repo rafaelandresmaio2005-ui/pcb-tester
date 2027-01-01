@@ -11,6 +11,11 @@
 	<key>CFBundleShortVersionString</key><string>@VERSAO@</string>
 	<key>CFBundleVersion</key><string>@VERSAO@</string>
 	<key>CFBundleDevelopmentRegion</key><string>pt-PT</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>pt-PT</string>
+		<string>en</string>
+	</array>
 	<key>LSMinimumSystemVersion</key><string>12.0</string>
 	<key>LSArchitecturePriority</key><array><string>arm64</string></array>
 	<key>NSHighResolutionCapable</key><true/>

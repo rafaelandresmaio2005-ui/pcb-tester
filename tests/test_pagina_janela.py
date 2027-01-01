@@ -20,7 +20,7 @@ def test_ids_do_app_js_existem_no_app_html():
 def test_instrumentos_usam_o_mesmo_painel():
     html = (UI / "app.html").read_text(encoding="utf-8")
     for i in ("multimetro", "osc"):
-        m = re.search(rf'<\w+ class="Instrumento" id="{i}" hidden>\s*<div class="TituloInst"><b>[^<]+</b><button class="fechar"', html)
+        m = re.search(rf'<\w+ class="Instrumento" id="{i}" hidden>\s*<div class="TituloInst"><b[^>]*>[^<]+</b><button class="fechar"', html)
         assert m, f"#{i} sem o título e o botão de fechar comuns (.Instrumento)"
 
 

@@ -15,7 +15,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import estaticos, modelos3d, testar_placa
+from . import estaticos, modelos3d, testar_placa, traducao
 from .sim import Evento, Simulacao
 
 STATIC = {  # mais os de estaticos.COMUNS e os de ui/orca/
@@ -79,9 +79,10 @@ def serve(sim, host: str = "127.0.0.1", port: int = 0, editor=None) -> Threading
     enviados = [0]  # eventos já enviados: a janela sabe quais já estão no /estado que leu
 
     def broadcast(ev: Evento) -> None:
+        dados = traducao.evento(ev.tipo, ev.dados)
         with lock:
             enviados[0] += 1
-            msg = json.dumps({"n": enviados[0], "t": ev.t, "tipo": ev.tipo, "dados": ev.dados}, ensure_ascii=False)
+            msg = json.dumps({"n": enviados[0], "t": ev.t, "tipo": ev.tipo, "dados": dados}, ensure_ascii=False)
             for q in clients:
                 q.put(msg)
 
@@ -147,7 +148,7 @@ def serve(sim, host: str = "127.0.0.1", port: int = 0, editor=None) -> Threading
                     self._json(200, ctx.editor.estado())
             elif path == "/estado":
                 n = enviados[0]  # antes de ler o estado: um evento a mais não faz mal, um a menos perdia-se
-                body = json.dumps({**ctx.estado(), "n": n}, ensure_ascii=False).encode()
+                body = json.dumps({**traducao.estado_app(ctx.estado()), "n": n}, ensure_ascii=False).encode()
                 self._send(200, body, "application/json; charset=utf-8")
             elif path == "/tempo":  # leve: a janela pede-o a cada segundo, que com a placa quieta não há eventos
                 sim = ctx.atual()
@@ -185,7 +186,8 @@ def serve(sim, host: str = "127.0.0.1", port: int = 0, editor=None) -> Threading
         def _assistente(self, metodo: str, path: str, body: dict) -> None:
             from . import assistente
 
-            self._json(*assistente.pedido_http(getattr(ctx, "assistente", None), metodo, path, body, self.headers.get("Host") or ""))
+            code, res = assistente.pedido_http(getattr(ctx, "assistente", None), metodo, path, body, self.headers.get("Host") or "")
+            self._json(code, traducao.assistente(res))
 
         def do_POST(self):
             path = self.path.split("?", 1)[0]
@@ -200,7 +202,7 @@ def serve(sim, host: str = "127.0.0.1", port: int = 0, editor=None) -> Threading
                 if not isinstance(body, dict):
                     raise ValueError("o corpo tem de ser um objeto JSON")
             except (ValueError, json.JSONDecodeError):
-                self._json(400, {"erro": "pedido inválido"})
+                self._json(400, {"erro": traducao.texto_erro("pedido inválido")})
                 return
             if path.startswith("/assistente/"):
                 self._assistente("POST", path, body)
@@ -212,9 +214,22 @@ def serve(sim, host: str = "127.0.0.1", port: int = 0, editor=None) -> Threading
                     esp.definir_tema(str(body.get("tema") or ""))
                     esp.guardar()
                 except espaco.ErroEspaco as e:
-                    self._json(400, {"erro": str(e)})
+                    self._json(400, {"erro": traducao.texto_erro(str(e))})
                     return
                 self._json(200, {"ok": True})
+            elif path == "/idioma":
+                from . import espaco
+
+                try:
+                    lang = str(body.get("idioma") or "")
+                    esp = espaco.Espaco.carregar()
+                    esp.definir_idioma(lang)
+                    esp.guardar()
+                    traducao.aplicar_idioma_sistema(lang)
+                except espaco.ErroEspaco as e:
+                    self._json(400, {"erro": traducao.texto_erro(str(e))})
+                    return
+                self._json(200, {"ok": True, "idioma": lang, "textos": estaticos.textos_idioma(lang)})
             elif path == "/entrada":
                 v = body.get("valor")
                 if isinstance(v, dict):  # sensor: {"temperatura_c": .., "humidade": ..}
@@ -234,7 +249,7 @@ def serve(sim, host: str = "127.0.0.1", port: int = 0, editor=None) -> Threading
                 atual = ctx.atual()
                 placa = getattr(getattr(atual, "ambiente", None), "dc", None)
                 if placa is None:
-                    self._json(404, {"erro": "sem placa para medir"})
+                    self._json(404, {"erro": traducao.texto_erro("sem placa para medir")})
                     return
                 modo = str(body.get("modo") or "v")
                 try:
@@ -243,56 +258,56 @@ def serve(sim, host: str = "127.0.0.1", port: int = 0, editor=None) -> Threading
                                          str(body.get("ref") or ""), atual.fechados(), getattr(atual, "tensao_no_ngspice", None),
                                          getattr(getattr(atual.ambiente, "quedas", None), "redes", None))
                 except multimetro.ErroMedida as e:
-                    self._json(400, {"erro": str(e)})
+                    self._json(400, {"erro": traducao.texto_erro(str(e))})
                     return
-                self._json(200, m.para_dict())
+                self._json(200, traducao.medida(m.para_dict()))
             elif path == "/osciloscopio/ponta":
                 from . import osciloscopio
 
                 try:
                     self._json(200, osciloscopio.ponta(ctx.atual(), str(body.get("ponta") or "")))
                 except osciloscopio.ErroPonta as e:
-                    self._json(400, {"erro": str(e)})
+                    self._json(400, {"erro": traducao.texto_erro(str(e))})
             elif path == "/osciloscopio":
                 from . import osciloscopio
 
                 atual = ctx.atual()
                 osc = getattr(atual, "osc", None)
                 if osc is None:
-                    self._json(404, {"erro": "sem simulação"})
+                    self._json(404, {"erro": traducao.texto_erro("sem simulação")})
                     return
-                self._json(200, osciloscopio.pedido(atual, body))
+                self._json(200, traducao.osciloscopio(osciloscopio.pedido(atual, body)))
             elif path == "/cobre":
                 atual = ctx.atual()
                 r = atual.cobre(bool(body.get("tudo"))) if getattr(atual, "ambiente", None) is not None else None
-                self._json(200 if r is not None else 404, r if r is not None else {"erro": "sem o cobre da placa"})
+                self._json(200 if r is not None else 404, r if r is not None else {"erro": traducao.texto_erro("sem o cobre da placa")})
             elif path == "/firmware":
                 from . import estado_firmware
 
                 atual, erro = ctx.atual(), ""
                 if getattr(atual, "ambiente", None) is None:
-                    self._json(404, {"erro": "sem placa"})
+                    self._json(404, {"erro": traducao.texto_erro("sem placa")})
                     return
                 if body.get("reiniciar"):
                     erro = atual.reiniciar()
                 elif isinstance(body.get("linha"), str) and len(body["linha"]) <= 500:
                     erro = atual.escrever_serie(body["linha"])
                 if erro:
-                    self._json(409, {"erro": erro})
+                    self._json(409, {"erro": traducao.texto_erro(erro)})
                     return
                 r = estado_firmware.calcular(atual, getattr(getattr(ctx, "projeto", None), "fw", None), _imagem(getattr(ctx, "projeto", None)))
-                self._json(200 if r is not None else 404, r if r is not None else {"erro": "sem placa"})
+                self._json(200 if r is not None else 404, traducao.estado_firmware(r) if r is not None else {"erro": traducao.texto_erro("sem placa")})
             elif path == "/energia":
                 atual = ctx.atual()
                 r = atual.fluxo(bool(body.get("tudo"))) if getattr(atual, "ambiente", None) is not None else None
-                self._json(200 if r is not None else 404, r if r is not None else {"erro": "sem placa"})
+                self._json(200 if r is not None else 404, traducao.energia(r) if r is not None else {"erro": traducao.texto_erro("sem placa")})
             elif path == "/termica":
                 from . import termica
 
                 atual = ctx.atual()
                 amb = getattr(atual, "ambiente", None)
                 if amb is None or getattr(amb, "termica", None) is None:
-                    self._json(404, {"erro": "sem placa"})
+                    self._json(404, {"erro": traducao.texto_erro("sem placa")})
                     return
                 ta = body.get("ambiente_c")
                 ta = float(ta) if isinstance(ta, (int, float)) and not isinstance(ta, bool) and -60 <= ta <= 200 else None
@@ -305,9 +320,11 @@ def serve(sim, host: str = "127.0.0.1", port: int = 0, editor=None) -> Threading
                 self._json(200, r)
             elif path == "/testar":
                 r = testes.pedido(ctx, body)
-                self._json(404 if set(r) == {"erro"} else 200, r)
+                self._json(404 if set(r) == {"erro"} else 200, traducao.resultado_testes(r))
             elif path == "/fase" and ctx.fases:
                 r = ctx.mudar_fase(str(body.get("fase") or ""))
+                if r.get("erro"):
+                    r = {**r, "erro": traducao.texto_erro(r["erro"])}
                 self._json(400 if r.get("erro") else 200, r)
             elif path == "/config" and ctx.editor is not None:
                 from .projeto_sim import ErroPcbSim
@@ -315,19 +332,26 @@ def serve(sim, host: str = "127.0.0.1", port: int = 0, editor=None) -> Threading
                 editor = ctx.editor
                 externos = body.get("externos") or []
                 if not isinstance(externos, list) or not all(isinstance(e, dict) for e in externos):
-                    self._json(400, {"erro": "externos tem de ser uma lista de periféricos"})
+                    self._json(400, {"erro": traducao.texto_erro("externos tem de ser uma lista de periféricos")})
                     return
                 try:
                     visto = body.get("versao")
                     amb = editor.aplicar(externos, body.get("caminho") or None, bool(body.get("guardar", True)), visto if isinstance(visto, str) else None)
                 except ErroPcbSim as e:
-                    self._json(400, {"erro": str(e)})
+                    self._json(400, {"erro": traducao.texto_erro(str(e))})
                     return
                 except Exception as e:  # noqa: BLE001 — mostrar na janela em vez de falhar calado
                     self._json(500, {"erro": f"{type(e).__name__}: {e}"})
                     return
                 ctx.reconfigurar(amb)
-                self._json(200, {"ok": True, **editor.estado(), "avisos": [a.__dict__ for a in amb.avisos]})
+                self._json(
+                    200,
+                    {
+                        "ok": True,
+                        **editor.estado(),
+                        "avisos": [{**a.__dict__, "mensagem": traducao.texto_mensagem(a.mensagem)} if traducao._en() else a.__dict__ for a in amb.avisos],
+                    },
+                )
             else:
                 self._send(404, b"nao encontrado", "text/plain")
 

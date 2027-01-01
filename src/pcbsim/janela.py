@@ -402,8 +402,10 @@ class Aplicacao:
                             print(f"Mudou no disco: {', '.join(p.mudou())}. A ler outra vez...")
                             self._reler(p)
                 except Exception as e:  # noqa: BLE001 — a janela diz porquê e fica com o que tinha
+                    from . import traducao
+
                     print(f"Erro: {inicio._mensagem(e)}", file=sys.stderr)
-                    self._emitir("placa", {"vista": False, "erro": f"mudou no disco, mas não deu para ler: {inicio._mensagem(e)}"})
+                    self._emitir("placa", {"vista": False, "erro": traducao.texto_erro(f"mudou no disco, mas não deu para ler: {inicio._mensagem(e)}")})
 
     def _projeto_atual(self, g: int) -> Projeto:
         """O projeto como está agora no disco: a simulação nunca corre com uma placa antiga."""
@@ -592,13 +594,15 @@ class Api(inicio.Api):
 
         p = self._app.projeto
         pasta = p.cfg.pasta if p is not None else (espaco.raiz() if espaco.raiz().exists() else Path.home())
-        r = self._win.create_file_dialog(webview.OPEN_DIALOG, directory=str(pasta), file_types=("Projeto NeoSim (*.pcb_sim)", "Todos os ficheiros (*.*)"))
+        from . import traducao
+
+        r = self._win.create_file_dialog(webview.OPEN_DIALOG, directory=str(pasta), file_types=traducao.filtros_dialogo(("Projeto NeoSim (*.pcb_sim)", "Todos os ficheiros (*.*)")))
         if not r:
             return {}
         try:
             return {"ir": self._app.abrir(r if isinstance(r, str) else r[0])}
         except Exception as e:  # noqa: BLE001 — mostrar na janela
-            return {"erro": inicio._mensagem(e)}
+            return {"erro": traducao.texto_erro(inicio._mensagem(e))}
 
     def guardar_como(self) -> str:
         import webview
@@ -607,8 +611,10 @@ class Api(inicio.Api):
         if p is None:
             return ""
         cfg = p.editor.cfg
+        from . import traducao
+
         r = self._win.create_file_dialog(
-            webview.SAVE_DIALOG, directory=str(cfg.pasta), save_filename=f"{cfg.nome or 'projeto'}.pcb_sim", file_types=("Projeto NeoSim (*.pcb_sim)",)
+            webview.SAVE_DIALOG, directory=str(cfg.pasta), save_filename=f"{cfg.nome or 'projeto'}.pcb_sim", file_types=traducao.filtros_dialogo(("Projeto NeoSim (*.pcb_sim)",))
         )
         if not r:
             return ""
@@ -620,10 +626,14 @@ class Api(inicio.Api):
 
         p = self._app.projeto
         if p is None:
-            return {"erro": "não há nenhum projeto aberto"}
+            from . import traducao
+
+            return {"erro": traducao.texto_erro("não há nenhum projeto aberto")}
         atual = p.cfg.flash_path if p.cfg.flash else None
         pasta = atual.parent if atual is not None and atual.parent.is_dir() else p.fw if p.fw is not None and Path(p.fw).is_dir() else p.cfg.pasta
-        r = self._win.create_file_dialog(webview.OPEN_DIALOG, directory=str(pasta), file_types=("Firmware (*.hex;*.elf;*.bin)", "Todos os ficheiros (*.*)"))
+        from . import traducao
+
+        r = self._win.create_file_dialog(webview.OPEN_DIALOG, directory=str(pasta), file_types=traducao.filtros_dialogo(("Firmware (*.hex;*.elf;*.bin)", "Todos os ficheiros (*.*)")))
         if not r:
             return {}
         return self._usar_firmware(r if isinstance(r, str) else r[0])
@@ -636,7 +646,9 @@ class Api(inicio.Api):
         try:
             return self._app.usar_firmware(ficheiro)
         except Exception as e:  # noqa: BLE001 — mostrar na janela
-            return {"erro": inicio._mensagem(e)}
+            from . import traducao
+
+            return {"erro": traducao.texto_erro(inicio._mensagem(e))}
 
     def importar_modelo3d(self, ref: str) -> dict:
         """Escolhe um modelo STEP ou VRML para o componente `ref` e guarda-o na biblioteca
@@ -650,8 +662,12 @@ class Api(inicio.Api):
         placa = (p.placa if p is not None else None) or {}
         fp = next((c for c in placa.get("componentes", []) if c.get("ref") == ref), None)
         if fp is None:
-            return {"erro": f"não há {ref} na placa"}
-        r = self._win.create_file_dialog(webview.OPEN_DIALOG, file_types=("Modelos 3D (*.step;*.stp;*.wrl)", "Todos os ficheiros (*.*)"))
+            from . import traducao
+
+            return {"erro": traducao.texto_erro(f"não há {ref} na placa")}
+        from . import traducao
+
+        r = self._win.create_file_dialog(webview.OPEN_DIALOG, file_types=traducao.filtros_dialogo(("Modelos 3D (*.step;*.stp;*.wrl)", "Todos os ficheiros (*.*)")))
         if not r:
             return {}
         origem = r if isinstance(r, str) else r[0]
@@ -662,9 +678,9 @@ class Api(inicio.Api):
             elif cfg.caminho and cfg.caminho.exists():
                 a = modelos3d.importar(origem, ref=ref, pasta_projeto=cfg.pasta, substituir=True)
             else:
-                return {"erro": f"o {ref} não tem footprint: guarda primeiro o projeto (.pcb_sim) para associar o modelo à referência"}
+                return {"erro": traducao.texto_erro(f"o {ref} não tem footprint: guarda primeiro o projeto (.pcb_sim) para associar o modelo à referência")}
         except modelos3d.ErroModelo as e:
-            return {"erro": str(e)}
+            return {"erro": traducao.texto_erro(str(e))}
         p.gravado("modelos3d.toml")
         mudaram = cli._modelos_associados(placa, cfg, p.nl, p.sch, mostrar=False)
         print(f"Modelo 3D importado: {a.descrever()}")
@@ -682,17 +698,23 @@ class Api(inicio.Api):
         p = self._app.projeto
         placa = p.placa if p is not None else None
         if not placa:
-            return {"erro": f"não há {ref} na placa"}
+            from . import traducao
+
+            return {"erro": traducao.texto_erro(f"não há {ref} na placa")}
         try:
             mm = cli._numero(str(altura), "altura")
         except modelos3d.ErroModelo:
-            return {"erro": "Escreve a altura em mm, só o número (ex.: 12,5)."}
+            from . import traducao
+
+            return {"erro": traducao.texto_erro("Escreve a altura em mm, só o número (ex.: 12,5).")}
         cfg = p.editor.cfg
         try:
             pasta = criar_modelos3d.pasta_do_projeto(cfg, p.sch, Path(placa["fonte"]))
             r = criar_modelos3d.confirmar(placa, pasta, modelos3d.mpns(p.nl, p.sch.parent), ref, {"altura_mm": mm}, "confirmada na janela")
         except (modelos3d.ErroModelo, OSError) as e:
-            return {"erro": str(e).replace("altura_mm", "a altura")}
+            from . import traducao
+
+            return {"erro": traducao.texto_erro(str(e).replace("altura_mm", "a altura"))}
         p.gravado("modelos3d.toml")
         return {"componentes": {c["ref"]: {k: c[k] for k in ("modelos", "altura", "altura_estado")} for c in placa["componentes"] if c["ref"] in r["refs"]}}
 
@@ -751,7 +773,9 @@ def main(abrir=None, *, simular: bool = False, opcoes: Opcoes | None = None, fla
                     raise
                 traceback.print_exc()
                 abrir = None
-                url = app.url_inicio + "?erro=" + quote(f"Não deu para abrir o projeto: {inicio._mensagem(e)}")
+                from . import traducao
+
+                url = app.url_inicio + "?erro=" + quote(traducao.texto_erro(f"Não deu para abrir o projeto: {inicio._mensagem(e)}"))
             if abrir is not None and simular:
                 try:
                     app.simular()

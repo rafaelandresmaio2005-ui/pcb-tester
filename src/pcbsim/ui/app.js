@@ -12,6 +12,15 @@ import * as testes from "/testes.js";
 // Valores e textos que chegam do servidor com « · » no meio: em colunas, ou numa frase com vírgulas.
 const emColunas = (t) => `<div class="Vals">${String(t ?? "").split(" · ").filter(Boolean).map((p) => `<span>${esc(p)}</span>`).join("")}</div>`;
 const emFrase = (...p) => p.filter(Boolean).join(", ");
+const t = (k, ...a) => (window.PcbsimI18n ? window.PcbsimI18n.t(k, ...a) : k);
+const fmtNum = (x, c = 2) => (window.PcbsimI18n ? window.PcbsimI18n.num(x, c) : Number(x).toFixed(c).replace(".", ","));
+if (window.PcbsimI18n) {
+  window.PcbsimI18n.traduzirPagina();
+  window.PcbsimI18n.ligarSeletor(document.getElementById("BotaoIdioma"), () => {
+    guardarVista();
+    location.reload();
+  });
+}
 
 const $ = (id) => document.getElementById(id);
 const LED_COLORS = {
@@ -603,7 +612,7 @@ async function loadModels(pcb) {
   const ids = [...new Set(work.map(([, m]) => m.id))];
   let feitos = 0, ok = 0;
   const info = $("modelos");
-  const mostra = () => (info.textContent = `Modelos 3D: ${feitos}/${ids.length}`);
+  const mostra = () => (info.textContent = t("models3d_progress", feitos, ids.length));
   mostra();
   // Primeiro os modelos mais usados (resistências, condensadores...).
   const uso = new Map();
@@ -651,13 +660,13 @@ function comModeloCriado() {
 function resumoModelos() {
   const info = $("modelos");
   const sem = semModelo();
-  info.textContent = `Modelos 3D: ${byRef.size - sem.length} de ${byRef.size} peças`;
+  info.textContent = t("models3d_summary", byRef.size - sem.length, byRef.size);
   const criados = comModeloCriado();
   if (sem.length || criados.length) {
     const b = document.createElement("button");
     b.className = "ligacao";
-    b.textContent = [sem.length && `${sem.length} sem modelo`, criados.length && `${criados.length} com um criado`].filter(Boolean).join(", ");
-    b.title = "Ver as peças sem modelo 3D e as que têm um criado pelo NeoSim";
+    b.textContent = [sem.length && t("models3d_missing_count", sem.length), criados.length && t("models3d_created_count", criados.length)].filter(Boolean).join(", ");
+    b.title = t("models3d_btn_title");
     b.addEventListener("click", () => { $("sem-modelo").hidden = false; listarSemModelo(); });
     info.append(", ", b);
   }
@@ -676,27 +685,28 @@ function listarSemModelo() {
     grupos.get(k).push(e);
   }
   $("sm-nota").textContent = temApi()
-    ? "As peças sem modelo ficam com uma forma simples. Um modelo importado fica na tua biblioteca e serve para todas as peças com o mesmo footprint, nesta placa e nas outras."
-    : "As peças sem modelo ficam com uma forma simples. Para importar um STEP: pcbsim modelos3d <projeto> --importar <ficheiro.step> --para <REF>";
+    ? t("models3d_note_gui")
+    : t("models3d_note_cli");
   if (!grupos.size) {
-    ul.innerHTML = '<li class="vazio">Todas as peças têm modelo 3D.</li>';
+    ul.innerHTML = `<li class="vazio">${esc(t("models3d_all_have"))}</li>`;
     return;
   }
   for (const es of grupos.values()) {
     const fp = es[0].fp;
     const li = document.createElement("li");
-    li.title = "Mostrar na placa";
+    li.title = t("show_on_board");
     li.dataset.ref = fp.ref;
     li.innerHTML = '<div class="txt"><div class="refs"></div><div class="fp"></div></div>';
     const valores = [...new Set(es.map((e) => e.fp.valor).filter(Boolean))];
     li.querySelector(".refs").textContent = es.map((e) => e.fp.ref).join(" ") + (valores.length === 1 ? `, ${valores[0]}` : "");
-    li.querySelector(".fp").textContent = fp.lib || "sem footprint";
+    li.querySelector(".fp").textContent = fp.lib || t("no_footprint");
     const criado = (es[0].pecas3d || []).length > 0;
     if (criado) {
       li.classList.add("criado");
       const alt = document.createElement("div");
       alt.className = "alt";
-      alt.textContent = `Criado pelo NeoSim, altura ${String(fp.altura).replace(".", ",")} mm ${fp.altura_estado}`;
+      const dec = String(fp.altura).includes(".") ? String(fp.altura).split(".")[1].length : 0;
+      alt.textContent = t("created_height", fmtNum(fp.altura, dec), fp.altura_estado);
       li.querySelector(".txt").append(alt);
       if (temApi()) li.append(...confirmarAltura(fp));
     }
@@ -704,8 +714,8 @@ function listarSemModelo() {
     if (temApi()) {
       const b = document.createElement("button");
       b.className = "mini";
-      b.textContent = "Importar STEP…";
-      b.title = es.length > 1 ? `Para as ${es.length} peças com este footprint` : "Para esta peça e as outras com o mesmo footprint";
+      b.textContent = t("import_step");
+      b.title = es.length > 1 ? t("import_step_many", es.length) : t("import_step_one");
       b.addEventListener("click", (ev) => { ev.stopPropagation(); importarModelo(fp.ref, b); });
       li.appendChild(b);
     }
@@ -719,11 +729,11 @@ function confirmarAltura(fp) {
   campo.className = "altura";
   campo.inputMode = "decimal";
   campo.value = String(fp.altura).replace(".", ",");
-  campo.setAttribute("aria-label", `Altura de ${fp.ref} em mm`);
-  campo.title = "Altura acima da placa, em mm";
+  campo.setAttribute("aria-label", t("height_aria", fp.ref));
+  campo.title = t("height_title");
   const b = document.createElement("button");
   b.className = "mini";
-  b.textContent = fp.altura_estado === "confirmada" ? "Mudar altura" : "Confirmar altura";
+  b.textContent = t(fp.altura_estado === "confirmada" ? "change_height" : "confirm_height");
   const confirma = async () => {
     const erro = $("sm-erro");
     erro.textContent = "";
@@ -780,7 +790,7 @@ async function importarModelo(ref, botao) {
   await porModelos(r.componentes);
   const e = byRef.get(ref);
   if (r.aviso) erro.textContent = r.aviso;
-  else if (e && !(e.pecas3d || []).length) erro.textContent = "A janela não conseguiu ler esse modelo (o ficheiro está estragado?).";
+  else if (e && !(e.pecas3d || []).length) erro.textContent = t("model_read_error");
   resumoModelos();
 }
 
@@ -937,16 +947,17 @@ function icone(nome) {
   return `<span style="display:inline-flex;color:${COR_CATEGORIA[CATEGORIA_ICONE[n]]}">${svg}</span>`;
 }
 const TITULOS = {
-  fonte: "Fonte", bateria: "Bateria", carga: "Carga no relé", led: "LED externo", sinal: "Sinal digital",
-  botao: "Botão", interruptor: "Interruptor", entrada: "Entrada digital", reset: "Reset",
-  analogico: "Sinal analógico", ecra: "Ecrã OLED", sensor: "Sensor",
-  can: "Nó CAN", pre_carga: "Sistema de tração", adc_isolado: "ADC isolado", monitor_i2c: "Monitor de corrente",
-  pino: "Pino do MCU",
+  get fonte() { return t("cat_fonte"); }, get bateria() { return t("cat_bateria"); }, get carga() { return t("cat_carga"); },
+  get led() { return t("cat_led"); }, get sinal() { return t("cat_sinal"); }, get botao() { return t("cat_botao"); },
+  get interruptor() { return t("cat_interruptor"); }, get entrada() { return t("cat_entrada"); }, get reset() { return t("cat_reset"); },
+  get analogico() { return t("cat_analogico"); }, get ecra() { return t("cat_ecra"); }, get sensor() { return t("cat_sensor"); },
+  get can() { return t("cat_can"); }, get pre_carga() { return t("cat_pre_carga"); }, get adc_isolado() { return t("cat_adc_isolado"); },
+  get monitor_i2c() { return t("cat_monitor_i2c"); }, get pino() { return t("cat_pino"); },
 };
-const TITULOS_PLACA = { led: "LED", rele: "Relé" }; // peças da placa no painel (sem .kicad_pcb)
+const TITULOS_PLACA = { get led() { return t("board_led"); }, get rele() { return t("board_relay"); } }; // peças da placa no painel (sem .kicad_pcb)
 const ENTRADAS = new Set(["botao", "interruptor", "entrada", "reset", "analogico"]);
 const I2C = new Set(["ecra", "sensor"]);
-const volts = (x) => Number(x).toFixed(2).replace(".", ",") + " V";
+const volts = (x) => fmtNum(x, 2) + " V";
 
 // Ecrã SSD1306: RAM em páginas de 8 linhas; com A1/C8 (o habitual) fica direita.
 function desenharEcra(cv, card) {
@@ -1018,25 +1029,25 @@ function renderExternal(card) {
   const d = card.detalhes || {};
   const titulo = card.local === "placa" ? (TITULOS_PLACA[card.tipo] || TITULOS[card.tipo]) : TITULOS[card.tipo];
   el.querySelector(".t").innerHTML = card.tipo === "pino"
-    ? `<b>${esc(card.gpio >= 0 ? nomeGpio(card.gpio) : conn)}</b><span>${esc(String(d.net || "").replace(/^\//, "") || "sem net")}</span>`
+    ? `<b>${esc(card.gpio >= 0 ? nomeGpio(card.gpio) : conn)}</b><span>${esc(String(d.net || "").replace(/^\//, "") || t("no_net"))}</span>`
     : `<b>${esc(conn)}</b><span>${esc(titulo || card.tipo)}</span>`;
   el.classList.toggle("pino", card.tipo === "pino");
   let sub = d.nome || "";
-  const gp = card.gpio >= 0 ? nomeGpio(card.gpio) : d.gpio_esquema >= 0 ? `${nomeGpio(d.gpio_esquema)} sem ligação` : "";
-  if (card.tipo === "carga") sub = emFrase(d.nome, `relé ${d.rele}`, gp);
+  const gp = card.gpio >= 0 ? nomeGpio(card.gpio) : d.gpio_esquema >= 0 ? `${nomeGpio(d.gpio_esquema)} ${t("unconnected")}` : "";
+  if (card.tipo === "carga") sub = emFrase(d.nome, t("relay_sub", d.rele), gp);
   else if (card.tipo === "pino") sub = "";
-  else if (card.modo === "circuito" && d.comandos) sub = "comandado " + d.comandos.replace(/\bo /g, "pelo ");
-  else if (card.modo === "circuito") sub = card.local === "placa" && card.tipo === "rele" ? "pela bobina, no circuito" : "no circuito da placa";
-  else if (card.tipo === "led" || card.tipo === "sinal" || ENTRADAS.has(card.tipo)) sub = emFrase(d.nome, card.conector, gp || "sem GPIO");
-  else if (card.tipo === "fonte" || card.tipo === "bateria") sub = emFrase(d.nome, `net ${String(d.net || "").replace(/^\//, "")}`, d.desligada);
+  else if (card.modo === "circuito" && d.comandos) sub = t("driven_by", d.comandos);
+  else if (card.modo === "circuito") sub = card.local === "placa" && card.tipo === "rele" ? t("by_coil_in_circuit") : t("in_board_circuit");
+  else if (card.tipo === "led" || card.tipo === "sinal" || ENTRADAS.has(card.tipo)) sub = emFrase(d.nome, card.conector, gp || t("no_gpio"));
+  else if (card.tipo === "fonte" || card.tipo === "bateria") sub = emFrase(d.nome, t("net_sub", String(d.net || "").replace(/^\//, "")), d.desligada);
   el.querySelector(".s").textContent = sub;
   const ico = el.querySelector(".ico");
   const v = el.querySelector(".v");
   el.classList.toggle("avaria", !!card.avaria);
-  el.title = card.avaria ? "Não funciona: " + card.avaria : "";
+  el.title = card.avaria ? t("does_not_work_tip", card.avaria) : "";
   if (card.avaria || card.modo === "nunca") {
     ico.innerHTML = icone(card.tipo);
-    v.textContent = card.avaria ? "não funciona, ver a Verificação" : "nunca comuta, ver a Verificação";
+    v.textContent = t(card.avaria ? "does_not_work_verify" : "never_switches_verify");
     v.className = "v err";
   } else if (card.tipo === "led") {
     ico.innerHTML = `<div class="lamp ${card.aceso ? "on" : ""}" style="--c:${CSS_COLORS[card.cor] || CSS_COLORS.verde}; opacity:${card.aceso ? 0.35 + 0.65 * Math.pow(card.brilho ?? 1, 0.45) : 1}"></div>`;
@@ -1045,7 +1056,7 @@ function renderExternal(card) {
   } else if (card.tipo === "rele") {
     ico.innerHTML = icone("rele");
     const e = card.eletrico || {};
-    v.innerHTML = emColunas(card.texto + (e.i_bobina_ma != null ? ` · bobina ${Math.round(e.i_bobina_ma)} mA` : ""));
+    v.innerHTML = emColunas(card.texto + (e.i_bobina_ma != null ? t("coil_ma", Math.round(e.i_bobina_ma)) : ""));
     v.className = "v" + (card.aceso ? " on" : "");
   } else if (card.tipo === "carga") {
     ico.innerHTML = icone("carga");
@@ -1064,9 +1075,9 @@ function renderExternal(card) {
     }
     desenharEcra(cv, card);
     v.querySelector(".nota")?.remove();
-    const nota = card.avaria ? "não responde: " + card.avaria
-      : !card.firmware ? "o firmware não vê o ecrã: falta o QEMU do NeoSim (pcbsim instalar-qemu --compilar)"
-      : `0x${(card.detalhes.endereco ?? 0x3c).toString(16).toUpperCase()}, SDA GPIO${card.detalhes.sda_gpio}, SCL GPIO${card.detalhes.scl_gpio}` + (card.estado && card.estado.ligado === 0 ? ", desligado pelo firmware" : "");
+    const nota = card.avaria ? t("no_response", card.avaria)
+      : !card.firmware ? t("oled_no_qemu")
+      : `0x${(card.detalhes.endereco ?? 0x3c).toString(16).toUpperCase()}, SDA GPIO${card.detalhes.sda_gpio}, SCL GPIO${card.detalhes.scl_gpio}` + (card.estado && card.estado.ligado === 0 ? t("oled_off") : "");
     const n = document.createElement("div");
     n.className = "nota";
     n.textContent = nota;
@@ -1084,7 +1095,7 @@ function renderExternal(card) {
         let ultimo = 0, pendente = null;
         const manda = () => { ultimo = Date.now(); pendente = null; enviarEntrada(el.dataset.ref, { [linha.dataset.k]: Number(r.value) }); };
         r.addEventListener("input", () => {
-          linha.querySelector("span").textContent = linha.dataset.k === "humidade" ? `${r.value} %` : `${Number(r.value).toFixed(1).replace(".", ",")} °C`;
+          linha.querySelector("span").textContent = linha.dataset.k === "humidade" ? `${r.value} %` : `${fmtNum(r.value, 1)} °C`;
           if (Date.now() - ultimo > 80) manda(); else if (!pendente) pendente = setTimeout(manda, 80);
         });
         r.addEventListener("pointerdown", (ev) => ev.stopPropagation());
@@ -1094,14 +1105,14 @@ function renderExternal(card) {
     for (const linha of v.querySelectorAll(".sensor")) {
       const r = linha.querySelector("input"), k = linha.dataset.k;
       if (document.activeElement !== r) r.value = d[k] ?? (k === "humidade" ? 50 : 22);
-      linha.querySelector("span").textContent = k === "humidade" ? `${Math.round(d[k] ?? 50)} %` : `${Number(d[k] ?? 22).toFixed(1).replace(".", ",")} °C`;
+      linha.querySelector("span").textContent = k === "humidade" ? `${Math.round(d[k] ?? 50)} %` : `${fmtNum(d[k] ?? 22, 1)} °C`;
     }
     v.querySelector(".nota")?.remove();
     const n = document.createElement("div");
     n.className = "nota";
-    n.textContent = card.avaria ? "não responde: " + card.avaria
-      : !card.firmware ? "o firmware não vê o sensor: falta o QEMU do NeoSim (pcbsim instalar-qemu --compilar)"
-      : `SHT3x em 0x${(d.endereco ?? 0x44).toString(16).toUpperCase()}, SDA GPIO${d.sda_gpio}, SCL GPIO${d.scl_gpio}`;
+    n.textContent = card.avaria ? t("no_response", card.avaria)
+      : !card.firmware ? t("sensor_no_qemu")
+      : t("sensor_addr", (d.endereco ?? 0x44).toString(16).toUpperCase(), d.sda_gpio, d.scl_gpio);
     v.appendChild(n);
   } else if (card.tipo === "pino") {
     // Sem firmware: o utilizador faz de firmware e põe o pino a 0, a 1 ou solto (entrada).
@@ -1110,9 +1121,9 @@ function renderExternal(card) {
     v.className = "v" + (card.estado !== "z" ? " on" : "") + (card.acima_do_maximo ? " err" : "");
     let seg = v.querySelector(".estados");
     if (!seg) {
-      v.innerHTML = '<div class="Seg estados" role="group" aria-label="Estado do pino"></div><div class="lido"></div>';
+      v.innerHTML = `<div class="Seg estados" role="group" aria-label="${esc(t("pin_state_aria"))}"></div><div class="lido"></div>`;
       seg = v.querySelector(".estados");
-      for (const [val, txt] of [["z", "Solto"], ["0", "0"], ["1", "1"]]) {
+      for (const [val, txt] of [["z", t("pin_float")], ["0", "0"], ["1", "1"]]) {
         const b = document.createElement("button");
         b.type = "button";
         b.dataset.valor = val;
@@ -1152,38 +1163,38 @@ function renderExternal(card) {
     if (!card.firmware) {
       const n = document.createElement("div");
       n.className = "nota";
-      n.textContent = "o firmware não lê este valor: falta o QEMU com entradas (pcbsim instalar-qemu --compilar) ou o GPIO não tem ADC";
+      n.textContent = t("adc_no_qemu");
       v.appendChild(n);
     }
   } else if (ENTRADAS.has(card.tipo)) {
     ico.innerHTML = icone(card.tipo);
     el.classList.add("entrada");
-    el.title = card.tipo === "botao" ? "Carrega para premir" : "Clica para mudar";
+    el.title = t(card.tipo === "botao" ? "click_to_press" : "click_to_toggle");
     v.innerHTML = "";
     v.className = "v" + (card.aceso ? " on" : "");
     v.innerHTML = emColunas(card.texto);
     if (!card.firmware) {
       const n = document.createElement("div");
       n.className = "nota";
-      n.textContent = "o firmware não vê esta entrada: falta o QEMU com entradas (pcbsim instalar-qemu --compilar)";
+      n.textContent = t("input_no_qemu");
       v.appendChild(n);
     }
   } else if (card.tipo === "fonte" || card.tipo === "bateria") {
     ico.innerHTML = icone(card.tipo);
     const e = card.energia || {};
-    const n = (x, c = 2) => Number(x).toFixed(c).replace(".", ",");
-    const lim = d.corrente_max_a ? ` · limite ${n(d.corrente_max_a * 1000, 0)} mA` : "";
+    const n = (x, c = 2) => fmtNum(x, c);
+    const lim = d.corrente_max_a ? t("limit_ma", n(d.corrente_max_a * 1000, 0)) : "";
     v.className = "v on" + (e.excesso ? " err" : "");
     let html = emColunas(card.texto + lim);
     if (card.tipo === "bateria" && e.carga_pct != null) {
       const aut = e.autonomia_h == null ? "" : e.autonomia_h >= 1 ? `, ${n(e.autonomia_h, 1)} h` : `, ${Math.round(e.autonomia_h * 60)} min`;
       html += `<div class="bat"><div class="nivel" style="width:${Math.max(0, Math.min(100, e.carga_pct))}%"></div></div>` +
-        `<div class="nota">${d.capacidade_mah ? n(d.capacidade_mah, 0) + " mAh" : ""}${aut} restantes</div>` +
-        `<div class="analog bat-ctl"><input type="range" min="0" max="100" step="1" title="Carga da bateria"><select title="Descarregar mais depressa">` +
+        `<div class="nota">${d.capacidade_mah ? n(d.capacidade_mah, 0) + " mAh" : ""}${aut}${esc(t("remaining"))}</div>` +
+        `<div class="analog bat-ctl"><input type="range" min="0" max="100" step="1" title="${esc(t("bat_charge_title"))}"><select title="${esc(t("bat_speed_title"))}">` +
         [1, 60, 600, 3600].map((k) => `<option value="${k}">×${k}</option>`).join("") + `</select></div>`;
     }
     for (const r of card.reguladores || []) {
-      html += `<div class="nota${r.fora_de_regulacao ? " err" : ""}">${emColunas(`${r.ref}: ${n(r.vin)} → ${n(r.vout)} V · ${n(r.corrente_ma, 0)} mA · ${n(r.potencia_w)} W${r.fora_de_regulacao ? " · fora de regulação" : ""}`)}</div>`;
+      html += `<div class="nota${r.fora_de_regulacao ? " err" : ""}">${emColunas(`${r.ref}: ${n(r.vin)} → ${n(r.vout)} V · ${n(r.corrente_ma, 0)} mA · ${n(r.potencia_w)} W${r.fora_de_regulacao ? t("out_of_regulation") : ""}`)}</div>`;
     }
     const ativo = v.querySelector(".bat-ctl input");
     if (!(ativo && document.activeElement === ativo)) {
@@ -1214,7 +1225,7 @@ function renderExternal(card) {
       per.forEach((f, i) => {
         const inp = document.createElement("input");
         inp.value = f;
-        inp.title = "ID#dados@período em ms (hexadecimal). Enter para enviar.";
+        inp.title = t("can_tx_title");
         inp.className = "can-in";
         inp.addEventListener("pointerdown", (ev) => ev.stopPropagation());
         inp.addEventListener("keydown", (ev) => {
@@ -1226,29 +1237,29 @@ function renderExternal(card) {
         tx.appendChild(inp);
       });
       const corte = document.createElement("button");
-      corte.textContent = card.detalhes.desligado ? "ligar o CAN" : "cortar o CAN";
+      corte.textContent = t(card.detalhes.desligado ? "can_on" : "can_off");
       corte.addEventListener("pointerdown", (ev) => ev.stopPropagation());
       corte.addEventListener("click", () => enviarEntrada(el.dataset.ref, card.detalhes.desligado ? "ligado" : "desligado"));
       tx.appendChild(corte);
     }
     const rx = card.recebidas || {};
     v.querySelector(".can-rx").textContent = Object.keys(rx).length
-      ? "recebe " + Object.entries(rx).map(([id, r]) => `${id}#${r.dados}`).join(", ")
-      : (card.firmware ? "ainda não recebeu nada" : "o firmware não vê o CAN: falta o QEMU do NeoSim");
+      ? t("can_rx_prefix") + Object.entries(rx).map(([id, r]) => `${id}#${r.dados}`).join(", ")
+      : t(card.firmware ? "can_rx_empty" : "can_no_qemu");
   } else if (card.tipo === "pre_carga") {
     ico.innerHTML = icone("pre_carga");
     el.title = "";
     v.className = "v on";
     const pct = card.v_acumulador > 0 ? Math.max(0, Math.min(100, 100 * card.v_veiculo / card.v_acumulador)) : 0;
-    const nomes = { pre: "pré-carga", air_mais: "AIR+", air_menos: "AIR−" };
+    const nomes = { pre: t("pc_pre"), air_mais: "AIR+", air_menos: "AIR−" };
     const reles = Object.entries(card.reles || {}).map(([n, f]) => `<span class="${f ? "on" : ""}">${nomes[n] || n}</span>`).join("");
-    const falhas = [["f2_aberto", "F2 aberto"], ["colados=pre", "pré colado"], ["colados=air_mais", "AIR+ colado"], ["nao_fecham=air_mais", "AIR+ não fecha"], ["nao_fecham=air_menos", "AIR− não fecha"]];
+    const falhas = [["f2_aberto", t("pc_f2_open")], ["colados=pre", t("pc_pre_stuck")], ["colados=air_mais", t("pc_airp_stuck")], ["nao_fecham=air_mais", t("pc_airp_no_close")], ["nao_fecham=air_menos", t("pc_airm_no_close")]];
     const d = card.detalhes;
     const ativa = (k) => k === "f2_aberto" ? !!d.f2_aberto : (d[k.split("=")[0]] || []).includes(k.split("=")[1]);
     v.innerHTML = `<div class="sw">${reles}</div>` +
       `<div class="bat"><div class="nivel" style="width:${pct}%"></div></div>` +
-      `<div class="nota">${emColunas(`acumulador ${Math.round(card.v_acumulador)} V · veículo ${Math.round(card.v_veiculo)} V (${Math.round(pct)} %) · τ ${(d.r_pre_ohm * d.c_uf * 1e-6).toFixed(2).replace(".", ",")} s`)}</div>` +
-      `<div class="sw falhas">${falhas.map(([k, t]) => `<span data-k="${k}" class="${ativa(k) ? "on" : ""}" title="Falha simulada">${t}</span>`).join("")}</div>`;
+      `<div class="nota">${emColunas(t("pc_stats", Math.round(card.v_acumulador), Math.round(card.v_veiculo), Math.round(pct), fmtNum(d.r_pre_ohm * d.c_uf * 1e-6, 2)))}</div>` +
+      `<div class="sw falhas">${falhas.map(([k, txt]) => `<span data-k="${k}" class="${ativa(k) ? "on" : ""}" title="${esc(t("pc_fault_title"))}">${txt}</span>`).join("")}</div>`;
     for (const s of v.querySelectorAll(".falhas span")) {
       s.addEventListener("pointerdown", (ev) => ev.stopPropagation());
       s.addEventListener("click", () => {
@@ -1291,8 +1302,8 @@ function nomeFicheiro(f) { return f ? f.split(/[\\/]/).pop() : ""; }
 
 function mostrarFicheiro(cfg) {
   const el = $("ficheiro");
-  el.textContent = cfg.existe ? nomeFicheiro(cfg.ficheiro) : "projeto sem .pcb_sim";
-  el.title = cfg.existe ? cfg.ficheiro : `Ao guardar fica em ${cfg.ficheiro}`;
+  el.textContent = cfg.existe ? nomeFicheiro(cfg.ficheiro) : t("project_no_pcb_sim");
+  el.title = cfg.existe ? cfg.ficheiro : t("save_path_tip", cfg.ficheiro);
 }
 
 async function carregarConfig() {
@@ -1320,7 +1331,7 @@ function novoId(tipo) {
 async function abrirEditor() {
   await carregarConfig();
   edLista = structuredClone(edCfg.externos);
-  $("ed-ficheiro").textContent = edCfg.existe ? `Ficheiro: ${edCfg.ficheiro}` : `Ainda não há ficheiro: ao guardar fica em ${edCfg.ficheiro}`;
+  $("ed-ficheiro").textContent = edCfg.existe ? t("ed_file", edCfg.ficheiro) : t("ed_no_file", edCfg.ficheiro);
   $("ed-como").hidden = !temApi();
   $("ed-erro").textContent = "";
   preencherCatalogo();
@@ -1336,7 +1347,7 @@ function preencherCatalogo() {
   const cat = edCfg.catalogo || [];
   sel.innerHTML = "";
   sel.hidden = !cat.length;
-  sel.appendChild(opt("", "+ Do catálogo…", true));
+  sel.appendChild(opt("", t("ed_from_catalog"), true));
   let grupo = null;
   for (const f of cat) {
     if (!grupo || grupo.label !== f.categoria_nome) {
@@ -1397,7 +1408,7 @@ function campo(label, el, cls = "") {
 function renderEditor() {
   const box = $("ed-lista");
   box.innerHTML = "";
-  if (!edLista.length) box.innerHTML = '<div class="empty">Nenhuma entrada ou saída. Usa "+ Adicionar".</div>';
+  if (!edLista.length) box.innerHTML = `<div class="empty">${esc(t("ed_empty"))}</div>`;
   edLista.forEach((e, i) => box.appendChild(linhaEditor(e, i)));
 }
 
@@ -1424,7 +1435,7 @@ function linhaEditor(e, i) {
   const pega = document.createElement("div");
   pega.className = "pega";
   pega.textContent = "⋮⋮";
-  pega.title = "Arrastar para mudar a ordem";
+  pega.title = t("ed_drag_title");
 
   const campos = document.createElement("div");
   campos.className = "campos";
@@ -1468,26 +1479,26 @@ function linhaEditor(e, i) {
     for (const p of c.pinos) {
       const s = p.pino === e.conector;
       achou ||= s;
-      const net = (p.net || "sem ligação").replace(/^\//, "");
+      const net = (p.net || t("unconnected")).replace(/^\//, "");
       g.appendChild(opt(p.pino, `${p.pino}${p.nome && p.nome !== p.pino.split(".")[1] ? " (" + p.nome + ")" : ""}, ${net}${p.gpio != null ? ", " + nomeGpio(p.gpio) : ""}`, s));
     }
     onde.appendChild(g);
   }
-  if (!achou) onde.insertBefore(opt(e.conector, `${e.conector} (não existe na placa)`, true), onde.firstChild);
+  if (!achou) onde.insertBefore(opt(e.conector, t("ed_missing_conn", e.conector), true), onde.firstChild);
   onde.onchange = () => { e.conector = onde.value; mudar(); };
-  campos.appendChild(campo(e.tipo === "carga" || I2C.has(e.tipo) ? "Conector" : "Pino do conector", onde, "c3"));
+  campos.appendChild(campo(t(e.tipo === "carga" || I2C.has(e.tipo) ? "ed_connector" : "ed_connector_pin"), onde, "c3"));
 
   if (e.tipo === "fonte" || e.tipo === "bateria") {
     const p = (e.parametros ||= {});
     const v = document.createElement("input");
     v.type = "number"; v.step = "0.1"; v.min = "0"; v.value = p.tensao_v ?? (e.tipo === "bateria" ? 3.7 : 5);
     v.oninput = () => { p.tensao_v = v.value === "" ? undefined : Number(v.value); };
-    campos.appendChild(campo("Tensão (V)", v, ""));
+    campos.appendChild(campo(t("ed_voltage_v"), v, ""));
     const a = document.createElement("input");
     a.type = "number"; a.step = "0.1"; a.min = "0"; a.value = p.corrente_max_a ?? "";
     a.placeholder = "—";
     a.oninput = () => { p.corrente_max_a = a.value === "" ? undefined : Number(a.value); };
-    campos.appendChild(campo("Limite (A)", a, "c2"));
+    campos.appendChild(campo(t("ed_limit_a"), a, "c2"));
     if (e.tipo === "bateria") {
       const num = (chave, padraoV, rotulo, passo) => {
         const x = document.createElement("input");
@@ -1495,8 +1506,8 @@ function linhaEditor(e, i) {
         x.oninput = () => { p[chave] = x.value === "" ? undefined : Number(x.value); };
         campos.appendChild(campo(rotulo, x, "c2"));
       };
-      num("capacidade_mah", 1000, "Capacidade (mAh)", "50");
-      num("carga_pct", 100, "Carga ao arrancar (%)", "5");
+      num("capacidade_mah", 1000, t("ed_cap_mah"), "50");
+      num("carga_pct", 100, t("ed_start_charge_pct"), "5");
     }
   } else if (I2C.has(e.tipo)) {
     const p = (e.parametros ||= {});
@@ -1505,7 +1516,7 @@ function linhaEditor(e, i) {
     end.value = "0x" + (p.endereco ?? padrao).toString(16).toUpperCase().padStart(2, "0");
     end.title = e.tipo === "ecra" ? "SSD1306: 0x3C ou 0x3D" : "SHT3x: 0x44 ou 0x45";
     end.oninput = () => { const v = parseInt(end.value, 16); if (!Number.isNaN(v)) p.endereco = v; };
-    campos.appendChild(campo("Endereço I2C", end, "c2"));
+    campos.appendChild(campo(t("ed_i2c_addr"), end, "c2"));
     if (e.tipo === "sensor") {
       const num = (chave, padraoV, rotulo, passo) => {
         const n = document.createElement("input");
@@ -1513,15 +1524,15 @@ function linhaEditor(e, i) {
         n.oninput = () => { p[chave] = n.value === "" ? undefined : Number(n.value); };
         campos.appendChild(campo(rotulo, n, "c2"));
       };
-      num("temperatura_c", 22, "Temperatura (°C)", "0.5");
-      num("humidade", 50, "Humidade (%)", "1");
+      num("temperatura_c", 22, t("ed_temp_c"), "0.5");
+      num("humidade", 50, t("ed_humidity_pct"), "1");
     }
   } else {
     // GPIO: automático (pelas pistas da placa) ou escolhido à mão
     const gp = document.createElement("select");
     const pin = e.conector.includes(".") ? pinoInfo(e.conector) : null;
-    const auto = e.tipo === "carga" ? "pelo relé" : pin && pin.gpio != null ? nomeGpio(pin.gpio) : "nenhum";
-    gp.appendChild(opt("auto", `Pela placa (${auto})`, e._gpio_auto !== false));
+    const auto = e.tipo === "carga" ? t("ed_by_relay") : pin && pin.gpio != null ? nomeGpio(pin.gpio) : t("ed_none");
+    gp.appendChild(opt("auto", t("ed_by_board", auto), e._gpio_auto !== false));
     for (const g of edCfg.gpios) gp.appendChild(opt(String(g), nomeGpio(g), e._gpio_auto === false && e.gpio === g));
     gp.onchange = () => {
       if (gp.value === "auto") { e._gpio_auto = true; delete e.gpio; } else { e._gpio_auto = false; e.gpio = Number(gp.value); }
@@ -1530,41 +1541,41 @@ function linhaEditor(e, i) {
 
     const at = document.createElement("select");
     const padrao = ENTRADAS.has(e.tipo) ? (e.tipo === "entrada" ? "alto" : "baixo") : "alto";
-    at.appendChild(opt("auto", `Automático`, e._ativo_auto !== false));
-    at.appendChild(opt("alto", ENTRADAS.has(e.tipo) ? "Ativo a 1 (liga a 3V3)" : "Ativo a 1", e._ativo_auto === false && e.ativo === "alto"));
-    at.appendChild(opt("baixo", ENTRADAS.has(e.tipo) ? "Ativo a 0 (liga a GND)" : "Ativo a 0", e._ativo_auto === false && e.ativo === "baixo"));
-    at.title = `Automático: ${e.ativo || padrao}`;
+    at.appendChild(opt("auto", t("ed_auto"), e._ativo_auto !== false));
+    at.appendChild(opt("alto", t(ENTRADAS.has(e.tipo) ? "ed_active_1_3v3" : "ed_active_1"), e._ativo_auto === false && e.ativo === "alto"));
+    at.appendChild(opt("baixo", t(ENTRADAS.has(e.tipo) ? "ed_active_0_gnd" : "ed_active_0"), e._ativo_auto === false && e.ativo === "baixo"));
+    at.title = t("ed_auto_title", e.ativo || padrao);
     at.onchange = () => {
       if (at.value === "auto") { e._ativo_auto = true; delete e.ativo; } else { e._ativo_auto = false; e.ativo = at.value; }
     };
-    if (e.tipo !== "analogico") campos.appendChild(campo("Nível ativo", at, "c2"));
+    if (e.tipo !== "analogico") campos.appendChild(campo(t("ed_active_level"), at, "c2"));
 
     if (e.tipo === "led") {
       const p = (e.parametros ||= {});
       const cor = document.createElement("select");
       for (const c of edCfg.cores) cor.appendChild(opt(c, c, (p.cor || "verde") === c));
       cor.onchange = () => { p.cor = cor.value; };
-      campos.appendChild(campo("Cor", cor, "c2"));
+      campos.appendChild(campo(t("ed_color"), cor, "c2"));
     } else if (e.tipo === "carga") {
       const p = (e.parametros ||= {});
       const c = document.createElement("input");
-      c.value = p.carga || ""; c.placeholder = "ex.: lâmpada 230 V";
+      c.value = p.carga || ""; c.placeholder = t("ed_load_placeholder");
       c.oninput = () => { p.carga = c.value || undefined; };
-      campos.appendChild(campo("O que está ligado", c, "c4"));
+      campos.appendChild(campo(t("ed_what_connected"), c, "c4"));
     } else if (e.tipo === "botao" || e.tipo === "interruptor") {
       const p = (e.parametros ||= {});
       const st = document.createElement("select");
-      st.appendChild(opt("0", e.tipo === "botao" ? "Solto" : "Desligado", !p.premido));
-      st.appendChild(opt("1", e.tipo === "botao" ? "Premido" : "Ligado", !!p.premido));
+      st.appendChild(opt("0", t(e.tipo === "botao" ? "ed_released" : "ed_off"), !p.premido));
+      st.appendChild(opt("1", t(e.tipo === "botao" ? "ed_pressed" : "ed_on"), !!p.premido));
       st.onchange = () => { p.premido = st.value === "1"; };
-      campos.appendChild(campo("Ao arrancar", st, "c2"));
+      campos.appendChild(campo(t("ed_at_start"), st, "c2"));
     } else if (e.tipo === "entrada") {
       const p = (e.parametros ||= {});
       const st = document.createElement("select");
-      st.appendChild(opt("0", "Nível 0", !p.nivel));
-      st.appendChild(opt("1", "Nível 1", !!p.nivel));
+      st.appendChild(opt("0", t("ed_level_0"), !p.nivel));
+      st.appendChild(opt("1", t("ed_level_1"), !!p.nivel));
       st.onchange = () => { p.nivel = Number(st.value); };
-      campos.appendChild(campo("Ao arrancar", st, "c2"));
+      campos.appendChild(campo(t("ed_at_start"), st, "c2"));
     } else if (e.tipo === "analogico") {
       const p = (e.parametros ||= {});
       const num = (chave, padrao, rotulo) => {
@@ -1574,45 +1585,45 @@ function linhaEditor(e, i) {
         n.oninput = () => { p[chave] = n.value === "" ? undefined : Number(n.value); };
         campos.appendChild(campo(rotulo, n, "c2"));
       };
-      num("tensao_v", 0, "Tensão ao arrancar (V)");
-      num("tensao_max_v", 3.3, "Máximo do cursor (V)");
+      num("tensao_v", 0, t("ed_start_voltage"));
+      num("tensao_max_v", 3.3, t("ed_max_slider"));
     }
   }
 
   const info = document.createElement("div");
   info.className = "tag c6";
   info.style.gridColumn = "span 6";
-  const partes = [`id ${e.id}`, e.origem === "manual" ? "acrescentado à mão" : "encontrado na placa"];
+  const partes = [`id ${e.id}`, t(e.origem === "manual" ? "ed_added_manual" : "ed_found_board")];
   if (e.predefinicao) {
     const f = fichaDe(e.predefinicao);
-    partes.push(f ? `ficha ${f.nome}` : `ficha ${e.predefinicao} (não está no catálogo)`);
+    partes.push(f ? t("ed_entry", f.nome) : t("ed_entry_missing", e.predefinicao));
     if (f && f.descricao) info.title = f.descricao;
   }
-  if (e._novo) partes.push("novo desde a última vez");
-  if (e.ligado === false) partes.push("retirado da simulação");
+  if (e._novo) partes.push(t("ed_new_since"));
+  if (e.ligado === false) partes.push(t("ed_removed_sim"));
   info.textContent = partes.join(", ");
-  if (e._avaria) { info.classList.add("err"); info.textContent += `; não funciona: ${e._avaria}`; }
+  if (e._avaria) { info.classList.add("err"); info.textContent += `; ${t("does_not_work_tip", e._avaria).toLowerCase()}`; }
   else if (e._novo) info.classList.add("novo");
   campos.appendChild(info);
 
   const acoes = document.createElement("div");
   acoes.className = "acoes";
   const sobe = document.createElement("button");
-  sobe.className = "mini"; sobe.textContent = "↑"; sobe.title = "Subir"; sobe.setAttribute("aria-label", "Subir"); sobe.disabled = i === 0;
+  sobe.className = "mini"; sobe.textContent = "↑"; sobe.title = t("ed_up"); sobe.setAttribute("aria-label", t("ed_up")); sobe.disabled = i === 0;
   sobe.onclick = () => { edLista.splice(i - 1, 0, edLista.splice(i, 1)[0]); mudar(); };
   const desce = document.createElement("button");
-  desce.className = "mini"; desce.textContent = "↓"; desce.title = "Descer"; desce.setAttribute("aria-label", "Descer"); desce.disabled = i === edLista.length - 1;
+  desce.className = "mini"; desce.textContent = "↓"; desce.title = t("ed_down"); desce.setAttribute("aria-label", t("ed_down")); desce.disabled = i === edLista.length - 1;
   desce.onclick = () => { edLista.splice(i + 1, 0, edLista.splice(i, 1)[0]); mudar(); };
   const tira = document.createElement("button");
   tira.className = "mini";
   if (e.origem === "manual") {
-    tira.textContent = "Apagar"; tira.title = "Tira o periférico do ficheiro ao guardar";
+    tira.textContent = t("ed_delete"); tira.title = t("ed_delete_title");
     tira.onclick = () => { edLista.splice(i, 1); mudar(); };
   } else if (e.ligado === false) {
-    tira.textContent = "Ligar"; tira.title = "Voltar a pôr na simulação";
+    tira.textContent = t("ed_enable"); tira.title = t("ed_enable_title");
     tira.onclick = () => { e.ligado = true; mudar(); };
   } else {
-    tira.textContent = "Desligar"; tira.title = "Retirar da simulação (fica no ficheiro como desligado)";
+    tira.textContent = t("ed_disable"); tira.title = t("ed_disable_title");
     tira.onclick = () => { e.ligado = false; mudar(); };
   }
   const ordem = document.createElement("div");
@@ -1660,7 +1671,7 @@ async function guardarEditor(caminho) {
       body: JSON.stringify({ externos: paraEnviar(), caminho: caminho || null, guardar: true, versao: edCfg.versao }),
     });
     const j = await r.json();
-    if (!r.ok) { $("ed-erro").textContent = j.erro || "Não foi possível guardar."; return; }
+    if (!r.ok) { $("ed-erro").textContent = j.erro || t("ed_save_error"); return; }
     edCfg = j;
     mostrarFicheiro(j);
     fecharEditor();
@@ -1673,7 +1684,7 @@ async function guardarEditor(caminho) {
 
 function cabecalho(s) {
   $("nome").textContent = s.nome || "NeoSim";
-  $("mcu").textContent = s.mcu ? `${s.mcu_ref}, ${s.mcu}` : "sem MCU";
+  $("mcu").textContent = s.mcu ? `${s.mcu_ref}, ${s.mcu}` : t("no_mcu");
   nomesGpio = s.nomes_gpio || {};
   document.title = s.nome ? `${s.nome} — NeoSim` : "NeoSim";
 }
@@ -1684,7 +1695,7 @@ async function recarregarEstado() {
   limparAvarias();
   for (const [ref, c] of [...states]) if (c.local === "externo" || semPlaca) states.delete(ref);
   $("externos").innerHTML = "";
-  if (!s.perifericos.some((p) => p.local === "externo" || semPlaca)) $("externos").innerHTML = '<div class="empty">Nenhum periférico ligado aos conectores.</div>';
+  if (!s.perifericos.some((p) => p.local === "externo" || semPlaca)) $("externos").innerHTML = `<div class="empty">${esc(t("no_external_periph"))}</div>`;
   s.perifericos.forEach(applyCard);
   renderAvisos(s);
   if (!semPlaca) buildMarkers(s.avisos);
@@ -1699,11 +1710,11 @@ let aReiniciar = false;
 function aoMudarPlaca(d) {
   if (!$("editor").hidden || aReiniciar) {
     porRecarregar = { ...d, vista: d.vista || !!(porRecarregar && porRecarregar.vista) };
-    if (!aReiniciar) $("ed-erro").textContent = "O projeto mudou no disco. A vista atualiza-se ao fechar esta lista.";
+    if (!aReiniciar) $("ed-erro").textContent = t("ed_changed_on_disk");
     return;
   }
   porRecarregar = null;
-  faixa("disco", d.erro ? "O projeto " + primeiraLinha(d.erro) : "");
+  faixa("disco", d.erro ? t("project_prefix", primeiraLinha(d.erro)) : "");
   if (d.erro) return;
   if (d.vista) { // a placa em 3D é outra: a página toda, com a mesma câmara
     guardarVista();
@@ -1739,8 +1750,8 @@ function faixa(tipo, texto) {
     b.dataset.tipo = "";
   }
 }
-function mostrarErro(texto) { faixa("erro", texto ? "Não deu para simular: " + primeiraLinha(texto) : ""); }
-window.pcbsimErro = (texto) => { mostrarErro(texto); addSerial("Erro: " + texto); };
+function mostrarErro(texto) { faixa("erro", texto ? t("cannot_simulate", primeiraLinha(texto)) : ""); }
+window.pcbsimErro = (texto) => { mostrarErro(texto); addSerial(t("error_prefix", texto)); };
 
 let verificacaoAberta = null;
 function mostrarFase(f, erro) {
@@ -1750,15 +1761,15 @@ function mostrarFase(f, erro) {
   if (verificacaoAberta !== preparar) abrirSeccao("sec-verificacao", (verificacaoAberta = preparar));
   $("sep-preparar").classList.toggle("Sel", preparar);
   $("sep-simular").classList.toggle("Sel", !preparar);
-  $("sep-simular").title = preparar ? "Simular: compila o firmware e corre-o no QEMU" : "A simular (Preparar para parar)";
+  $("sep-simular").title = t(preparar ? "simulate_tab_title" : "simulating_stop_hint");
   $("dica-preparar").hidden = !preparar;
   $("tempo").hidden = f !== "simular";
-  if (f !== "simular") $("tempo").textContent = "0,0 s";
-  $("serie").dataset.vazio = preparar ? "O firmware ainda não corre. Carrega em Simular placa (em cima, à direita) para o compilar e arrancar."
-    : f === "a compilar" ? "A compilar o firmware…" : "Ainda não saiu nada pela porta série.";
+  if (f !== "simular") $("tempo").textContent = `${fmtNum(0, 1)} s`;
+  $("serie").dataset.vazio = preparar ? t("serial_empty_prepare")
+    : f === "a compilar" ? t("compiling") : t("serial_empty");
   const e = $("estado");
   e.hidden = preparar; // o separador já diz que se está a preparar
-  if (f === "a compilar") { e.textContent = "a compilar…"; e.className = "pill ocupado"; }
+  if (f === "a compilar") { e.textContent = t("state_compiling"); e.className = "pill ocupado"; }
   mostrarErro(erro || "");
   mostrarAcoes();
 }
@@ -1770,26 +1781,26 @@ function mostrarAcoes() {
   const sim = $("acao-simular"), rot = sim.querySelector("span");
   $("acao-parar").hidden = fase === "preparar";
   sim.disabled = fase === "a compilar";
-  rot.textContent = fase === "preparar" ? "Simular placa" : fase === "a compilar" ? "A compilar…" : "Reiniciar";
-  sim.title = fase === "simular" ? "Para a simulação, compila outra vez e arranca do início" : "Compila o firmware e corre-o no QEMU";
+  rot.textContent = t(fase === "preparar" ? "simulate_board" : fase === "a compilar" ? "compiling" : "restart");
+  sim.title = t(fase === "simular" ? "restart_rebuild_title" : "simulate_tab_title");
 }
 
 async function aoMudarFase(d) {
   const antes = fase;
   if (d.fase === "a compilar") { $("serie").textContent = $("fw-serie").textContent = ""; abrirSeccao("sec-serie", true); }
   mostrarFase(d.fase, d.erro);
-  if (d.erro) { addSerial("Erro: " + d.erro); abrirSeccao("sec-serie", true); }
+  if (d.erro) { addSerial(t("error_prefix", d.erro)); abrirSeccao("sec-serie", true); }
   if (d.fase === "a compilar" || (d.fase === antes && !d.erro)) return;
   // Preparar novo ou simulação nova: outros cartões, outros avisos.
   const s = await recarregarEstado();
-  if (fase === "simular" && !s.alimentacao) addSerial(s.mcu ? s.sem_firmware ? "── o circuito a correr, sem firmware ──" : "── firmware a correr ──" : "── placa sem MCU: o circuito a correr ──");
+  if (fase === "simular" && !s.alimentacao) addSerial(t(s.mcu ? s.sem_firmware ? "banner_circuit_no_fw" : "banner_fw_running" : "banner_no_mcu_circuit"));
 }
 
 async function pedirFase(f) {
   try {
     const r = await fetch("/fase", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fase: f }) });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok || j.erro) mostrarErro(j.erro || `erro ${r.status}`);
+    if (!r.ok || j.erro) mostrarErro(j.erro || t("error_status", r.status));
   } catch (err) {
     mostrarErro(String(err));
   }
@@ -1840,10 +1851,10 @@ $("abrir").addEventListener("click", async () => {
 const ICONE_SOL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg>';
 const ICONE_LUA = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>';
 // Tema escuro/claro (o mesmo do Início, guardado no espaço de trabalho)
-function aplicarTema(t) {
-  const claro = t === "claro";
+function aplicarTema(tema) {
+  const claro = tema === "claro";
   document.documentElement.dataset.tema = claro ? "claro" : "escuro";
-  const b = $("BotaoTema"), texto = claro ? "Tema escuro" : "Tema claro";
+  const b = $("BotaoTema"), texto = t(claro ? "theme_dark" : "theme_light");
   b.title = texto;
   b.setAttribute("aria-label", texto);
   b.innerHTML = claro ? ICONE_LUA : ICONE_SOL;
@@ -1930,11 +1941,11 @@ renderer.domElement.addEventListener("pointermove", (ev) => {
     (st ? `<div class="st">${st.tipo}: ${esc(emFrase(...st.texto.split(" · ")))}${st.gpio >= 0 ? ", " + nomeGpio(st.gpio) : ""}</div>` : "") +
     (st && st.avaria ? `<div class="st" style="color:var(--err)">${esc(st.avaria)}</div>` : "") +
     (st && st.eletrico ? `<div class="st" style="color:var(--muted)">${eletricoTexto(st.eletrico)}</div>` : "") +
-    (st && st.entrada ? `<div class="st" style="color:var(--muted)">carrega para premir${st.firmware ? "" : " (o firmware não vê: falta o QEMU com entradas)"}</div>` : "") +
-    extra.map((c) => `<div class="st">ligado: ${TITULOS[c.tipo] || c.tipo}, ${esc(emFrase(...c.texto.split(" · ")))}</div>`).join("") +
+    (st && st.entrada ? `<div class="st" style="color:var(--muted)">${esc(t("tip_press"))}${st.firmware ? "" : esc(t("tip_press_no_qemu"))}</div>` : "") +
+    extra.map((c) => `<div class="st">${esc(t("tip_connected", TITULOS[c.tipo] || c.tipo, emFrase(...c.texto.split(" · "))))}</div>`).join("") +
     (ter.aberto && ter.pecas[ref] && ter.pecas[ref].t_c != null
-      ? `<div class="st">${ter.pecas[ref].t_c.toFixed(1).replace(".", ",")} °C, ${(ter.pecas[ref].p_w * 1000).toFixed(1).replace(".", ",")} mW</div>` : "") +
-    (e && (window.__pcbsimModelos || {}).feito && !(e.pecas3d || []).length ? '<div class="st" style="color:var(--muted)">sem modelo 3D (forma simples)</div>' : "");
+      ? `<div class="st">${fmtNum(ter.pecas[ref].t_c, 1)} °C, ${fmtNum(ter.pecas[ref].p_w * 1000, 1)} mW</div>` : "") +
+    (e && (window.__pcbsimModelos || {}).feito && !(e.pecas3d || []).length ? `<div class="st" style="color:var(--muted)">${esc(t("tip_no_3d"))}</div>` : "");
   tip.style.display = "block";
   tip.style.left = `${ev.clientX - r.left + 14}px`;
   tip.style.top = `${ev.clientY - r.top + 14}px`;
@@ -1980,7 +1991,7 @@ function aCada(ms, ler) {
 // Multímetro: pontas nos pads da placa, leitura pelo servidor (POST /medir)
 
 const mm = { aberto: false, modo: "v", vermelha: null, preta: null, ref: null, alvo: "vermelha", pads: [], marcas: {}, t: null };
-const MM_MODOS = { v: "V⎓", a: "A", ohm: "Ω", continuidade: "continuidade", diodo: "díodo" };
+const MM_MODOS = { v: "V⎓", a: "A", ohm: "Ω", get continuidade() { return t("mm_continuity"); }, get diodo() { return t("mm_diode"); } };
 
 function mmPads(pcb) {
   mm.pads = [];
@@ -2052,8 +2063,7 @@ function mmModo(m) {
   $("mm-vermelha").style.display = m === "a" ? "none" : "";
   $("mm-nota").className = "nota-inst";
   mm.notaMedida = false;
-  $("mm-nota").textContent = m === "a" ? "Carrega numa peça para medir a corrente que passa nela."
-    : (m === "v" ? "Carrega num pad para pôr a ponta vermelha (⇧ + clique para a preta)." : "Com a placa sem energia, como um multímetro real.");
+  $("mm-nota").textContent = t(m === "a" ? "mm_hint_a" : (m === "v" ? "mm_hint_v" : "mm_hint_off"));
   mmLer();
 }
 
@@ -2069,7 +2079,7 @@ async function mmLer() {
   try {
     const r = await fetch("/medir", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corpo) });
     const d = await r.json();
-    if (!r.ok) { $("mm-valor").textContent = "Err"; $("mm-nota").className = "nota-inst err"; $("mm-nota").textContent = d.erro || "erro"; return; }
+    if (!r.ok) { $("mm-valor").textContent = "Err"; $("mm-nota").className = "nota-inst err"; $("mm-nota").textContent = d.erro || t("error_word"); return; }
     $("mm-valor").textContent = d.texto;
     $("mm-visor").classList.toggle("bip", !!d.bip);
     $("mm-onde").textContent = d.modo === "a" ? d.ref : "";
@@ -2269,16 +2279,16 @@ async function terLer() {
     terPintar();
     const top = Object.entries(d.pecas).filter(([, p]) => p.t_c != null).sort((a, b) => b[1].t_c - a[1].t_c).slice(0, 8);
     const foco = document.activeElement && document.activeElement.dataset.ref;
-    $("ter-quando").textContent = ter.tudo ? "Tudo ligado" : "Agora";
+    $("ter-quando").textContent = t(ter.tudo ? "all_on" : "now");
     $("calor-lista").innerHTML = top.map(([ref, p]) => {
       const uso = p.t_max_c > lo ? Math.max(0, Math.min(100, (100 * (p.t_c - lo)) / (p.t_max_c - lo))) : 100;
-      return `<tr class="${p.estado}" data-ref="${esc(ref)}" tabindex="0" title="Dissipa ${watts(p.p_w)}. Carrega para a ver na placa."><td>${esc(ref)}</td><td>${fmt(p.t_c)}</td>` +
+      return `<tr class="${p.estado}" data-ref="${esc(ref)}" tabindex="0" title="${esc(t("ter_row_tip", watts(p.p_w)))}"><td>${esc(ref)}</td><td>${fmt(p.t_c)}</td>` +
         `<td><span class="Folga"><i style="width:${uso.toFixed(0)}%"></i></span></td><td>${p.t_max_c.toFixed(0)} °C</td></tr>`;
     }).join("");
     if (foco) { const l = [...$("calor-lista").children].find((x) => x.dataset.ref === foco); if (l) l.focus({ preventScroll: true }); }
     rotulos(top.filter(([, p], i) => i < 3 || p.estado !== "ok").map(([ref, p]) => ({ ref, texto: `${ref} ${fmt(p.t_c)}`, classe: p.estado })));
     const sem = Object.entries(d.pecas).filter(([, p]) => p.t_c == null && p.p_w > 0.001).sort((a, b) => b[1].p_w - a[1].p_w);
-    $("ter-sem").textContent = sem.length ? `A cinzento, sem ficha térmica: ${sem.slice(0, 5).map(([ref, p]) => `${ref} ${(p.p_w * 1000).toFixed(0)} mW`).join(", ")}${sem.length > 5 ? "…" : ""}` : "";
+    $("ter-sem").textContent = sem.length ? t("ter_no_thermal", sem.slice(0, 5).map(([ref, p]) => `${ref} ${(p.p_w * 1000).toFixed(0)} mW`).join(", ") + (sem.length > 5 ? "…" : "")) : "";
   } catch (e) { /* a janela pode estar a mudar de fase */ }
 }
 
@@ -2358,14 +2368,13 @@ function enMostrar() {
   $("en-vazio").hidden = !vazio;
   $("en-diagrama").hidden = vazio;
   $("en-modo").hidden = !!d && !d.mcu; // sem MCU não há saídas para ligar
-  $("en-titulo").textContent = vazio ? "Energia" : `${watts(d.entra_w)} ${en.tudo ? "com tudo ligado" : "entram na placa"}`;
-  $("en-sub").textContent = vazio ? "" : en.tudo ? "Cada saída do MCU no nível que mais gasta. A largura de cada faixa é a potência."
-    : "A largura de cada faixa é a potência. Carrega numa peça para a ver na placa.";
-  $("en-aviso").textContent = d ? [...(d.convergiu ? [] : ["A solução do circuito não convergiu: estes valores podem estar errados."]), ...d.avisos].join(" ") : "";
+  $("en-titulo").textContent = vazio ? t("power") : t(en.tudo ? "en_title_on" : "en_title_in", watts(d.entra_w));
+  $("en-sub").textContent = vazio ? "" : t(en.tudo ? "en_sub_all" : "en_sub_now");
+  $("en-aviso").textContent = d ? [...(d.convergiu ? [] : [t("not_converged")]), ...d.avisos].join(" ") : "";
   $("en-legenda").innerHTML = "";
   if (vazio) return;
   const l = desenharEnergia($("en-diagrama"), d, $("mini-placa").offsetWidth ? { w: 250, h: 180 } : { w: 0, h: 0 });
-  $("en-legenda").innerHTML = l.niveis.map((n) => `<span><i style="background:var(${n.cor})"></i>${n.v} V</span>`).join("") + (l.desligadas ? '<span><i class="off"></i>desligado</span>' : "");
+  $("en-legenda").innerHTML = l.niveis.map((n) => `<span><i style="background:var(${n.cor})"></i>${n.v} V</span>`).join("") + (l.desligadas ? `<span><i class="off"></i>${esc(t("en_off"))}</span>` : "");
 }
 
 function enAbrir(on) {
@@ -2467,23 +2476,23 @@ function cobDesenhar(d, fim) {
 function cobMostrar() {
   const d = cob.dados, g = cobre.GRANDEZAS[cob.grandeza];
   if (cob.net && !(d && d.nets.some((n) => n.net === cob.net))) cob.net = null;
-  $("cb-quando").textContent = cob.tudo ? "tudo ligado" : "agora";
+  $("cb-quando").textContent = t(cob.tudo ? "all_on_lower" : "now_lower");
   $("cb-unidade").textContent = g.nota;
   if (!d || !d.nets.length) {
     cobLimpar();
     rotulos([]);
     $("cobre-lista").innerHTML = "";
     $("cb-max").textContent = "—";
-    $("cb-nota").textContent = d ? "Não passa corrente nas pistas agora." : "Esta placa abriu-se sem .kicad_pcb: não há cobre para ver.";
+    $("cb-nota").textContent = t(d ? "cb_no_current" : "cb_no_pcb");
     return;
   }
   const cams = cobre.camadas(d);
   if (cob.camada && !cams.includes(cob.camada)) cob.camada = "";
   $("cb-camadas").hidden = cams.length < 2;
   const foco = document.activeElement, noCam = foco && foco.closest("#cb-camadas") ? foco.dataset.c : null, naNet = foco && foco.dataset.net;
-  $("cb-camadas").innerHTML = ["", ...cams].map((c) => `<button type="button" data-c="${esc(c)}" class="${c === cob.camada ? "sel" : ""}" aria-pressed="${c === cob.camada}">${esc(c || "Todas")}</button>`).join("");
+  $("cb-camadas").innerHTML = ["", ...cams].map((c) => `<button type="button" data-c="${esc(c)}" class="${c === cob.camada ? "sel" : ""}" aria-pressed="${c === cob.camada}">${esc(c || t("cb_all_layers"))}</button>`).join("");
   const fim = cobre.fimDaEscala(Math.max(...d.trocos.map((t) => t[g.campo] * g.k), 0), g.minimo);
-  $("cb-max").textContent = `${String(+fim.toPrecision(3)).replace(".", ",")} ${g.unidade}`;
+  $("cb-max").textContent = `${fmtNum(+fim.toPrecision(3), String(+fim.toPrecision(3)).includes(".") ? String(+fim.toPrecision(3)).split(".")[1].length : 0)} ${g.unidade}`;
   $("cobre-lista").innerHTML = cobre.linhas(d, cob.grandeza, fim, cob.net);
   $("cb-nota").textContent = cobre.nota(d);
   if (noCam != null) { const b = [...$("cb-camadas").children].find((x) => x.dataset.c === noCam); if (b) b.focus(); }
@@ -2561,21 +2570,21 @@ async function fwLer() {
 
 function fwMostrar(d) {
   $("fw-titulo").textContent = d.titulo;
-  $("fw-sub").textContent = d.motivo ? d.motivo + (d.imagem ? ` Firmware: ${d.imagem}.` : "") : [d.modelo, d.fonte].filter(Boolean).join(", ");
+  $("fw-sub").textContent = d.motivo ? d.motivo + (d.imagem ? t("fw_firmware_label", d.imagem) : "") : [d.modelo, d.fonte].filter(Boolean).join(", ");
   $("fw-escolher").hidden = !d.escolher || !temApi();
   $("fw-esquecer").hidden = !d.escolher || !d.imagem || !temApi();
   $("fw-reiniciar").hidden = !d.reiniciar;
-  $("fw-reiniciar").textContent = `Reiniciar o ${d.chip || "MCU"}`;
+  $("fw-reiniciar").textContent = t("fw_restart_chip", d.chip || "MCU");
   for (const id of ["fw-pinos-quadro", "fw-provas-quadro", "fw-serie-quadro"]) $(id).hidden = !d.mcu;
   if (!d.mcu) return;
-  $("fw-conta").textContent = `${d.pinos.length} de ${d.total}`;
+  $("fw-conta").textContent = t("fw_count", d.pinos.length, d.total);
   const foco = $("fw-pinos").contains(document.activeElement) ? [...$("fw-pinos").querySelectorAll("button")].indexOf(document.activeElement) : -1;
   $("fw-pinos").innerHTML = firmware.pinos(d);
   if (foco >= 0) { const b = $("fw-pinos").querySelectorAll("button")[foco]; if (b) b.focus({ preventScroll: true }); }
   $("fw-nota").textContent = firmware.nota(d);
   $("fw-provas").innerHTML = firmware.provas(d);
   $("fw-linha").disabled = $("fw-enviar").disabled = !!d.serie;
-  $("fw-linha").placeholder = d.serie ? d.serie.slice(0, 1).toUpperCase() + d.serie.slice(1) : "Escreve uma linha para o firmware";
+  $("fw-linha").placeholder = d.serie ? d.serie.slice(0, 1).toUpperCase() + d.serie.slice(1) : t("serial_placeholder");
 }
 
 function fwAbrir(on) {
@@ -2591,10 +2600,10 @@ function fwAbrir(on) {
 async function fwMandar(corpo) {
   try {
     const { ok, texto } = await fwPedir(corpo);
-    $("fw-envia-erro").textContent = ok ? "" : `Não foi possível: ${JSON.parse(texto).erro}.`;
+    $("fw-envia-erro").textContent = ok ? "" : t("fw_send_error", JSON.parse(texto).erro);
     return ok;
   } catch (e) {
-    $("fw-envia-erro").textContent = "Não foi possível: a simulação não respondeu.";
+    $("fw-envia-erro").textContent = t("fw_send_no_reply");
     return false;
   }
 }
@@ -2641,7 +2650,7 @@ async function tsLer(corpo = {}) {
     if (!r.ok) {
       ts.dados = null; ts.texto = "";
       contaAba("testes", 0);
-      $("ts-titulo").textContent = `Não foi possível testar: ${d.erro || "erro " + r.status}.`;
+      $("ts-titulo").textContent = t("ts_error", d.erro || t("error_status", r.status));
       $("ts-contas").innerHTML = $("ts-listas").innerHTML = $("ts-cenarios").textContent = "";
       $("ts-mudou").hidden = true;
       return;
@@ -2661,7 +2670,7 @@ async function tsLer(corpo = {}) {
     ts.sel = sel < 0 ? null : sel;
     contaAba("testes", d.contagem.falhou + d.contagem.ver);
     tsMostrar();
-  } catch (e) { if (pedido === ts.pedido) $("ts-titulo").textContent = "Não foi possível testar: o NeoSim não respondeu."; }
+  } catch (e) { if (pedido === ts.pedido) $("ts-titulo").textContent = t("ts_no_reply"); }
 }
 
 function tsMostrar() {
@@ -2674,7 +2683,7 @@ function tsMostrar() {
   $("ts-listas").innerHTML = (ts.mudou ? testes.mudancas : testes.listas)(d, ts.sel, ts.abertas);
   $("ts-listas").scrollTop = topo;
   if (foco != null) { const b = $("ts-listas").querySelector(`[data-i="${foco}"]`); if (b) b.focus({ preventScroll: true }); }
-  $("ts-cenarios").textContent = testes.cenarios(d.cenarios) || `Testado às ${ts.quando}.`;
+  $("ts-cenarios").textContent = testes.cenarios(d.cenarios) || t("ts_tested_at", ts.quando);
   $("ts-correr").hidden = !d.cenarios.nomes.length;
   $("ts-correr").disabled = $("ts-testar").disabled = d.cenarios.a_correr;
   tsRotulos();
@@ -2784,7 +2793,7 @@ function oscVolt(v) {
 function oscNome(id) {
   if (id === "can") return "CAN";
   if (id === "can_tx") return "CAN TX";
-  if (id.startsWith("clk:")) return "relógio " + id.slice(4);
+  if (id.startsWith("clk:")) return t("osc_clock", id.slice(4));
   return id === "uart" ? "UART" : id.startsWith("V:") ? "V " + id.slice(2).replace("@", " em ") : /^GPIO\d+$/.test(id) ? nomeGpio(+id.slice(4)) : id; }
 
 function oscCanal(i) { const p = osc.pontas[i]; return p ? p.canais[p.modo] || "" : ""; }
@@ -2803,12 +2812,12 @@ function oscMostrarPontas() {
     el.querySelector("button.tirar").hidden = !p;
   }
   const tr = $("osc-trig").value;
-  $("osc-trig").innerHTML = '<option value="">Auto</option>' +
+  $("osc-trig").innerHTML = `<option value="">${esc(t("osc_auto_opt"))}</option>` +
     [0, 1, 2, 3].filter((i) => oscCanal(i)).map((i) => `<option value="${i}">${i + 1}: ${oscNome(oscCanal(i))}</option>`).join("");
   $("osc-trig").value = oscCanal(+tr) ? tr : "";
   $("osc-nivel-l").hidden = !oscCanalTrigger().startsWith("V:");
   $("osc-dica").className = "nota-inst nota-osc" + (osc.erro ? " err" : "");
-  $("osc-dica").textContent = osc.erro || (osc.alvo != null ? `Carrega num pad da placa para pôr a ponta ${osc.alvo + 1}.` : "");
+  $("osc-dica").textContent = osc.erro || (osc.alvo != null ? t("osc_probe_hint", osc.alvo + 1) : "");
 }
 
 async function oscPorPonta(i, pad) {
@@ -2855,16 +2864,16 @@ async function oscLer() {
     if (osc.single && corpo.trigger && d.disparo == null) return; // à espera do trigger
     osc.dados = d;
     if (osc.single) { osc.run = false; osc.single = false; oscEstado(); }
-    const notas = [d.passo_s ? `Lógicos: resolução do passo do relógio (${oscTempo(d.passo_s)}).` : "Tempo real (sem relógio por passos)."];
+    const notas = [d.passo_s ? t("osc_note_step", oscTempo(d.passo_s)) : t("osc_note_realtime")];
     const an = d.analogico;
-    for (const [net, porque] of Object.entries((an && an.fora) || {})) notas.push(`Sem sinal em ${net}: ${porque}.`);
-    if (an && an.erro) notas.push(`Analógicos: ${an.erro}`);
-    else if (an && an.motivo) notas.push(`Analógicos: ${an.motivo}.`);
+    for (const [net, porque] of Object.entries((an && an.fora) || {})) notas.push(t("osc_note_no_signal", net, porque));
+    if (an && an.erro) notas.push(t("osc_note_analog", an.erro));
+    else if (an && an.motivo) notas.push(t("osc_note_analog_period", an.motivo));
     else if (an && an.ativo) {
-      notas.push(`Analógicos: ngspice com passo de ${oscTempo(an.passo_max_s)} logo depois de cada mudança e maior com a placa parada; os GPIO mudam no fim de cada passo do relógio.`);
+      notas.push(t("osc_note_ngspice", oscTempo(an.passo_max_s)));
       const om = Object.keys(an.omitidos || {});
-      if (om.length) notas.push(`Sem modelo SPICE (fora do circuito): ${om.slice(0, 8).join(", ")}${om.length > 8 ? "…" : ""}.`);
-    } else if (an) notas.push("Analógicos: a arrancar o ngspice…");
+      if (om.length) notas.push(t("osc_note_no_spice", om.slice(0, 8).join(", ") + (om.length > 8 ? "…" : "")));
+    } else if (an) notas.push(t("osc_note_starting"));
     $("osc-nota").textContent = notas.join(" ");
     oscDesenhar();
   } catch (e) { /* a janela pode estar a mudar de fase */ }
@@ -2912,13 +2921,13 @@ function oscDesenhar() {
       g.fillStyle = cor; g.font = "11px ui-monospace, Menlo, monospace";
       g.fillText(`${i + 1} ${osc.pontas[i].ponta}  ${oscNome(nome)}  ${oscVolt(lo)} … ${oscVolt(hi)}`, 4, faixa * i + 12);
       // A net não existe para o ngspice (só liga a peças sem modelo): dizê-lo em vez de um canal vazio.
-      if (c.fora && !c.pontos.length) g.fillText(`sem sinal: ${c.fora}`, 4, yZ + 4);
+      if (c.fora && !c.pontos.length) g.fillText(t("osc_no_signal", c.fora), 4, yZ + 4);
       return;
     }
     const Y = (v) => (v === 1 ? yA : v === 0 ? yB : yZ);
     if (c.denso) { // relógio rápido demais para esta base de tempo: uma faixa, como num osciloscópio real
       g.fillStyle = cor; g.globalAlpha = 0.35; g.fillRect(0, yA, W, yB - yA); g.globalAlpha = 1;
-      g.fillText(`${i + 1} ${osc.pontas[i].ponta}  ${oscNome(nome)}  ${oscFreq(c.frequencia_hz)} (base de tempo larga: aproxima para ver os flancos)`, 4, faixa * i + 12);
+      g.fillText(`${i + 1} ${osc.pontas[i].ponta}  ${oscNome(nome)}  ${oscFreq(c.frequencia_hz)} ${t("osc_wide_timebase")}`, 4, faixa * i + 12);
       return;
     }
     g.strokeStyle = cor; g.lineWidth = 1.6; g.setLineDash([]);
@@ -2934,8 +2943,8 @@ function oscDesenhar() {
     g.lineTo(W, Y(v));
     g.stroke();
     g.fillStyle = cor; g.font = "11px ui-monospace, Menlo, monospace";
-    const extra = c.relogio ? `  ${oscFreq(c.frequencia_hz)}${c.parado ? ", parado (sem VDD ou EN em baixo)" : ""}`
-      : c.bitrate ? `  ${(+(c.bitrate / 1000).toFixed(1)).toString().replace(".", ",")} kbit/s` : "";
+    const extra = c.relogio ? `  ${oscFreq(c.frequencia_hz)}${c.parado ? t("osc_stopped") : ""}`
+      : c.bitrate ? `  ${fmtNum(c.bitrate / 1000, 1)} kbit/s` : "";
     g.fillText(`${i + 1} ${osc.pontas[i].ponta}  ${oscNome(nome)}${extra}`, 4, faixa * i + 12);
     // tramas CAN por cima do traço
     for (const [a, b, txt] of c.tramas || []) {
@@ -2975,15 +2984,15 @@ function oscDesenhar() {
     const m = d.canais[nome].medidas;
     if (d.canais[nome].analogico) {
       const c = OSC_CORES[i];
-      med.push(`<div style="color:${c}">${i + 1}: Vpp ${oscVolt(m.v_pp)}</div>`, `<div style="color:${c}">Vmáx ${oscVolt(m.v_max)}  Vmín ${oscVolt(m.v_min)}</div>`,
+      med.push(`<div style="color:${c}">${i + 1}: Vpp ${oscVolt(m.v_pp)}</div>`, `<div style="color:${c}">Vmax ${oscVolt(m.v_max)}  Vmin ${oscVolt(m.v_min)}</div>`,
         `<div style="color:${c}">Vrms ${oscVolt(m.v_rms)}  f ${oscFreq(m.frequencia_hz)}</div>`,
-        `<div style="color:${c}">subida ${m.subida_s != null ? oscTempo(m.subida_s) : "—"}  descida ${m.descida_s != null ? oscTempo(m.descida_s) : "—"}</div>`);
+        `<div style="color:${c}">${esc(t("osc_rise"))} ${m.subida_s != null ? oscTempo(m.subida_s) : "—"}  ${esc(t("osc_fall"))} ${m.descida_s != null ? oscTempo(m.descida_s) : "—"}</div>`);
       return;
     }
     med.push(`<div style="color:${OSC_CORES[i]}">${i + 1}: f ${oscFreq(m.frequencia_hz)}</div>`,
       `<div style="color:${OSC_CORES[i]}">T ${m.periodo_s != null ? oscTempo(m.periodo_s) : "—"}</div>`,
-      `<div style="color:${OSC_CORES[i]}">duty ${m.duty != null ? (m.duty * 100).toFixed(1).replace(".", ",") + " %" : "—"}</div>`,
-      `<div style="color:${OSC_CORES[i]}">+L ${m.largura_alto_s != null ? oscTempo(m.largura_alto_s) : "—"}  ${m.flancos} fl.</div>`);
+      `<div style="color:${OSC_CORES[i]}">duty ${m.duty != null ? fmtNum(m.duty * 100, 1) + " %" : "—"}</div>`,
+      `<div style="color:${OSC_CORES[i]}">+L ${m.largura_alto_s != null ? oscTempo(m.largura_alto_s) : "—"}  ${m.flancos} ${esc(t("osc_edges"))}</div>`);
   });
   if (osc.cursores) {
     const dt = (osc.x2 - osc.x1) * (t1 - t0);
@@ -3066,13 +3075,13 @@ function addSerial(line) {
 
 function setRunning(on, texto) {
   const e = $("estado");
-  e.textContent = texto || (on ? "a correr" : "parado");
+  e.textContent = texto || t(on ? "state_running" : "state_stopped");
   e.className = "pill " + (on ? "on" : "off");
 }
 
 function setUnpowered(motivo) {
-  if (fase === "simular") setRunning(false, "sem alimentação");
-  faixa("energia", "A placa não arranca: " + motivo);
+  if (fase === "simular") setRunning(false, t("state_unpowered"));
+  faixa("energia", t("board_no_boot", motivo));
 }
 
 let emBrownout = false; // o MCU parado, sem tensão ou com o EN à massa
@@ -3189,7 +3198,7 @@ function mostrarTodosAvisos(todos) {
   });
   const b = $("avisos-mais");
   b.hidden = !escondidos && !(todos && linhas.some((li, i) => i >= AVISOS_A_VISTA && !li.classList.contains("erro")));
-  b.textContent = todos ? "Mostrar menos" : `Mostrar mais ${escondidos}`;
+  b.textContent = todos ? t("show_less") : t("show_more", escondidos);
 }
 $("avisos-mais").addEventListener("click", () => mostrarTodosAvisos(!todosAvisos));
 
@@ -3200,11 +3209,11 @@ function renderAvisos(s) {
   const cobre = s.origem === "cobre da PCB";
   $("navisos").textContent = s.avisos.length || "";
   $("navisos").classList.toggle("mau", erros > 0);
-  $("resumo").innerHTML = (erros ? `<b class="mau">${erros} erro${erros > 1 ? "s" : ""}</b>. `
-      : cobre && noCobre ? `<b class="medio">Cobre com ${noCobre} aviso${noCobre > 1 ? "s" : ""}</b>. `
-      : cobre ? '<b class="bom">Cobre igual ao esquemático</b>. ' : "")
-    + (cobre ? "A simulação segue o cobre da PCB, não o esquemático." : "Sem .kicad_pcb: ligações só do esquemático.");
-  if (!s.avisos.length) av.innerHTML = '<li class="vazio">Sem avisos.</li>';
+  $("resumo").innerHTML = (erros ? `<b class="mau">${erros} ${t(erros > 1 ? "error_many" : "error_one")}</b>. `
+      : cobre && noCobre ? `<b class="medio">${t("copper_warnings", noCobre, noCobre > 1 ? "s" : "")}</b>. `
+      : cobre ? `<b class="bom">${esc(t("copper_ok"))}</b>. ` : "")
+    + t(cobre ? "sim_follows_copper" : "sim_no_pcb");
+  if (!s.avisos.length) av.innerHTML = `<li class="vazio">${esc(t("no_warnings_dot"))}</li>`;
   s.avisos.forEach((a, i) => {
     const li = document.createElement("li");
     li.className = a.gravidade;
@@ -3215,7 +3224,7 @@ function renderAvisos(s) {
       li.classList.add("loc");
       const o = document.createElement("span");
       o.className = "onde";
-      o.textContent = "mostrar na placa";
+      o.textContent = t("show_on_board_lower");
       li.appendChild(o);
       li.addEventListener("click", () => focusOn(i));
     }
@@ -3224,7 +3233,7 @@ function renderAvisos(s) {
   mostrarTodosAvisos(todosAvisos);
 }
 
-function mostrarTempo(t) { if (t != null) $("tempo").textContent = t.toFixed(1).replace(".", ",") + " s"; }
+function mostrarTempo(t) { if (t != null) $("tempo").textContent = fmtNum(t, 1) + " s"; }
 
 async function init() {
   const pedido = new URLSearchParams(location.search).get("fase"); // vindo do Início: ?fase=simular
@@ -3266,13 +3275,13 @@ async function init() {
   $("loading").remove();
 
   semPlaca = !(pcb && pcb.contorno);
-  if (!s.perifericos.some((p) => p.local === "externo" || semPlaca)) $("externos").innerHTML = '<div class="empty">Nenhum periférico ligado aos conectores.</div>';
+  if (!s.perifericos.some((p) => p.local === "externo" || semPlaca)) $("externos").innerHTML = `<div class="empty">${esc(t("no_external_periph"))}</div>`;
   s.perifericos.forEach(applyCard);
   renderAvisos(s);
   if (pcb && pcb.contorno) buildMarkers(s.avisos);
   if (pcb && pcb.componentes) loadModels(pcb);
   if (comFases && s.fase !== "simular") (s.registo || []).forEach(addSerial); // a compilação (ou a última, se falhou)
-  if (s.erro) addSerial("Erro: " + s.erro);
+  if (s.erro) addSerial(t("error_prefix", s.erro));
   s.serie.forEach(addSerial);
   carregarConfig().catch(() => {});
   ligarApi();
@@ -3292,11 +3301,11 @@ async function init() {
       else if (ev.dados.estado === "sem alimentação") setUnpowered(ev.dados.motivo || "");
       else if (ev.dados.estado === "brownout" || ev.dados.estado === "em reset") { // sem tensão, ou com o EN à massa
         // O texto de cima é de antes: a partir daqui o firmware está parado.
-        if (!emBrownout) addSerial("— " + ev.dados.estado + ": " + (ev.dados.motivo || "o MCU ficou sem tensão") + " O firmware parou. —");
+        if (!emBrownout) addSerial(t("brownout_msg", ev.dados.estado, ev.dados.motivo || t("brownout_default")));
         emBrownout = true;
         setRunning(false, ev.dados.estado);
       } else {
-        if (emBrownout && ev.dados.estado === "a correr") addSerial("— tensão reposta: o MCU reinicia. —");
+        if (emBrownout && ev.dados.estado === "a correr") addSerial(t("power_restored"));
         emBrownout = false;
         setRunning(ev.dados.estado === "a correr");
       }
@@ -3304,7 +3313,7 @@ async function init() {
   };
   es.onmessage = (m) => tratar(JSON.parse(m.data));
   fila.filter((ev) => ev.n > (s.n || 0)).forEach(tratar); // os outros já estão no estado que se leu
-  es.onerror = () => { if (fase === "simular") setRunning(false, "sem ligação"); };
+  es.onerror = () => { if (fase === "simular") setRunning(false, t("state_disconnected")); };
   es.onopen = async () => { // a ligação caiu e voltou (o Mac adormeceu): o que aconteceu entretanto não chegou
     const e = await recarregarEstado();
     if (comFases && e.fase !== fase) { mostrarFase(e.fase, e.erro); mostrarEstado(e); }
@@ -3326,16 +3335,16 @@ resize();
 // ---------------------------------------------------------------------------
 // Abas (abas.js). Uma aba nova: um registarAba aqui e, se for de página, a <section class="Pagina"> no app.html.
 
-registarAba({ id: "placa", nome: "Placa", dica: "A placa em 3D, como vai ser fabricada", icone: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>' });
-registarAba({ id: "energia", nome: "Energia", dica: "Por onde passa a potência, das fontes às peças", pagina: true, icone: '<path d="M13 2 5 13.5h6L10 22l9-12h-6.5z"/>',
+registarAba({ id: "placa", nome: t("tab_board"), dica: t("tab_board_tip"), icone: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>' });
+registarAba({ id: "energia", nome: t("tab_power"), dica: t("tab_power_tip"), pagina: true, icone: '<path d="M13 2 5 13.5h6L10 22l9-12h-6.5z"/>',
   abrir: () => enAbrir(true), fechar: () => enAbrir(false) });
-registarAba({ id: "cobre", nome: "Cobre", dica: "A corrente em cada pista, a queda e o aquecimento", icone: '<circle cx="5" cy="18" r="2.6"/><circle cx="19" cy="6" r="2.6"/><path d="M7.6 18H12l3-3V9l1.4-1.6"/>',
+registarAba({ id: "cobre", nome: t("tab_copper"), dica: t("tab_copper_tip"), icone: '<circle cx="5" cy="18" r="2.6"/><circle cx="19" cy="6" r="2.6"/><path d="M7.6 18H12l3-3V9l1.4-1.6"/>',
   abrir: () => cobAbrir(true), fechar: () => cobAbrir(false) });
-registarAba({ id: "calor", nome: "Calor", dica: "A temperatura da placa e de cada peça (regime permanente)", icone: '<path d="M14 14.5V5a2.5 2.5 0 0 0-5 0v9.5a4.5 4.5 0 1 0 5 0z"/><path d="M11.5 9v8.5"/>',
+registarAba({ id: "calor", nome: t("tab_heat"), dica: t("tab_heat_tip"), icone: '<path d="M14 14.5V5a2.5 2.5 0 0 0-5 0v9.5a4.5 4.5 0 1 0 5 0z"/><path d="M11.5 9v8.5"/>',
   abrir: () => terAbrir(true), fechar: () => terAbrir(false) });
-registarAba({ id: "firmware", nome: "Firmware", dica: "Os pinos do MCU, porque é que corre e a porta série", pagina: true, icone: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+registarAba({ id: "firmware", nome: t("tab_firmware"), dica: t("tab_firmware_tip"), pagina: true, icone: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
   abrir: () => fwAbrir(true), fechar: () => fwAbrir(false) });
-registarAba({ id: "testes", nome: "Testes", dica: "O que falhou, o que há a ver e o que ficou por testar nesta placa", icone: '<path d="m3 6 1.8 1.8L8 4.5M3 13l1.8 1.8L8 11.5"/><path d="M12 6h9M12 13h9M12 20h9M4 20h2.5"/>',
+registarAba({ id: "testes", nome: t("tab_tests"), dica: t("tab_tests_tip"), icone: '<path d="m3 6 1.8 1.8L8 4.5M3 13l1.8 1.8L8 11.5"/><path d="M12 6h9M12 13h9M12 20h9M4 20h2.5"/>',
   abrir: () => tsAbrir(true), fechar: () => tsAbrir(false) });
 quandoMudar(resize);
 $("mini-placa").addEventListener("click", () => mostrarAba("placa"));
@@ -3354,4 +3363,4 @@ renderer.setAnimationLoop((now) => {
   if (postos.length) porRotulos();
   renderer.render(scene, camera);
 });
-init().catch((e) => { $("loading").textContent = "Erro ao carregar a placa: " + e; console.error(e); });
+init().catch((e) => { $("loading").textContent = t("loading_board_error", e); console.error(e); });

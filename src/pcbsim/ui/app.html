@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="/orca/global.css">
 <link rel="stylesheet" href="/barra.css">
 <link rel="stylesheet" href="/assistente.css">
+<script src="/i18n.js"></script>
 <script type="importmap">
 { "imports": { "three": "/vendor/three.module.min.js", "three/addons/OrbitControls.js": "/vendor/OrbitControls.js", "three/addons/VRMLLoader.js": "/vendor/VRMLLoader.js" } }
 </script>
@@ -465,7 +466,7 @@
   #fw-provas .ok svg { color: var(--ok); } #fw-provas .mau svg { color: var(--err); }
   #fw-provas small { color: var(--muted); font: 12px var(--mono); }
   #fw-grelha pre { flex: 1; min-height: 0; margin: 10px 10px 0; padding: 10px; overflow: auto; background: #0c0d0f; color: #cfe3c8; border-radius: 6px; font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; -webkit-user-select: text; user-select: text; }
-  #fw-grelha pre:empty::before { content: "Ainda não saiu nada pela porta série."; color: #8a9184; }
+  #fw-grelha pre:empty::before { content: attr(data-vazio); color: #8a9184; }
   #fw-envia { flex: none; display: flex; gap: 8px; align-items: center; padding: 8px 10px 10px; }
   #fw-envia input { flex: 1; min-width: 0; height: 26px; padding: 0 9px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg-color); color: var(--ink); font: 12px var(--mono); }
   #fw-envia input:focus { outline: none; border-color: var(--accent); }
@@ -497,171 +498,172 @@
 <body>
 <div class="app">
   <div id="Barra">
-    <button class="Separador SoIcone" id="inicio" hidden title="Início: a lista de projetos (este fica aberto)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11 12 3l9 8"/><path d="M5 9.5V21h5v-6h4v6h5V9.5"/></svg></button>
-    <button class="Separador" id="sep-preparar" hidden title="Preparar: a placa, o cobre e os periféricos, sem arrancar o QEMU"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2 9 10-5 10 5-10 5z"/><path d="m2 15 10 5 10-5"/></svg><span>Preparar</span></button>
-    <button class="Separador Sel" id="sep-simular" title="Simular: compila o firmware e corre-o no QEMU"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v16l13-8z"/></svg><span>Simular</span></button>
+    <button class="Separador SoIcone" id="inicio" hidden title="Início: a lista de projetos (este fica aberto)" data-i18n-title="home_title"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11 12 3l9 8"/><path d="M5 9.5V21h5v-6h4v6h5V9.5"/></svg></button>
+    <button class="Separador" id="sep-preparar" hidden title="Preparar: a placa, o cobre e os periféricos, sem arrancar o QEMU" data-i18n-title="prepare_tab_title"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2 9 10-5 10 5-10 5z"/><path d="m2 15 10 5 10-5"/></svg><span data-i18n="prepare">Preparar</span></button>
+    <button class="Separador Sel" id="sep-simular" title="Simular: compila o firmware e corre-o no QEMU" data-i18n-title="simulate_tab_title"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v16l13-8z"/></svg><span data-i18n="simulate">Simular</span></button>
     <div class="Espaco"></div>
     <div class="Lado">
-      <button class="BotaoBarra" id="assistente-abrir" hidden aria-expanded="false" title="Conversar com a tua IA sobre esta placa">Assistente</button>
+      <button class="BotaoBarra" id="assistente-abrir" hidden aria-expanded="false" title="Conversar com a tua IA sobre esta placa" data-i18n="assistant" data-i18n-title="assistant_btn_title">Assistente</button>
       <span class="pill" id="tempo">0,0 s</span>
-      <span class="pill" id="estado">a ligar</span>
-      <button class="BotaoBarra" id="abrir" hidden>Abrir…</button>
+      <span class="pill" id="estado" data-i18n="state_booting">a ligar</span>
+      <button class="BotaoBarra" id="abrir" hidden data-i18n="open_ellipsis">Abrir…</button>
+      <select class="SeletorIdioma" id="BotaoIdioma"></select>
       <button class="BotaoIcone" id="BotaoTema"></button>
     </div>
     <!-- Botões de ação à direita, como o "Slice plate" / "Print plate" do OrcaSlicer -->
     <div class="Lado Acoes" id="acoes" hidden>
-      <button class="BotaoAcao Secundario" id="acao-parar" hidden title="Para a simulação e volta ao Preparar"><svg viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="8" rx="1" fill="currentColor"/></svg>Parar</button>
-      <button class="BotaoAcao" id="acao-simular" title="Compila o firmware e corre-o no QEMU"><svg viewBox="0 0 12 12"><path d="M3 1.5v9l7.5-4.5z" fill="currentColor"/></svg><span>Simular placa</span></button>
+      <button class="BotaoAcao Secundario" id="acao-parar" hidden title="Para a simulação e volta ao Preparar" data-i18n="stop" data-i18n-title="stop_title"><svg viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="8" rx="1" fill="currentColor"/></svg>Parar</button>
+      <button class="BotaoAcao" id="acao-simular" title="Compila o firmware e corre-o no QEMU" data-i18n-title="simulate_tab_title"><svg viewBox="0 0 12 12"><path d="M3 1.5v9l7.5-4.5z" fill="currentColor"/></svg><span data-i18n="simulate_board">Simular placa</span></button>
     </div>
   </div>
   <div id="Abas">
-    <div id="abas-lista" role="tablist" aria-label="Vistas da placa"></div>
+    <div id="abas-lista" role="tablist" aria-label="Vistas da placa" data-i18n-aria-label="board_views_label"></div>
     <div class="Instrumentos">
-      <button class="Inst" type="button" id="mm-abrir" title="Multímetro: V, A, Ω, continuidade e díodo nos pads da placa"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><rect x="8" y="5" width="8" height="5" rx="1"/><circle cx="12" cy="16" r="3"/><path d="m12 16 1.5-1.5"/></svg><span>Multímetro</span></button>
-      <button class="Inst" type="button" id="osc-abrir" title="Osciloscópio: GPIOs e UART (lógico) e a tensão de qualquer net (analógico, com o ngspice)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M5 14h3l2-6 3 8 2-4h4"/></svg><span>Osciloscópio</span></button>
+      <button class="Inst" type="button" id="mm-abrir" title="Multímetro: V, A, Ω, continuidade e díodo nos pads da placa" data-i18n-title="multimeter_title"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><rect x="8" y="5" width="8" height="5" rx="1"/><circle cx="12" cy="16" r="3"/><path d="m12 16 1.5-1.5"/></svg><span data-i18n="multimeter">Multímetro</span></button>
+      <button class="Inst" type="button" id="osc-abrir" title="Osciloscópio: GPIOs e UART (lógico) e a tensão de qualquer net (analógico, com o ngspice)" data-i18n-title="oscilloscope_title"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M5 14h3l2-6 3 8 2-4h4"/></svg><span data-i18n="oscilloscope">Osciloscópio</span></button>
     </div>
   </div>
   <main id="view">
     <div class="Ferramentas" id="ferramentas">
       <div class="seg" id="vistas">
-        <button data-v="iso" class="sel" title="Vista 3D"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/></svg></button>
-        <button data-v="topo" title="Vista de cima"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><rect x="4" y="12" width="16" height="8" rx="1.5"/><path d="M12 2.5v7M9 6.5l3 3 3-3"/></svg></button>
-        <button data-v="baixo" title="Vista de baixo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><rect x="4" y="4" width="16" height="8" rx="1.5"/><path d="M12 21.5v-7M9 17.5l3-3 3 3"/></svg></button>
+        <button data-v="iso" class="sel" title="Vista 3D" data-i18n-title="view_3d"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/></svg></button>
+        <button data-v="topo" title="Vista de cima" data-i18n-title="view_top"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><rect x="4" y="12" width="16" height="8" rx="1.5"/><path d="M12 2.5v7M9 6.5l3 3 3-3"/></svg></button>
+        <button data-v="baixo" title="Vista de baixo" data-i18n-title="view_bottom"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><rect x="4" y="4" width="16" height="8" rx="1.5"/><path d="M12 21.5v-7M9 17.5l3-3 3 3"/></svg></button>
       </div>
     </div>
-    <div id="loading">A carregar a placa…</div>
+    <div id="loading" data-i18n="loading_board">A carregar a placa…</div>
     <div id="tip"></div>
     <div id="banner"></div>
     <div id="modelos"></div>
     <div id="sem-modelo" hidden>
-      <div class="topo"><b>Modelos 3D em falta e criados</b><button class="mini" id="sm-fechar">Fechar</button></div>
+      <div class="topo"><b data-i18n="models3d_dialog_title">Modelos 3D em falta e criados</b><button class="mini" id="sm-fechar" data-i18n="close">Fechar</button></div>
       <div class="nota" id="sm-nota"></div>
       <ul id="sm-lista"></ul>
       <div class="erro" id="sm-erro"></div>
     </div>
     <section class="Pagina" id="aba-energia" hidden>
       <header>
-        <div class="txt"><h3 id="en-titulo">Energia</h3><p id="en-sub"></p><p class="err" id="en-aviso"></p></div>
-        <div class="Seg" id="en-modo" role="group" aria-label="Estado da placa"><button type="button" class="sel" data-tudo="" title="Como a placa está agora">Agora</button><button type="button" data-tudo="1" title="Cada saída do MCU no nível que mais gasta">Tudo ligado</button></div>
+        <div class="txt"><h3 id="en-titulo" data-i18n="power">Energia</h3><p id="en-sub"></p><p class="err" id="en-aviso"></p></div>
+        <div class="Seg" id="en-modo" role="group" aria-label="Estado da placa" data-i18n-aria-label="board_state_label"><button type="button" class="sel" data-tudo="" title="Como a placa está agora" data-i18n="now" data-i18n-title="now_title">Agora</button><button type="button" data-tudo="1" title="Cada saída do MCU no nível que mais gasta" data-i18n="all_on" data-i18n-title="all_on_title">Tudo ligado</button></div>
       </header>
       <div id="en-diagrama"></div>
-      <div id="en-vazio" hidden><b>A placa não recebe energia</b><span>Liga uma fonte ou uma bateria a um conector em Periféricos.</span></div>
+      <div id="en-vazio" hidden><b data-i18n="board_unpowered">A placa não recebe energia</b><span data-i18n="board_unpowered_hint">Liga uma fonte ou uma bateria a um conector em Periféricos.</span></div>
       <div id="en-legenda"></div>
     </section>
     <section class="Pagina" id="aba-firmware" hidden>
       <header>
-        <div class="txt"><h3 id="fw-titulo">Firmware</h3><p id="fw-sub"></p><p class="err" id="fw-escolha" role="status"></p></div>
-        <button class="mini" type="button" id="fw-esquecer" title="Voltar ao código do projeto" hidden>Deixar de usar este ficheiro</button>
-        <button class="mini" type="button" id="fw-escolher" title="Correr um .hex, .elf ou .bin que já compilaste" hidden>Escolher firmware…</button>
-        <button class="mini" type="button" id="fw-reiniciar" title="Como um toque no botão de reset (EN)" hidden>Reiniciar</button>
+        <div class="txt"><h3 id="fw-titulo" data-i18n="firmware">Firmware</h3><p id="fw-sub"></p><p class="err" id="fw-escolha" role="status"></p></div>
+        <button class="mini" type="button" id="fw-esquecer" title="Voltar ao código do projeto" data-i18n="forget_firmware" data-i18n-title="forget_firmware_title" hidden>Deixar de usar este ficheiro</button>
+        <button class="mini" type="button" id="fw-escolher" title="Correr um .hex, .elf ou .bin que já compilaste" data-i18n="choose_firmware" data-i18n-title="choose_firmware_title" hidden>Escolher firmware…</button>
+        <button class="mini" type="button" id="fw-reiniciar" title="Como um toque no botão de reset (EN)" data-i18n="restart" data-i18n-title="reset_en_title" hidden>Reiniciar</button>
       </header>
       <div id="fw-grelha">
-        <div class="Quadro" id="fw-pinos-quadro"><h4>Pinos usados <span id="fw-conta"></span></h4>
-          <div class="Rola"><table><thead><tr><th scope="col">Pino</th><th scope="col">No código</th><th scope="col">Nível</th><th scope="col">Tensão</th><th scope="col">Na placa</th></tr></thead><tbody id="fw-pinos"></tbody></table><p id="fw-nota"></p></div></div>
-        <div class="Quadro" id="fw-provas-quadro"><h4 id="fw-provas-titulo">O que o chip precisa</h4><ul id="fw-provas"></ul></div>
-        <div class="Quadro" id="fw-serie-quadro"><h4>Porta série</h4><pre id="fw-serie"></pre>
-          <form id="fw-envia"><input id="fw-linha" type="text" maxlength="500" autocomplete="off" spellcheck="false" aria-label="Linha para o firmware" placeholder="Escreve uma linha para o firmware"><button class="mini prim" id="fw-enviar">Enviar</button></form><div id="fw-envia-erro" role="alert"></div></div>
+        <div class="Quadro" id="fw-pinos-quadro"><h4><span data-i18n="pins_used">Pinos usados</span> <span id="fw-conta"></span></h4>
+          <div class="Rola"><table><thead><tr><th scope="col" data-i18n="col_pin">Pino</th><th scope="col" data-i18n="col_in_code">No código</th><th scope="col" data-i18n="col_level">Nível</th><th scope="col" data-i18n="col_voltage">Tensão</th><th scope="col" data-i18n="col_on_board">Na placa</th></tr></thead><tbody id="fw-pinos"></tbody></table><p id="fw-nota"></p></div></div>
+        <div class="Quadro" id="fw-provas-quadro"><h4 id="fw-provas-titulo" data-i18n="chip_needs">O que o chip precisa</h4><ul id="fw-provas"></ul></div>
+        <div class="Quadro" id="fw-serie-quadro"><h4 data-i18n="serial_port">Porta série</h4><pre id="fw-serie" data-vazio="Ainda não saiu nada pela porta série." data-i18n-vazio="serial_empty"></pre>
+          <form id="fw-envia"><input id="fw-linha" type="text" maxlength="500" autocomplete="off" spellcheck="false" aria-label="Linha para o firmware" data-i18n-aria-label="serial_aria" placeholder="Escreve uma linha para o firmware" data-i18n-placeholder="serial_placeholder"><button class="mini prim" id="fw-enviar" data-i18n="send">Enviar</button></form><div id="fw-envia-erro" role="alert"></div></div>
       </div>
     </section>
-    <button id="mini-placa" type="button" title="Voltar à placa em 3D"><span>Ver a placa em 3D</span></button>
+    <button id="mini-placa" type="button" title="Voltar à placa em 3D" data-i18n-title="back_to_3d_title"><span data-i18n="see_board_3d">Ver a placa em 3D</span></button>
     <div id="calor-ctl">
-      <div class="Seg" id="ter-modo" role="group" aria-label="Estado da placa"><button type="button" class="sel" data-tudo="" title="Como a placa está agora">Agora</button><button type="button" data-tudo="1" title="Cada saída do MCU no nível que mais gasta">Tudo ligado</button></div>
-      <label>Ambiente <input id="ter-amb" type="number" value="25" step="1"> °C</label>
+      <div class="Seg" id="ter-modo" role="group" aria-label="Estado da placa" data-i18n-aria-label="board_state_label"><button type="button" class="sel" data-tudo="" title="Como a placa está agora" data-i18n="now" data-i18n-title="now_title">Agora</button><button type="button" data-tudo="1" title="Cada saída do MCU no nível que mais gasta" data-i18n="all_on" data-i18n-title="all_on_title">Tudo ligado</button></div>
+      <label><span data-i18n="ambient">Ambiente</span> <input id="ter-amb" type="number" value="25" step="1"> °C</label>
     </div>
     <div id="cobre-ctl">
-      <div class="Seg" id="cb-camadas" role="group" aria-label="Camada"></div>
-      <div class="Seg" id="cb-grandeza" role="group" aria-label="O que a cor mostra"><button type="button" class="sel" data-g="corrente" title="A corrente por secção de cada pista">Corrente</button><button type="button" data-g="queda" title="A tensão que se perde desde a fonte da net">Queda</button><button type="button" data-g="aquecimento" title="Quanto cada pista aquece acima da placa (IPC-2221)">Aquecimento</button></div>
-      <div class="Seg" id="cb-modo" role="group" aria-label="Estado da placa"><button type="button" class="sel" data-tudo="" title="Como a placa está agora">Agora</button><button type="button" data-tudo="1" title="Cada saída do MCU no nível que mais gasta">Tudo ligado</button></div>
+      <div class="Seg" id="cb-camadas" role="group" aria-label="Camada" data-i18n-aria-label="layer"></div>
+      <div class="Seg" id="cb-grandeza" role="group" aria-label="O que a cor mostra" data-i18n-aria-label="color_shows_label"><button type="button" class="sel" data-g="corrente" title="A corrente por secção de cada pista" data-i18n="current" data-i18n-title="current_title">Corrente</button><button type="button" data-g="queda" title="A tensão que se perde desde a fonte da net" data-i18n="drop" data-i18n-title="drop_title">Queda</button><button type="button" data-g="aquecimento" title="Quanto cada pista aquece acima da placa (IPC-2221)" data-i18n="heating" data-i18n-title="heating_title">Aquecimento</button></div>
+      <div class="Seg" id="cb-modo" role="group" aria-label="Estado da placa" data-i18n-aria-label="board_state_label"><button type="button" class="sel" data-tudo="" title="Como a placa está agora" data-i18n="now" data-i18n-title="now_title">Agora</button><button type="button" data-tudo="1" title="Cada saída do MCU no nível que mais gasta" data-i18n="all_on" data-i18n-title="all_on_title">Tudo ligado</button></div>
     </div>
     <div class="Instrumento" id="cobre-nets">
-      <div class="TituloInst"><b>Nets com mais corrente</b><span id="cb-quando">agora</span></div>
+      <div class="TituloInst"><b data-i18n="nets_most_current">Nets com mais corrente</b><span id="cb-quando" data-i18n="now_lower">agora</span></div>
       <div class="Corpo">
-        <table><thead><tr><th scope="col">Net</th><th scope="col">Corrente</th><th scope="col" title="No pedaço de pista ou via mais apertado">A/mm²</th><th scope="col" title="A maior queda de tensão no cobre desta net">Queda</th></tr></thead><tbody id="cobre-lista"></tbody></table>
+        <table><thead><tr><th scope="col" data-i18n="col_net">Net</th><th scope="col" data-i18n="current">Corrente</th><th scope="col" title="No pedaço de pista ou via mais apertado" data-i18n-title="col_density_title">A/mm²</th><th scope="col" title="A maior queda de tensão no cobre desta net" data-i18n="drop" data-i18n-title="col_drop_title">Queda</th></tr></thead><tbody id="cobre-lista"></tbody></table>
         <div class="nota-inst" id="cb-nota"></div>
       </div>
     </div>
     <div id="cobre-escala"><span>0</span><i></i><span id="cb-max">—</span><small id="cb-unidade"></small></div>
-    <aside id="testes" aria-label="Resultado dos testes">
-      <header><h3 id="ts-titulo" role="status">A testar a placa…</h3></header>
+    <aside id="testes" aria-label="Resultado dos testes" data-i18n-aria-label="test_results_label">
+      <header><h3 id="ts-titulo" role="status" data-i18n="testing_board">A testar a placa…</h3></header>
       <div id="ts-contas"></div>
       <div id="ts-mudou" hidden>
-        <div class="Seg" id="ts-modo" role="group" aria-label="O que mostrar"><button type="button" class="sel" data-mudou="" title="Todas as provas desta versão da placa">Tudo</button><button type="button" data-mudou="1" title="Só o que é diferente de outra versão da placa">O que mudou</button></div>
+        <div class="Seg" id="ts-modo" role="group" aria-label="O que mostrar" data-i18n-aria-label="what_to_show"><button type="button" class="sel" data-mudou="" title="Todas as provas desta versão da placa" data-i18n="all_tests" data-i18n-title="all_tests_title">Tudo</button><button type="button" data-mudou="1" title="Só o que é diferente de outra versão da placa" data-i18n="what_changed" data-i18n-title="what_changed_title">O que mudou</button></div>
         <span id="ts-resumo"></span>
-        <label id="ts-desde" hidden>desde <select id="ts-com" title="A versão da placa com que se compara: quando foi gravada, e o que lá havia por resolver"></select></label>
+        <label id="ts-desde" hidden><span data-i18n="since">desde</span> <select id="ts-com" title="A versão da placa com que se compara: quando foi gravada, e o que lá havia por resolver" data-i18n-title="compare_version_title"></select></label>
       </div>
       <div id="ts-listas"></div>
-      <footer><span id="ts-cenarios" role="status"></span><button class="mini" type="button" id="ts-correr" hidden>Correr os cenários</button><button class="mini prim" type="button" id="ts-testar">Testar outra vez</button></footer>
+      <footer><span id="ts-cenarios" role="status"></span><button class="mini" type="button" id="ts-correr" hidden data-i18n="run_scenarios">Correr os cenários</button><button class="mini prim" type="button" id="ts-testar" data-i18n="test_again">Testar outra vez</button></footer>
     </aside>
     <div id="rotulos"></div>
     <div class="Instrumento" id="calor-pecas">
-      <div class="TituloInst"><b>Peças mais quentes</b><span title="A temperatura a que cada peça estabiliza, se a placa ficar assim">regime permanente</span></div>
+      <div class="TituloInst"><b data-i18n="hottest_parts">Peças mais quentes</b><span title="A temperatura a que cada peça estabiliza, se a placa ficar assim" data-i18n="steady_state" data-i18n-title="steady_state_title">regime permanente</span></div>
       <div class="Corpo">
-        <table><thead><tr><th scope="col">Peça</th><th scope="col" id="ter-quando">Agora</th><th scope="col">Até ao máximo</th><th scope="col">Máximo</th></tr></thead><tbody id="calor-lista"></tbody></table>
+        <table><thead><tr><th scope="col" data-i18n="col_part">Peça</th><th scope="col" id="ter-quando" data-i18n="now">Agora</th><th scope="col" data-i18n="col_headroom">Até ao máximo</th><th scope="col" data-i18n="col_max">Máximo</th></tr></thead><tbody id="calor-lista"></tbody></table>
         <div class="nota-inst" id="ter-sem"></div>
       </div>
     </div>
     <div id="calor-escala"><span id="ter-min">—</span><i></i><span id="ter-max">—</span></div>
     <div class="Instrumento" id="multimetro" hidden>
-      <div class="TituloInst"><b>Multímetro</b><button class="fechar" id="mm-fechar" title="Fechar" aria-label="Fechar">✕</button></div>
+      <div class="TituloInst"><b data-i18n="multimeter">Multímetro</b><button class="fechar" id="mm-fechar" title="Fechar" aria-label="Fechar" data-i18n-title="close" data-i18n-aria-label="close">✕</button></div>
       <div class="Corpo">
         <div id="mm-visor"><div id="mm-valor">—</div><div class="det"><span id="mm-modo">V⎓</span><span id="mm-onde"></span></div></div>
         <div class="modos" id="mm-modos">
-          <button data-m="v" class="botao sel" title="Tensão contínua entre as pontas">V⎓</button><button data-m="a" class="botao" title="Corrente numa peça: carrega na peça">A</button><button data-m="ohm" class="botao" title="Resistência (placa sem energia)">Ω</button><button data-m="continuidade" class="botao" title="Continuidade: apita abaixo de 30 Ω (placa sem energia)" aria-label="Continuidade"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1.6" fill="currentColor"/><path d="M10 8a6 6 0 0 1 0 8M14 5a10 10 0 0 1 0 14"/></svg></button><button data-m="diodo" class="botao" title="Díodo: queda com 1 mA (placa sem energia)" aria-label="Díodo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h5M17 12h5M7 6v12l10-6zM17 6v12"/></svg></button>
+          <button data-m="v" class="botao sel" title="Tensão contínua entre as pontas" data-i18n-title="mm_mode_v">V⎓</button><button data-m="a" class="botao" title="Corrente numa peça: carrega na peça" data-i18n-title="mm_mode_a">A</button><button data-m="ohm" class="botao" title="Resistência (placa sem energia)" data-i18n-title="mm_mode_ohm">Ω</button><button data-m="continuidade" class="botao" title="Continuidade: apita abaixo de 30 Ω (placa sem energia)" aria-label="Continuidade" data-i18n-title="mm_mode_cont_title" data-i18n-aria-label="mm_mode_cont"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1.6" fill="currentColor"/><path d="M10 8a6 6 0 0 1 0 8M14 5a10 10 0 0 1 0 14"/></svg></button><button data-m="diodo" class="botao" title="Díodo: queda com 1 mA (placa sem energia)" aria-label="Díodo" data-i18n-title="mm_mode_diode_title" data-i18n-aria-label="mm_mode_diode"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h5M17 12h5M7 6v12l10-6zM17 6v12"/></svg></button>
         </div>
-        <div class="ponta alvo" id="mm-vermelha" title="Carrega aqui e depois num pad da placa"><i style="background:#d3271d"></i><b>—</b><span></span></div>
-        <div class="ponta" id="mm-preta" title="Carrega aqui e depois num pad da placa (por omissão, a massa)"><i style="background:#111"></i><b>GND</b><span></span></div>
-        <div class="nota-inst" id="mm-nota">Carrega num pad para pôr a ponta vermelha (⇧ + clique para a preta).</div>
+        <div class="ponta alvo" id="mm-vermelha" title="Carrega aqui e depois num pad da placa" data-i18n-title="mm_probe_red_title"><i style="background:#d3271d"></i><b>—</b><span></span></div>
+        <div class="ponta" id="mm-preta" title="Carrega aqui e depois num pad da placa (por omissão, a massa)" data-i18n-title="mm_probe_black_title"><i style="background:#111"></i><b>GND</b><span></span></div>
+        <div class="nota-inst" id="mm-nota" data-i18n="mm_hint_v">Carrega num pad para pôr a ponta vermelha (⇧ + clique para a preta).</div>
       </div>
     </div>
-    <div id="hint">Arrastar roda, botão direito move, a roda do rato aproxima</div>
+    <div id="hint" data-i18n="hint_controls">Arrastar roda, botão direito move, a roda do rato aproxima</div>
   </main>
   <div id="editor" hidden>
-    <div class="topo"><h3>Entradas e saídas ligadas aos conectores</h3>
+    <div class="topo"><h3 data-i18n="editor_title">Entradas e saídas ligadas aos conectores</h3>
       <div class="s" id="ed-ficheiro"></div></div>
     <div class="lista" id="ed-lista"></div>
     <div class="rodape">
-      <button class="mini" id="ed-add">+ Adicionar</button>
-      <select class="mini" id="ed-catalogo" hidden title="Acrescentar um periférico do catálogo (fonte, bateria, botão, ecrã...)"></select>
+      <button class="mini" id="ed-add" data-i18n="editor_add">+ Adicionar</button>
+      <select class="mini" id="ed-catalogo" hidden title="Acrescentar um periférico do catálogo (fonte, bateria, botão, ecrã...)" data-i18n-title="editor_catalog_title"></select>
       <span class="erro" id="ed-erro"></span>
-      <button class="mini" id="ed-cancelar">Cancelar</button>
-      <button class="mini" id="ed-como" hidden>Guardar como…</button>
-      <button class="mini prim" id="ed-guardar">Guardar e aplicar</button>
+      <button class="mini" id="ed-cancelar" data-i18n="cancel">Cancelar</button>
+      <button class="mini" id="ed-como" hidden data-i18n="editor_save_as">Guardar como…</button>
+      <button class="mini prim" id="ed-guardar" data-i18n="editor_save_apply">Guardar e aplicar</button>
     </div>
   </div>
   <section class="Instrumento" id="osc" hidden>
-    <div class="TituloInst"><b>Osciloscópio</b><button class="fechar" id="osc-fechar" title="Fechar" aria-label="Fechar">✕</button></div>
+    <div class="TituloInst"><b data-i18n="oscilloscope">Osciloscópio</b><button class="fechar" id="osc-fechar" title="Fechar" aria-label="Fechar" data-i18n-title="close" data-i18n-aria-label="close">✕</button></div>
     <div class="Corpo">
       <div class="visor">
         <div class="ecra"><canvas id="osc-ecra"></canvas><span class="estado-osc run" id="osc-estado">RUN</span></div>
         <div class="medidas" id="osc-medidas"></div>
       </div>
       <div class="ctl">
-        <div class="ponta ponta-osc" id="osc-c0" data-i="0" title="Carrega aqui e depois num pad da placa"><i style="background:#f5d90a"></i><b>—</b><span></span><button class="modo" title="Lógico (L), analógico com o ngspice (A) ou UART (U)" hidden></button><button class="tirar" title="Tirar a ponta" hidden>✕</button></div>
-        <div class="ponta ponta-osc" id="osc-c1" data-i="1" title="Carrega aqui e depois num pad da placa"><i style="background:#22d3ee"></i><b>—</b><span></span><button class="modo" title="Lógico (L), analógico com o ngspice (A) ou UART (U)" hidden></button><button class="tirar" title="Tirar a ponta" hidden>✕</button></div>
-        <div class="ponta ponta-osc" id="osc-c2" data-i="2" title="Carrega aqui e depois num pad da placa"><i style="background:#e879f9"></i><b>—</b><span></span><button class="modo" title="Lógico (L), analógico com o ngspice (A) ou UART (U)" hidden></button><button class="tirar" title="Tirar a ponta" hidden>✕</button></div>
-        <div class="ponta ponta-osc" id="osc-c3" data-i="3" title="Carrega aqui e depois num pad da placa"><i style="background:#60a5fa"></i><b>—</b><span></span><button class="modo" title="Lógico (L), analógico com o ngspice (A) ou UART (U)" hidden></button><button class="tirar" title="Tirar a ponta" hidden>✕</button></div>
+        <div class="ponta ponta-osc" id="osc-c0" data-i="0" title="Carrega aqui e depois num pad da placa" data-i18n-title="osc_probe_title"><i style="background:#f5d90a"></i><b>—</b><span></span><button class="modo" title="Lógico (L), analógico com o ngspice (A) ou UART (U)" data-i18n-title="osc_mode_title" hidden></button><button class="tirar" title="Tirar a ponta" data-i18n-title="osc_remove_probe" hidden>✕</button></div>
+        <div class="ponta ponta-osc" id="osc-c1" data-i="1" title="Carrega aqui e depois num pad da placa" data-i18n-title="osc_probe_title"><i style="background:#22d3ee"></i><b>—</b><span></span><button class="modo" title="Lógico (L), analógico com o ngspice (A) ou UART (U)" data-i18n-title="osc_mode_title" hidden></button><button class="tirar" title="Tirar a ponta" data-i18n-title="osc_remove_probe" hidden>✕</button></div>
+        <div class="ponta ponta-osc" id="osc-c2" data-i="2" title="Carrega aqui e depois num pad da placa" data-i18n-title="osc_probe_title"><i style="background:#e879f9"></i><b>—</b><span></span><button class="modo" title="Lógico (L), analógico com o ngspice (A) ou UART (U)" data-i18n-title="osc_mode_title" hidden></button><button class="tirar" title="Tirar a ponta" data-i18n-title="osc_remove_probe" hidden>✕</button></div>
+        <div class="ponta ponta-osc" id="osc-c3" data-i="3" title="Carrega aqui e depois num pad da placa" data-i18n-title="osc_probe_title"><i style="background:#60a5fa"></i><b>—</b><span></span><button class="modo" title="Lógico (L), analógico com o ngspice (A) ou UART (U)" data-i18n-title="osc_mode_title" hidden></button><button class="tirar" title="Tirar a ponta" data-i18n-title="osc_remove_probe" hidden>✕</button></div>
         <div class="nota-inst nota-osc" id="osc-dica"></div>
-        <div class="linha"><span>Base</span><select id="osc-base" title="Base de tempo"></select></div>
-        <div class="linha"><span>Trigger</span><select id="osc-trig" title="Canal do trigger"></select><select id="osc-flanco" title="Flanco do trigger"><option value="subida">↑</option><option value="descida">↓</option><option value="qualquer">↕</option></select></div>
-        <div class="linha" id="osc-nivel-l" hidden><span>Nível</span><input id="osc-nivel" type="number" step="0.1" placeholder="auto"><span>V</span></div>
-        <div class="linha"><button class="botao sel" id="osc-run">Run/Stop</button><button class="botao" id="osc-single">Single</button><button class="botao" id="osc-cursores" title="Cursores X1/X2: arrasta no ecrã">Cursores</button></div>
+        <div class="linha"><span data-i18n="osc_base">Base</span><select id="osc-base" title="Base de tempo" data-i18n-title="osc_base_title"></select></div>
+        <div class="linha"><span data-i18n="osc_trigger">Trigger</span><select id="osc-trig" title="Canal do trigger" data-i18n-title="osc_trigger_title"></select><select id="osc-flanco" title="Flanco do trigger" data-i18n-title="osc_edge_title"><option value="subida">↑</option><option value="descida">↓</option><option value="qualquer">↕</option></select></div>
+        <div class="linha" id="osc-nivel-l" hidden><span data-i18n="osc_level">Nível</span><input id="osc-nivel" type="number" step="0.1" placeholder="auto" data-i18n-placeholder="osc_auto"><span>V</span></div>
+        <div class="linha"><button class="botao sel" id="osc-run">Run/Stop</button><button class="botao" id="osc-single">Single</button><button class="botao" id="osc-cursores" title="Cursores X1/X2: arrasta no ecrã" data-i18n="osc_cursors" data-i18n-title="osc_cursors_title">Cursores</button></div>
         <div class="nota-inst nota-osc" id="osc-nota"></div>
       </div>
     </div>
   </section>
   <aside>
     <section class="Seccao" id="sec-placa">
-      <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="1.5"/><path d="M9 2.5V6M12 2.5V6M15 2.5V6M9 18v3.5M12 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5" stroke-linecap="round"/></svg><span class="Nome">Placa</span><svg class="Seta" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5l3 3 3-3"/></svg></h2>
+      <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="1.5"/><path d="M9 2.5V6M12 2.5V6M15 2.5V6M9 18v3.5M12 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5" stroke-linecap="round"/></svg><span class="Nome" data-i18n="sec_board">Placa</span><svg class="Seta" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5l3 3 3-3"/></svg></h2>
       <div class="Conteudo">
         <div class="Predef">
           <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3" y="6" width="26" height="20" rx="2.5"/><rect x="16" y="10" width="9" height="8" rx="1"/><circle cx="8" cy="11" r="1.6"/><circle cx="8" cy="21" r="1.6"/><path d="M10 11h3v10h-3M16 22h9" stroke-linecap="round"/></svg>
           <div class="txt"><b id="nome">NeoSim</b><span id="mcu">MCU</span></div>
         </div>
-        <div class="LinhaPlaca"><span class="rot">Ficheiro</span><span id="ficheiro" title="">sem ficheiro .pcb_sim</span></div>
+        <div class="LinhaPlaca"><span class="rot" data-i18n="label_file">Ficheiro</span><span id="ficheiro" title="" data-i18n="no_pcb_sim_file">sem ficheiro .pcb_sim</span></div>
       </div>
     </section>
     <section class="Seccao" id="sec-verificacao">
-      <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5l8 3v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10v-6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/></svg><span class="Nome">Verificação da placa</span><span class="Conta" id="navisos"></span><svg class="Seta" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5l3 3 3-3"/></svg></h2>
+      <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5l8 3v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10v-6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/></svg><span class="Nome" data-i18n="sec_verification">Verificação da placa</span><span class="Conta" id="navisos"></span><svg class="Seta" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5l3 3 3-3"/></svg></h2>
       <div class="Conteudo">
         <div class="resumo" id="resumo"></div>
         <ul class="avisos" id="avisos"></ul>
@@ -669,14 +671,14 @@
       </div>
     </section>
     <section class="Seccao" id="sec-perifericos">
-      <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.5v5M15 2.5v5M6 7.5h12v3a6 6 0 0 1-12 0zM12 16.5v5"/></svg><span class="Nome">Periféricos <small>ligados à placa</small></span><span class="Conta" id="nperif"></span><button class="BotaoTitulo" id="editar" hidden title="Editar as entradas e saídas ligadas aos conectores"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/></svg></button><svg class="Seta" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5l3 3 3-3"/></svg></h2>
+      <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.5v5M15 2.5v5M6 7.5h12v3a6 6 0 0 1-12 0zM12 16.5v5"/></svg><span class="Nome"><span data-i18n="sec_peripherals">Periféricos</span> <small data-i18n="connected_to_board">ligados à placa</small></span><span class="Conta" id="nperif"></span><button class="BotaoTitulo" id="editar" hidden title="Editar as entradas e saídas ligadas aos conectores" data-i18n-title="edit_peripherals_title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/></svg></button><svg class="Seta" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5l3 3 3-3"/></svg></h2>
       <div class="Conteudo">
-        <div class="dica" id="dica-preparar" hidden>O firmware ainda não corre: o que mudares aqui é o estado no arranque da simulação.</div>
+        <div class="dica" id="dica-preparar" hidden data-i18n="prepare_tip">O firmware ainda não corre: o que mudares aqui é o estado no arranque da simulação.</div>
         <div class="cards" id="externos"></div>
       </div>
     </section>
     <section class="Seccao grow" id="sec-serie">
-      <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="M6.5 9l3 3-3 3M12 15h5"/></svg><span class="Nome">Monitor série</span><svg class="Seta" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5l3 3 3-3"/></svg></h2>
+      <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="M6.5 9l3 3-3 3M12 15h5"/></svg><span class="Nome" data-i18n="sec_serial">Monitor série</span><svg class="Seta" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5l3 3 3-3"/></svg></h2>
       <div class="Conteudo">
         <pre id="serie" data-vazio=""></pre>
       </div>

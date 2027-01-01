@@ -11,6 +11,7 @@
 <link rel="stylesheet" type="text/css" href="orca/home.css" />
 <link rel="stylesheet" type="text/css" href="barra.css" />
 <link rel="stylesheet" type="text/css" href="inicio.css" />
+<script type="text/javascript" src="i18n.js"></script>
 <script type="text/javascript" src="ponte.js"></script>
 <script type="text/javascript" src="orca/jquery-3.6.0.min.js"></script>
 <script type="text/javascript" src="orca/i18n.js"></script>
@@ -20,11 +21,12 @@
 
 <div id="Barra">
 	<button class="Separador SoIcone Sel" title="Início" data-i18n-title="home"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11 12 3l9 8"/><path d="M5 9.5V21h5v-6h4v6h5V9.5"/></svg></button>
-	<button class="Separador" id="SepPreparar" disabled title="Abre um projeto para o preparar" onclick="PcbsimIrProjeto('preparar')"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2 9 10-5 10 5-10 5z"/><path d="m2 15 10 5 10-5"/></svg><span data-i18n="prepare">Prepare</span></button>
-	<button class="Separador" id="SepSimular" disabled title="Abre um projeto para simular" onclick="PcbsimIrProjeto('simular')"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v16l13-8z"/></svg><span data-i18n="simulate">Simulate</span></button>
+	<button class="Separador" id="SepPreparar" disabled title="Abre um projeto para o preparar" data-i18n-title="open_to_prepare" onclick="PcbsimIrProjeto('preparar')"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2 9 10-5 10 5-10 5z"/><path d="m2 15 10 5 10-5"/></svg><span data-i18n="prepare">Prepare</span></button>
+	<button class="Separador" id="SepSimular" disabled title="Abre um projeto para simular" data-i18n-title="open_to_simulate" onclick="PcbsimIrProjeto('simular')"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v16l13-8z"/></svg><span data-i18n="simulate">Simulate</span></button>
 	<div class="Lado"><span class="Projeto" id="ProjetoAberto"></span></div>
 	<div class="Espaco"></div>
 	<div class="Lado">
+		<select class="SeletorIdioma" id="BotaoIdioma"></select>
 		<button class="BotaoIcone" id="BotaoTema" onclick="PcbsimMudarTema()"></button>
 	</div>
 </div>

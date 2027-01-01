@@ -5,54 +5,10 @@
 // que o orca/i18n.js usa) e os diálogos do pcbsim.
 "use strict";
 
-window.ORCA_UI_STRINGS = {
-  home: "Início",
-  prepare: "Preparar",
-  simulate: "Simular",
-  open_to_prepare: "Abre um projeto para o preparar",
-  open_to_simulate: "Abre um projeto para simular",
-  recent: "Projetos",
-  recently_opened: "Projetos",
-  workspace: "Espaço de trabalho",
-  workspace_note: "Os projetos importados do KiCad ficam aqui. As pastas do KiCad e do firmware só são lidas, nunca alteradas.",
-  new_project: "Novo projeto",
-  create_new_project: "Importar do KiCad",
-  open_project: "Abrir projeto",
-  clear_all: "Limpar a lista",
-  clear_all_confirm: "Tirar todos os projetos da lista? Os ficheiros ficam no disco.",
-  search: "Procurar projetos",
-  no_projects: "Ainda não há projetos",
-  no_projects_hint: "Importa a pasta de um projeto KiCad, ou abre um .pcb_sim que já tenhas.",
-  open: "Abrir",
-  rename: "Mudar o nome…",
-  open_containing_folder: "Mostrar no Finder",
-  show_in_folder: "Mostrar no Finder",
-  remove: "Tirar da lista",
-  import_kicad: "Importar projeto KiCad",
-  import_kicad_desc: "O NeoSim lê o esquemático e o cobre da PCB e cria o projeto de simulação (.pcb_sim) no espaço de trabalho.",
-  kicad_folder: "Pasta do projeto KiCad (ou o .kicad_pro)",
-  firmware_folder: "Pasta do firmware (opcional, se não estiver dentro da do KiCad)",
-  project_name: "Nome do projeto (opcional)",
-  project_name_hint: "por omissão, o nome do esquemático",
-  choose: "Escolher…",
-  reading_board: "A ler a placa…",
-  cancel: "Cancelar",
-  import: "Importar",
-  open_pcb_sim: "Abrir ficheiro .pcb_sim",
-  open_pcb_sim_desc: "O ficheiro fica onde está e passa a aparecer na lista de projetos.",
-  add: "Acrescentar",
-  rename_title: "Mudar o nome do projeto",
-  name: "Nome",
-  save: "Guardar",
-  theme_light: "Tema claro",
-  theme_dark: "Tema escuro",
-  failed: "Não foi possível",
-  ai_title: "IA (Claude Desktop)",
-  ai_connect: "Ligar ao Claude Desktop",
-  donate_title: "Apoiar o NeoSim",
-  donate_note: "O NeoSim é gratuito. Os donativos são voluntários e fazem-se no browser.",
-  donate: "Fazer um donativo",
-};
+// Os textos vêm do catálogo injetado pelo servidor (ui/i18n/{pt,en}.json via estaticos.com_tema).
+const _i18n = () => window.PcbsimI18n;
+const _t = (k, ...a) => (_i18n() ? _i18n().t(k, ...a) : k);
+window.ORCA_UI_STRINGS = window.PCBSIM_I18N_DADOS || {};
 
 const Pcbsim = { dados: { projetos: [], preferencias: {} }, porCaminho: new Map(), nomeAtual: null };
 const pcbsimApi = () => (window.pywebview && window.pywebview.api) || null;
@@ -61,8 +17,8 @@ async function PcbsimPedir(caminho, corpo) {
   const opcoes = corpo === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corpo) };
   const r = await fetch(caminho, opcoes);
   let j = {};
-  try { j = await r.json(); } catch (_) { j = { erro: `erro ${r.status}` }; }
-  if (!r.ok || j.erro) throw new Error(j.erro || `erro ${r.status}`);
+  try { j = await r.json(); } catch (_) { j = { erro: _t("error_status", r.status) }; }
+  if (!r.ok || j.erro) throw new Error(j.erro || _t("error_status", r.status));
   if (j.projetos) PcbsimGuardarDados(j);
   return j;
 }
@@ -72,7 +28,7 @@ function PcbsimGuardarDados(j) {
   Pcbsim.porCaminho = new Map();
   for (const p of j.projetos) Pcbsim.porCaminho.set(p.placas[0].pcb_sim, p);
   document.getElementById("Raiz").textContent = j.raiz || "";
-  document.getElementById("Versao").textContent = j.versao ? `versão ${j.versao}` : "";
+  document.getElementById("Versao").textContent = j.versao ? _t("version", j.versao) : "";
   PcbsimAplicarTema(j.preferencias && j.preferencias.tema);
   PcbsimMostrarAberto(j.aberto);
 }
@@ -82,8 +38,8 @@ function PcbsimMostrarAberto(aberto) {
   Pcbsim.aberto = aberto || null;
   const prep = document.getElementById("SepPreparar"), sim = document.getElementById("SepSimular");
   prep.disabled = sim.disabled = !aberto;
-  prep.title = aberto ? `Preparar: ${aberto.nome}` : T("open_to_prepare", "Open a project to prepare it");
-  sim.title = aberto ? (aberto.fase === "preparar" ? `Simular: ${aberto.nome}` : `${aberto.nome}: a simular`) : T("open_to_simulate", "Open a project to simulate");
+  prep.title = aberto ? _t("prepare_project_title", aberto.nome) : T("open_to_prepare", "Open a project to prepare it");
+  sim.title = aberto ? (aberto.fase === "preparar" ? _t("simulate_project_title", aberto.nome) : _t("simulating_project_title", aberto.nome)) : T("open_to_simulate", "Open a project to simulate");
   document.getElementById("ProjetoAberto").textContent = aberto ? aberto.nome : "";
 }
 
@@ -92,26 +48,27 @@ function PcbsimIrProjeto(fase) {
 }
 
 function PcbsimQuando(iso) {
-  if (!iso) return "nunca aberto";
+  if (!iso) return _t("never_opened");
   const d = new Date(iso);
+  const loc = _i18n() ? _i18n().locale() : "pt-PT";
   const dias = Math.floor((Date.now() - d.getTime()) / 86400000);
-  if (dias <= 0) return `aberto hoje, ${d.toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit" })}`;
-  if (dias === 1) return "aberto ontem";
-  if (dias < 7) return `aberto há ${dias} dias`;
-  return `aberto a ${d.toLocaleDateString("pt-PT")}`;
+  if (dias <= 0) return _t("opened_today", d.toLocaleTimeString(loc, { hour: "2-digit", minute: "2-digit" }));
+  if (dias === 1) return _t("opened_yesterday");
+  if (dias < 7) return _t("opened_days_ago", dias);
+  return _t("opened_on", d.toLocaleDateString(loc));
 }
 
 function PcbsimEtiquetas(p) {
   const r = (p.placas[0] && p.placas[0].resumo) || {};
   const t = [];
-  if (p.placas.length > 1) t.push({ text: `${p.placas.length} placas` });
+  if (p.placas.length > 1) t.push({ text: _t("boards_count", p.placas.length) });
   if (r.mcu) t.push({ text: r.mcu });
   const cobre = r.ilhas_cobre != null; // null: sem .kicad_pcb, só as ligações do esquemático
-  if (r.erros) t.push({ text: `${r.erros} erro${r.erros > 1 ? "s" : ""}`, kind: "err" });
-  else if (r.avisos) t.push({ text: `${r.avisos} aviso${r.avisos > 1 ? "s" : ""}`, kind: "aviso" });
-  else if (r.erros === 0 && cobre) t.push({ text: "sem avisos", kind: "ok" });
-  if (r.erros != null && !cobre) t.push({ text: "só esquemático", kind: "aviso" });
-  if (r.firmware === false && r.mcu) t.push({ text: "sem firmware", kind: "aviso" });
+  if (r.erros) t.push({ text: `${r.erros} ${_t(r.erros > 1 ? "error_many" : "error_one")}`, kind: "err" });
+  else if (r.avisos) t.push({ text: `${r.avisos} ${_t(r.avisos > 1 ? "warning_many" : "warning_one")}`, kind: "aviso" });
+  else if (r.erros === 0 && cobre) t.push({ text: _t("no_warnings"), kind: "ok" });
+  if (r.erros != null && !cobre) t.push({ text: _t("schematic_only"), kind: "aviso" });
+  if (r.firmware === false && r.mcu) t.push({ text: _t("no_firmware"), kind: "aviso" });
   return t;
 }
 
@@ -123,7 +80,7 @@ function PcbsimMostrarLista() {
     .map((p) => ({
       path: p.placas[0].pcb_sim,
       image: `/miniatura/${encodeURIComponent(p.id)}`,
-      time: p.existe ? PcbsimQuando(p.aberto) : "ficheiro em falta",
+      time: p.existe ? PcbsimQuando(p.aberto) : _t("missing_file"),
       project_name: p.nome,
       exists: p.existe,
       tags: PcbsimEtiquetas(p),
@@ -149,34 +106,32 @@ function PcbsimClaudeMostrar(e) {
   Pcbsim.claude = e;
   const t = document.getElementById("ClaudeEstado"), b = document.getElementById("ClaudeLigar");
   let texto;
-  if (!e.ligado) texto = "As ferramentas do NeoSim ainda não estão no Claude Desktop.";
-  else if (e.igual) texto = "Ligado a esta versão do NeoSim.";
-  else texto = `Ligado a outro NeoSim (${(e.atual && e.atual.command) || "?"}).`;
+  if (!e.ligado) texto = _t("claude_not_connected");
+  else if (e.igual) texto = _t("claude_connected_same");
+  else texto = _t("claude_connected_other", (e.atual && e.atual.command) || "?");
   if (e.problema) texto += " " + e.problema;
   t.textContent = texto;
   t.classList.toggle("Problema", !!e.problema);
   b.removeAttribute("data-i18n"); // senão o TranslatePage da lista punha outra vez o texto de quem ainda não ligou
-  b.textContent = !e.ligado ? T("ai_connect", "Connect to Claude Desktop") : e.igual ? "Ligar outra vez" : "Passar a esta versão";
+  b.textContent = !e.ligado ? T("ai_connect", "Connect to Claude Desktop") : e.igual ? _t("claude_reconnect") : _t("claude_switch");
 }
 
 async function PcbsimClaudeEstado() {
   try { PcbsimClaudeMostrar(await PcbsimPedir("/claude-desktop")); }
-  catch (_) { document.getElementById("ClaudeEstado").textContent = "Não consegui ler a configuração do Claude Desktop."; }
+  catch (_) { document.getElementById("ClaudeEstado").textContent = _t("claude_read_error"); }
 }
 
 function PcbsimClaudeLigar() {
   const e = Pcbsim.claude || {};
   const cmd = e.este ? `${e.este.command} ${e.este.args.join(" ")}` : "";
-  PcbsimAviso("Ligar ao Claude Desktop",
-    `Vou escrever a entrada "pcbsim" em ${e.config || "claude_desktop_config.json"} (${cmd}). O resto da configuração fica ` +
-    "igual e guardo antes uma cópia do ficheiro ao lado dele. Depois fecha o Claude Desktop (⌘Q) e volta a abri-lo.",
+  PcbsimAviso(_t("claude_connect_title"),
+    _t("claude_connect_confirm", e.config || "claude_desktop_config.json", cmd),
     async () => {
       try {
         const j = await PcbsimPedir("/claude-desktop", {});
         PcbsimClaudeMostrar(j.estado);
-        PcbsimAviso("Ligado ao Claude Desktop",
-          `Fecha o Claude Desktop (⌘Q) e volta a abri-lo para ver as ferramentas do NeoSim.` +
-          (j.copia ? ` A configuração anterior ficou em ${j.copia}.` : ""));
+        PcbsimAviso(_t("claude_connected_title"),
+          _t("claude_connected_msg") + (j.copia ? _t("claude_backup_msg", j.copia) : ""));
       } catch (err) {
         PcbsimAviso(T("failed", "Failed"), err.message);
         PcbsimClaudeEstado();
@@ -190,7 +145,7 @@ async function PcbsimDonativo() {
   const api = pcbsimApi();
   let abriu = false;
   try { abriu = !!(api && await api.donativos()); } catch (_) { /* mostra-se o endereço */ }
-  if (!abriu) PcbsimAviso(T("donate_title", "Support NeoSim"), `Não consegui abrir o browser. A página dos donativos é ${Pcbsim.dados.donativos || "a do GitHub Sponsors"}`);
+  if (!abriu) PcbsimAviso(T("donate_title", "Support NeoSim"), _t("donate_error", Pcbsim.dados.donativos || _t("github_sponsors")));
 }
 
 function PcbsimFiltrar() { PcbsimMostrarLista(); }
@@ -320,7 +275,7 @@ function PcbsimCancelarKicad() {
 function PcbsimImportarKicad(duplicar) {
   if (kicadPedido) return;
   if (!document.getElementById("KPasta").value.trim()) {
-    document.getElementById("KErro").textContent = "Escolhe a pasta do projeto KiCad.";
+    document.getElementById("KErro").textContent = _t("choose_kicad_error");
     return;
   }
   const pedido = `${Date.now()}-${Math.random()}`;
@@ -346,14 +301,14 @@ function PcbsimImportarKicad(duplicar) {
     if (j && j.duplicado) {
       // Esta pasta já está na lista: confirmar antes de criar outra cópia.
       const nomes = j.duplicado.map((p) => `«${p.nome}»`).join(", ");
-      PcbsimAviso("Já importado", `Esta pasta do KiCad já está na lista como ${nomes}. Importar outra cópia?`,
+      PcbsimAviso(_t("already_imported_title"), _t("already_imported_msg", nomes),
         () => PcbsimImportarKicad(true));
       return;
     }
     PcbsimFechar("DlgKicad");
     ["KPasta", "KFirmware", "KNome"].forEach((i) => (document.getElementById(i).value = ""));
     PcbsimMostrarLista();
-    if (j && (j.notas || []).length) PcbsimAviso("Projeto importado", j.notas.join("\n\n"));
+    if (j && (j.notas || []).length) PcbsimAviso(_t("project_imported_title"), j.notas.join("\n\n"));
   });
 }
 
@@ -395,6 +350,20 @@ async function PcbsimMudarTema() {
   PcbsimAplicarTema(novo);
   try { await PcbsimPedir("/tema", { tema: novo }); } catch (_) { /* fica só nesta janela */ }
 }
+
+document.addEventListener("DOMContentLoaded", () => {
+  if (!_i18n()) return;
+  _i18n().ligarSeletor(document.getElementById("BotaoIdioma"), (_novo, textos) => {
+    window.ORCA_UI_STRINGS = textos || window.PCBSIM_I18N_DADOS || {};
+    if (typeof TranslatePage === "function") TranslatePage();
+    _i18n().traduzirPagina();
+    if (Pcbsim.dados && Pcbsim.dados.versao) document.getElementById("Versao").textContent = _t("version", Pcbsim.dados.versao);
+    PcbsimAplicarTema(document.documentElement.dataset.tema);
+    PcbsimMostrarAberto(Pcbsim.aberto);
+    PcbsimMostrarLista();
+    if (Pcbsim.claude) PcbsimClaudeMostrar(Pcbsim.claude);
+  });
+});
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && kicadPedido) PcbsimCancelarKicad();

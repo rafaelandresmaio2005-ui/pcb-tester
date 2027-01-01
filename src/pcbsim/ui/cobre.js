@@ -1,8 +1,10 @@
 // Aba Cobre: as cores e a tabela da corrente nas pistas (dados de POST /cobre, corrente_cobre.py).
 // O desenho em 3D é no app.js; as contas são todas do servidor.
 
+const _i18n = () => (typeof window !== "undefined" ? window.PcbsimI18n : null);
+const t = (k, ...a) => (_i18n() ? _i18n().t(k, ...a) : k);
 const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-const virgula = (x, c) => x.toFixed(c).replace(".", ",");
+const virgula = (x, c) => (_i18n() ? _i18n().num(x, c) : x.toFixed(c).replace(".", ","));
 const casas = (x) => (x >= 100 ? 0 : x >= 10 ? 1 : 2);
 
 // Um troço vem em lista: [net, tipo, camada, largura, [x1, y1, x2, y2], A, A/mm², V, °C].
@@ -10,9 +12,9 @@ export const TROCO = { net: 0, tipo: 1, camada: 2, largura: 3, p: 4, a: 5 };
 
 // O que a cor mostra. `minimo`: a escala nunca acaba abaixo disto, para uma placa folgada não ficar toda laranja.
 export const GRANDEZAS = {
-  corrente: { campo: 6, k: 1, unidade: "A/mm²", minimo: 5, nota: "corrente por secção da pista" },
-  queda: { campo: 7, k: 1e3, unidade: "mV", minimo: 10, nota: "tensão perdida desde a fonte da net" },
-  aquecimento: { campo: 8, k: 1, unidade: "°C", minimo: 5, nota: "acima da placa (IPC-2221)" },
+  corrente: { campo: 6, k: 1, unidade: "A/mm²", minimo: 5, get nota() { return t("cb_note_current"); } },
+  queda: { campo: 7, k: 1e3, unidade: "mV", minimo: 10, get nota() { return t("cb_note_drop"); } },
+  aquecimento: { campo: 8, k: 1, unidade: "°C", minimo: 5, get nota() { return t("cb_note_heat"); } },
 };
 const CORES = [[0, [107, 139, 214]], [0.35, [139, 92, 240]], [0.65, [224, 85, 154]], [1, [255, 122, 69]]];
 
@@ -46,16 +48,16 @@ export function linhas(dados, grandeza, fim, escolhida) {
   for (const t of dados.trocos) pior[t[0]] = Math.max(pior[t[0]], t[g.campo] * g.k);
   const vistas = dados.nets.map((n, i) => [n, i]).filter(([n], i) => i < LINHAS || n.net === escolhida);
   return vistas.map(([n, i]) =>
-    `<tr data-net="${esc(n.net)}" tabindex="0" class="${n.net === escolhida ? "sel" : ""}" title="${esc(n.net)}: carrega para a ver sozinha"><td><i style="background:${n.j_a_mm2 == null ? "transparent" : css(pior[i] / fim)}"></i><span>${esc(n.nome)}</span></td>` +
-    `<td>${amperes(n.i_a)}</td><td>${n.j_a_mm2 == null ? "plano" : virgula(n.j_a_mm2, casas(n.j_a_mm2))}</td><td>${milivolts(n.queda_v)}</td></tr>`).join("");
+    `<tr data-net="${esc(n.net)}" tabindex="0" class="${n.net === escolhida ? "sel" : ""}" title="${esc(t("cb_click_solo", n.net))}"><td><i style="background:${n.j_a_mm2 == null ? "transparent" : css(pior[i] / fim)}"></i><span>${esc(n.nome)}</span></td>` +
+    `<td>${amperes(n.i_a)}</td><td>${n.j_a_mm2 == null ? esc(t("cb_plane")) : virgula(n.j_a_mm2, casas(n.j_a_mm2))}</td><td>${milivolts(n.queda_v)}</td></tr>`).join("");
 }
 
 export function nota(dados) {
   const fora = dados.nets.length - LINHAS, quente = [...dados.nets].sort((a, b) => (b.dt_c || 0) - (a.dt_c || 0))[0];
   const partes = [];
-  if (!dados.convergiu) partes.push("A solução do circuito não convergiu: estes valores podem estar errados.");
-  if (quente) partes.push((quente.dt_c || 0) < 1 ? "Nenhuma pista ou via aquece mais de 1 °C acima da placa." : `A que mais aquece: ${quente.nome}, ${virgula(quente.dt_c, 1)} °C acima da placa.`);
-  if (fora > 0) partes.push(`Mais ${fora} ${fora > 1 ? "nets levam" : "net leva"} menos corrente.`);
-  partes.push("Dentro dos planos a corrente não se desenha.");
+  if (!dados.convergiu) partes.push(t("not_converged"));
+  if (quente) partes.push((quente.dt_c || 0) < 1 ? t("cb_none_hot") : t("cb_hottest", quente.nome, virgula(quente.dt_c, 1)));
+  if (fora > 0) partes.push(t(fora > 1 ? "cb_more_nets_many" : "cb_more_nets_one", fora));
+  partes.push(t("cb_planes_note"));
   return partes.join(" ");
 }

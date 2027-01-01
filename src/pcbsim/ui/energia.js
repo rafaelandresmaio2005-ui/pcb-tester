@@ -1,12 +1,14 @@
 // Aba Energia: o diagrama da potência, das fontes às peças (dados de POST /energia, fluxo.py).
 // A largura de cada faixa é a potência. Só desenha: as contas são todas do servidor.
 
+const _i18n = () => (typeof window !== "undefined" ? window.PcbsimI18n : null);
+const t = (k, ...a) => (_i18n() ? _i18n().t(k, ...a) : k);
 const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-const num = (x, c) => Number(x).toFixed(c).replace(".", ",");
+const num = (x, c) => (_i18n() ? _i18n().num(x, c) : Number(x).toFixed(c).replace(".", ","));
 export const watts = (w) => (w >= 1 ? `${num(w, 2)} W` : w >= 0.01 ? `${num(w * 1e3, 0)} mW` : w >= 0.00005 ? `${num(w * 1e3, 1)} mW` : "0 mW");
-const amperes = (a) => (a >= 1 ? `${num(a, 2).replace(/,?0+$/, "")} A` : a >= 0.01 ? `${num(a * 1e3, 0)} mA` : `${num(a * 1e3, 1)} mA`);
+const amperes = (a) => (a >= 1 ? `${num(a, 2).replace(/[.,]?0+$/, "")} A` : a >= 0.01 ? `${num(a * 1e3, 0)} mA` : `${num(a * 1e3, 1)} mA`);
 const volts = (v) => `${num(v, 2)} V`;
-const lista = (xs) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} e ${xs[xs.length - 1]}`);
+const lista = (xs) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} ${t("and_word")} ${xs[xs.length - 1]}`);
 
 const LARGURA = { passagem: 108 }, LARGURA_NO = 214; // px
 const ALTURA = { regulador: 104, fonte: 84, bateria: 84, mcu: 92, passagem: 58 }, ALTURA_NO = 62;
@@ -74,25 +76,25 @@ function textoNo(n, v) {
   const topo = (a, b) => `<span class="topo"><b>${esc(a)}</b><b class="val">${b}</b></span>`;
   switch (n.tipo) {
     case "fonte": case "bateria":
-      return topo(n.nome, watts(n.p_w)) + linha(n.tipo === "bateria" ? "Bateria" : "Fonte no conector") + linha(`${volts(n.v)}, ${amperes(n.i_a)}`, "num");
+      return topo(n.nome, watts(n.p_w)) + linha(n.tipo === "bateria" ? t("en_battery") : t("en_connector_source")) + linha(`${volts(n.v)}, ${amperes(n.i_a)}`, "num");
     case "regulador": {
       const rend = n.p_w > 0 ? Math.round((100 * (n.p_w - n.perda_w)) / n.p_w) : 0;
       const uso = n.i_max_a ? Math.min(100, (100 * n.i_a) / n.i_max_a) : null;
-      return topo(n.nome, `${rend} %`) + linha(`${esc(n.valor)}, perde ${watts(n.perda_w)}`) + linha(`${volts(v(n.de))} → ${volts(n.v)}`, "num") +
-        (uso == null ? linha(amperes(n.i_a), "num") : `<span class="uso${uso >= 100 ? " mau" : ""}"><i style="width:${uso.toFixed(1)}%"></i></span>` + linha(`${amperes(n.i_a)} de ${amperes(n.i_max_a)}`, "num"));
+      return topo(n.nome, `${rend} %`) + linha(`${esc(n.valor)}, ${t("en_loses", watts(n.perda_w))}`) + linha(`${volts(v(n.de))} → ${volts(n.v)}`, "num") +
+        (uso == null ? linha(amperes(n.i_a), "num") : `<span class="uso${uso >= 100 ? " mau" : ""}"><i style="width:${uso.toFixed(1)}%"></i></span>` + linha(t("en_of", amperes(n.i_a), amperes(n.i_max_a)), "num"));
     }
     case "passagem":
-      return topo(n.nome, "") + linha(n.perda_w >= 0.0005 ? `perde ${watts(n.perda_w)}` : esc(n.valor));
+      return topo(n.nome, "") + linha(n.perda_w >= 0.0005 ? t("en_loses", watts(n.perda_w)) : esc(n.valor));
     case "mcu":
-      return topo(n.nome, watts(n.p_w)) + linha(esc(n.valor)) + linha(`${volts(v(n.de))}${n.i_a ? ", " + amperes(n.i_a) : ""}`, "num") + linha("consumo da tabela, não medido");
+      return topo(n.nome, watts(n.p_w)) + linha(esc(n.valor)) + linha(`${volts(v(n.de))}${n.i_a ? ", " + amperes(n.i_a) : ""}`, "num") + linha(t("en_table_consumption"));
     case "outras":
       return topo(n.nome, watts(n.p_w)) + linha(esc(n.refs.slice(0, 5).join(", ") + (n.refs.length > 5 ? "…" : "")));
     case "resto":
-      return topo(n.nome, watts(n.p_w)) + linha("Módulos nos conectores e valores de tabela");
+      return topo(n.nome, watts(n.p_w)) + linha(t("en_resto_desc"));
     case "desligada":
-      return topo(n.pecas.length > 1 ? "Desligadas" : "Desligada", "") +
-        `<span class="refs">${n.pecas.slice(0, 6).map((r) => `<button type="button" data-ref="${esc(r)}">${esc(r)}</button>`).join("")}${n.pecas.length > 6 ? `<span>e mais ${n.pecas.length - 6}</span>` : ""}</span>` +
-        linha(`Ligada${n.pecas.length > 1 ? "s, juntam" : ", junta"} ${watts(n.p_max_w - n.p_w)}`);
+      return topo(t(n.pecas.length > 1 ? "en_off_many" : "en_off_one"), "") +
+        `<span class="refs">${n.pecas.slice(0, 6).map((r) => `<button type="button" data-ref="${esc(r)}">${esc(r)}</button>`).join("")}${n.pecas.length > 6 ? `<span>${t("en_and_more", n.pecas.length - 6)}</span>` : ""}</span>` +
+        linha(t(n.pecas.length > 1 ? "en_on_adds_many" : "en_on_adds_one", watts(n.p_max_w - n.p_w)));
     default:
       return topo(n.nome, watts(n.p_w)) + linha((n.partes || []).length > 1 ? n.partes.slice(0, 2).map((p) => `${esc(p.ref)} ${watts(p.p_w)}`).join(", ") : esc(n.valor)) +
         linha(n.i_a ? amperes(n.i_a) : "", "num");
@@ -139,12 +141,12 @@ export function desenhar(el, dados, reservado) {
   for (const n of d.nos) {
     const pos = `style="left:${n.x}px;top:${n.y.toFixed(1)}px;width:${n.w}px;height:${n.h.toFixed(1)}px"`;
     html += n.refs.length
-      ? `<button type="button" class="No ${n.tipo}" data-id="${esc(n.id)}" data-ref="${esc(n.refs[0])}" title="Ver ${esc(n.refs[0])} na placa" ${pos}>${textoNo(n, v)}</button>`
+      ? `<button type="button" class="No ${n.tipo}" data-id="${esc(n.id)}" data-ref="${esc(n.refs[0])}" title="${esc(t("en_see_on_board", n.refs[0]))}" ${pos}>${textoNo(n, v)}</button>`
       : `<div class="No ${n.tipo}" ${pos}>${textoNo(n, v)}</div>`;
   }
   const foco = el.contains(document.activeElement) ? document.activeElement.dataset : null; // não perder o foco do teclado
   const resumo = d.nos.filter((n) => n.de != null && n.para == null && n.p_w > 0).slice(0, 8).map((n) => `${n.nome} ${watts(n.p_w)}`);
-  el.innerHTML = `<div class="Folha" style="width:${Math.max(d.largura, larg)}px;height:${altura}px"><svg role="img" aria-label="${esc(`Entram ${watts(dados.entra_w)}: ${lista(resumo)}`)}" width="${Math.max(d.largura, larg)}" height="${altura}">${svg}</svg>${html}</div>`;
+  el.innerHTML = `<div class="Folha" style="width:${Math.max(d.largura, larg)}px;height:${altura}px"><svg role="img" aria-label="${esc(t("en_aria_in", watts(dados.entra_w), lista(resumo)))}" width="${Math.max(d.largura, larg)}" height="${altura}">${svg}</svg>${html}</div>`;
   if (foco && foco.ref) { const b = [...el.querySelectorAll("button")].find((x) => x.dataset.ref === foco.ref && x.dataset.id === foco.id); if (b) b.focus({ preventScroll: true }); }
   return { niveis: niveis.map((n, i) => ({ v: n, cor: CORES[i % CORES.length] })), desligadas: d.nos.some((n) => n.tipo === "desligada") };
 }

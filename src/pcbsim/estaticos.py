@@ -13,9 +13,12 @@ from importlib import resources
 
 COMUNS = {
     "/barra.css": "ui/barra.css",
+    "/i18n.js": "ui/i18n.js",
     "/sem-placa.svg": "ui/sem-placa.svg",
     "/logotipo.svg": "ui/logotipo.svg",
 }
+
+IDIOMAS_HTML = {"pt": "pt-PT", "en": "en"}
 
 TEXTO = ("text/", "application/javascript", "image/svg+xml", "application/json")
 
@@ -79,6 +82,43 @@ def tema() -> str:
     return t if t in espaco.TEMAS else "escuro"
 
 
+def idioma() -> str:
+    """O idioma escolhido na janela (português por omissão)."""
+    from . import espaco
+
+    try:
+        lang = espaco.Espaco.carregar().preferencias.get("idioma", "pt")
+    except Exception:  # noqa: BLE001 — um índice estragado não pode impedir a janela de abrir
+        lang = "pt"
+    return lang if lang in espaco.IDIOMAS else "pt"
+
+
+def textos_idioma(lang: str | None = None) -> dict[str, str]:
+    """Dicionário de tradução da interface para o idioma pedido."""
+    import json
+
+    from . import espaco
+
+    escolhido = lang if lang in espaco.IDIOMAS else idioma()
+    return json.loads(ler(f"ui/i18n/{escolhido}.json").decode("utf-8"))
+
+
 def com_tema(html: bytes) -> bytes:
-    """Põe o tema no <html> antes de a página aparecer (sem piscar ao abrir)."""
-    return html.replace(b'<html lang="pt-PT">', f'<html lang="pt-PT" data-tema="{tema()}">'.encode(), 1)
+    """Põe o tema e o idioma no <html> e injeta os textos antes de a página aparecer (sem piscar)."""
+    import json
+
+    lang = idioma()
+    tag = IDIOMAS_HTML[lang]
+    html = html.replace(
+        b'<html lang="pt-PT">',
+        f'<html lang="{tag}" data-tema="{tema()}" data-idioma="{lang}">'.encode(),
+        1,
+    )
+    try:
+        dados = json.dumps(textos_idioma(lang), ensure_ascii=False).replace("</", "<\\/")
+        script = f"<script>window.PCBSIM_I18N_DADOS={dados};</script>".encode()
+        if b"<head>" in html:
+            html = html.replace(b"<head>", b"<head>\n" + script, 1)
+    except Exception:  # noqa: BLE001 — se faltar um catálogo, a página abre com o texto de origem
+        pass
+    return html

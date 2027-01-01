@@ -21,7 +21,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, espaco, estaticos
+from . import __version__, espaco, estaticos, traducao
 
 ESTATICOS = {
     "/": "ui/inicio.html",
@@ -52,7 +52,10 @@ class Estado:
 def _publico(esp: espaco.Espaco, estado: Estado | None = None) -> dict:
     return {
         "projetos": esp.listar(),
-        "preferencias": {"tema": esp.preferencias.get("tema", "escuro")},
+        "preferencias": {
+            "tema": esp.preferencias.get("tema", "escuro"),
+            "idioma": esp.preferencias.get("idioma", "pt"),
+        },
         "raiz": str(espaco.raiz()),
         "versao": __version__,
         "donativos": URL_DONATIVOS,
@@ -121,7 +124,7 @@ def servir(estado: Estado, host: str = "127.0.0.1", port: int = 0) -> ThreadingH
                 if not isinstance(body, dict):
                     raise ValueError
             except (ValueError, json.JSONDecodeError):
-                self._json(400, {"erro": "pedido inválido"})
+                self._json(400, {"erro": traducao.texto_erro("pedido inválido")})
                 return
             if path == "/claude-desktop":
                 self._ligar_claude()
@@ -140,10 +143,10 @@ def servir(estado: Estado, host: str = "127.0.0.1", port: int = 0) -> ThreadingH
                         return
                     esp.guardar()
             except espaco.ErroEspaco as e:
-                self._json(400, {"erro": str(e)})
+                self._json(400, {"erro": traducao.texto_erro(str(e))})
                 return
             except Exception as e:  # noqa: BLE001 — mostrar na janela em vez de falhar calado
-                self._json(500, {"erro": _mensagem(e)})
+                self._json(500, {"erro": traducao.texto_erro(_mensagem(e))})
                 return
             if path == "/abrir" and estado.carregar is not None:
                 # Lê o projeto (KiCad, cobre, placa 3D) e passa-o ao Preparar. Fora do
@@ -151,7 +154,7 @@ def servir(estado: Estado, host: str = "127.0.0.1", port: int = 0) -> ThreadingH
                 try:
                     resposta["ir"] = estado.carregar(resposta["abrir"])
                 except Exception as e:  # noqa: BLE001
-                    self._json(400, {"erro": _mensagem(e), **_publico(esp, estado)})
+                    self._json(400, {"erro": traducao.texto_erro(_mensagem(e)), **_publico(esp, estado)})
                     return
             self._json(200, {"ok": True, **resposta, **_publico(esp, estado)})
             if path == "/abrir" and estado.ao_abrir is not None:
@@ -165,7 +168,7 @@ def servir(estado: Estado, host: str = "127.0.0.1", port: int = 0) -> ThreadingH
                 with estado.lock:
                     f, copia = servidor_mcp.instalar_com_copia(estado.config_claude)
             except (servidor_mcp.ErroFerramenta, OSError) as e:
-                self._json(400, {"erro": str(e), "estado": servidor_mcp.estado_claude_desktop(estado.config_claude)})
+                self._json(400, {"erro": traducao.texto_erro(str(e)), "estado": servidor_mcp.estado_claude_desktop(estado.config_claude)})
                 return
             self._json(200, {"ok": True, "config": str(f), "copia": str(copia) if copia else None,
                              "estado": servidor_mcp.estado_claude_desktop(estado.config_claude)})
@@ -195,6 +198,11 @@ def servir(estado: Estado, host: str = "127.0.0.1", port: int = 0) -> ThreadingH
             if path == "/tema":
                 esp.definir_tema(texto("tema"))
                 return {}
+            if path == "/idioma":
+                lang = texto("idioma")
+                esp.definir_idioma(lang)
+                traducao.aplicar_idioma_sistema(lang)
+                return {"idioma": lang, "textos": estaticos.textos_idioma(lang)}
             if path == "/abrir":
                 p = esp.projeto(texto("id"))
                 f = Path(p["placas"][0]["pcb_sim"])
@@ -239,16 +247,24 @@ class Api:
         """Uma pasta, ou o .kicad_pro (no Finder é mais fácil escolher o ficheiro)."""
         import webview
 
+        from . import traducao
+
         r = self._win.create_file_dialog(
-            webview.OPEN_DIALOG, directory=str(Path.home()), file_types=("Projeto KiCad (*.kicad_pro;*.kicad_sch)", "Todos os ficheiros (*.*)")
+            webview.OPEN_DIALOG,
+            directory=str(Path.home()),
+            file_types=traducao.filtros_dialogo(("Projeto KiCad (*.kicad_pro;*.kicad_sch)", "Todos os ficheiros (*.*)")),
         )
         return (r if isinstance(r, str) else r[0]) if r else ""
 
     def escolher_pcb_sim(self) -> str:
         import webview
 
+        from . import traducao
+
         r = self._win.create_file_dialog(
-            webview.OPEN_DIALOG, directory=str(espaco.raiz() if espaco.raiz().exists() else Path.home()), file_types=("Projeto NeoSim (*.pcb_sim)",)
+            webview.OPEN_DIALOG,
+            directory=str(espaco.raiz() if espaco.raiz().exists() else Path.home()),
+            file_types=traducao.filtros_dialogo(("Projeto NeoSim (*.pcb_sim)",)),
         )
         return (r if isinstance(r, str) else r[0]) if r else ""
 
